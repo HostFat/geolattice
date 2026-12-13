@@ -550,11 +550,26 @@ async function bootstrap(): Promise<void> {
         Boolean(l.freenetBucketContractId) ||
         (l.freenetBuckets && Object.keys(l.freenetBuckets).length > 0);
       const { freenetBucketPointCounts: _omitCounts, ...rest } = l;
-      compactLayers.push(
-        hasLiveBuckets
-          ? { ...rest, points: l.points.filter((p) => !p.tags.includes("freenet-p2p")) }
-          : rest
-      );
+      if (compactForDelegate && l.freenetLayerContractId) {
+        // Scalability: omit on-chain reconstructible caches (`freenetBuckets` when ShardManifest exists,
+        // `modEvents`/overlays when ModFilter exists, and derivable `freenetMediaContracts`) from the
+        // 128 KiB delegate slot so 100+ published multi-shard layers fit effortlessly!
+        compactLayers.push({
+          ...rest,
+          points: hasLiveBuckets ? rest.points.filter((p) => !p.tags.includes("freenet-p2p")) : rest.points,
+          freenetBuckets: rest.freenetShardManifestContractId ? {} : rest.freenetBuckets,
+          freenetMediaContracts: {},
+          modEvents: rest.freenetModFilterContractId ? [] : rest.modEvents,
+          overlayNotes: rest.freenetModFilterContractId ? [] : rest.overlayNotes,
+          overlayRedactions: rest.freenetModFilterContractId ? [] : rest.overlayRedactions,
+        });
+      } else {
+        compactLayers.push(
+          hasLiveBuckets
+            ? { ...rest, points: rest.points.filter((p) => !p.tags.includes("freenet-p2p")) }
+            : rest
+        );
+      }
     }
     return {
       version: 2,
