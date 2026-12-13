@@ -7,7 +7,7 @@
  */
 
 export interface NodeConnectionStatus {
-  mode: "live_node" | "offline_preview";
+  mode: "gateway_reachable" | "offline_preview";
   nodeHttpUrl: string | null;
   wsUrl: string | null;
   webappId: string | null;
@@ -100,7 +100,7 @@ export async function probeFreenetNode(nodeHttpUrl: string | null): Promise<Node
     await fetch(`${nodeHttpUrl}/`, { mode: "no-cors", signal: controller.signal });
     window.clearTimeout(timer);
     return {
-      mode: "live_node",
+      mode: "gateway_reachable",
       nodeHttpUrl,
       wsUrl,
       webappId,

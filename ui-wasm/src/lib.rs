@@ -20,7 +20,13 @@ use geolattice_common::canonical::{
 };
 use geolattice_common::crypto::{public_key_from_seed, sign_ed25519, SIG_ALGO_ED25519};
 use geolattice_common::delegate_protocol::{DelegateCommand, DelegateReply};
-use geolattice_common::media::{sanitize_exif, FullExifMetadata};
+use geolattice_common::fora_gov::{
+    MediaRetirement, OverlayAction, OverlayCoModCert, PresidioEpochAdvance, PresidioPolicy,
+    RaidPowEpoch, SafetyModDelegation, SafetyModRevocation, MAX_SAFETY_MOD_QUORUM,
+};
+use geolattice_common::media::{
+    sanitize_exif, FullExifMetadata, MediaChunkKind, MAX_MEDIA_CHUNK_BYTES,
+};
 use geolattice_common::pow::{
     layer_creation_target_q8, solve_pow, verify_pow, LdiTier, PowCurveConfig, PowProof,
     POW_ALGO_BLAKE3,
@@ -32,8 +38,9 @@ use geolattice_common::ranking::{
     QuorumVerdict, RankingConstants,
 };
 use geolattice_common::types::{
-    Coord, Geometry, LayerGenesis, PointBody, PointHeader, PointImmutable, ProvenanceTier,
-    SignedOwnerCanary, WeightClass,
+    CoModCert, CoModRevocation, Coord, Geometry, LayerGenesis, MediaKind, MediaRef, ModAction,
+    ModFilterEvent, PointBody, PointHeader, PointImmutable, PowRatchetUpdate, ProvenanceTier,
+    SanitizedExif, SignedOwnerCanary, SuccessionSnapshot, WeightClass, MAX_LIGHT_POINT_BYTES,
 };
 use serde::{Deserialize, Serialize};
 
@@ -185,7 +192,8 @@ pub enum RpcRequest {
         pow_nonce: u64,
         creator_sig_hex: String,
     },
-    /// Step 1 of delegate-signed PointImmutable: returns PoW challenge & canonical signing bytes for `user-delegate::SignPayload`.
+    /// Step 1 of delegate-signed PointImmutable: enforces MAX_LIGHT_POINT_BYTES (4096 B) BEFORE PoW
+    /// and returns PoW challenge, canonical signing bytes, and per-point geographic bucket cell.
     PreparePointForDelegate {
         layer_id_hex: String,
         vocab_id_hex: String,
@@ -199,16 +207,22 @@ pub enum RpcRequest {
         secondary_tags: Vec<String>,
         dag_parents_hex: Vec<String>,
         #[serde(default)]
+        media: Vec<MediaRefRpcInput>,
+        #[serde(default)]
         pow_nonce: Option<u64>,
     },
-    /// Step 2 of delegate-signed PointImmutable: verifies PoW + delegate signature and builds/merges `SpatialBucketContract` params & CBOR state.
+    /// Step 2 of delegate-signed PointImmutable: verifies PoW + delegate signature and builds
+    /// per-point sharded `SpatialBucketContract` params, 1-point delta (never exceeds max_points),
+    /// and canonically truncated (`keep_first_n(360)`) full state.
     FinalizePointAndBucket {
         layer_id_hex: String,
         vocab_id_hex: String,
         vocab_code: u16,
         author_pk_hex: String,
         layer_owner_pk_hex: String,
-        h3_cell_u64: String,
+        h3_cell_u64: Option<String>,
+        #[serde(default)]
+        epoch: u32,
         lat_e7: i32,
         lon_e7: i32,
         created_ts: u64,
@@ -216,6 +230,8 @@ pub enum RpcRequest {
         body_text: String,
         secondary_tags: Vec<String>,
         dag_parents_hex: Vec<String>,
+        #[serde(default)]
+        media: Vec<MediaRefRpcInput>,
         floor_q8: u16,
         pow_nonce: u64,
         author_sig_hex: String,
@@ -229,6 +245,91 @@ pub enum RpcRequest {
     DecodeLayerState {
         state_hex: String,
     },
+    /// Step 1 of delegate-signed `SignedOwnerCanary` for `LayerContract v0.2` (initial PUT or UPDATE).
+    PrepareOwnerCanary {
+        layer_id_hex: String,
+        owner_pk_hex: String,
+        seq: u64,
+        declared_ts: u64,
+        cadence_days: u16,
+        anchor0_hex: String,
+        anchor1_hex: String,
+    },
+    /// Step 2 of delegate-signed `SignedOwnerCanary`: verifies signature and emits a 1-canary `LayerState` CBOR.
+    FinalizeLayerCanaryUpdate {
+        layer_id_hex: String,
+        owner_pk_hex: String,
+        seq: u64,
+        declared_ts: u64,
+        cadence_days: u16,
+        anchor0_hex: String,
+        anchor1_hex: String,
+        sig_hex: String,
+    },
+    /// Step 1 of delegate-signed `ModFilterEvent` for `ModFilterContract v0.2`.
+    PrepareModFilterEvent {
+        layer_id_hex: String,
+        authority_pk_hex: String,
+        rev: u64,
+        declared_ts: u64,
+        target_point_id_hex: String,
+        target_media_hash_hex: Option<String>,
+        action: String,
+        reason_code: u16,
+    },
+    /// Step 2 of delegate-signed `ModFilterEvent`: emits canonical `ModFilterParams` + 1-event `ModFilterState` delta.
+    FinalizeModFilterContract {
+        layer_id_hex: String,
+        authority_pk_hex: String,
+        rev: u64,
+        declared_ts: u64,
+        target_point_id_hex: String,
+        target_media_hash_hex: Option<String>,
+        action: String,
+        reason_code: u16,
+        sig_hex: String,
+    },
+    /// Decode a `ModFilterState` CBOR from Freenet `GetResponse` or `UpdateNotification`.
+    DecodeModFilterState {
+        state_hex: String,
+    },
+    /// Build a live `MediaChunkContract v0.2` (`PUT`) with per-layer `LayerRetirementBinding`.
+    BuildMediaChunkContract {
+        data_hex: String,
+        layer_id_hex: String,
+        layer_owner_pk_hex: String,
+        #[serde(default)]
+        safety_mod_quorum: Option<u8>,
+    },
+    /// Decode a `MediaChunkState` CBOR from Freenet (live bytes OR physically retired tombstone).
+    DecodeMediaChunkState {
+        state_hex: String,
+    },
+    /// Step 1 of delegate-signed physical `MediaRetirement` (`MediaChunkContract v0.2` `UPDATE`).
+    PrepareMediaRetirement {
+        layer_id_hex: String,
+        chunk_hash_hex: String,
+        reason: String,
+    },
+    /// Step 2 of delegate-signed physical `MediaRetirement`: verifies owner sig and emits retired `MediaChunkState` (`data = None`).
+    FinalizeMediaRetirementUpdate {
+        layer_id_hex: String,
+        chunk_hash_hex: String,
+        reason: String,
+        owner_pk_hex: String,
+        owner_sig_hex: String,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct MediaRefRpcInput {
+    pub blob_hash_hex: String,
+    pub mime_id: u16,
+    pub size_bytes: u32,
+    #[serde(default)]
+    pub kind: u8,
+    #[serde(default)]
+    pub capture_day_utc: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -283,25 +384,91 @@ fn parse_sig64(hex: &str) -> Result<Sig64, String> {
     Ok(Sig64(arr))
 }
 
-/// Deterministically derive a unique non-zero 64-bit geographic cell ID from `(lat_e7, lon_e7, tier)`
-/// (`0` for `LdiTier::Global`). Never uses a hardcoded dummy cell!
+/// Deterministically derive a unique non-zero 64-bit `GeoCell` ID from `(lat_e7, lon_e7, tier)`
+/// (`0` for `LdiTier::Global`). Note: this is GeoLattice's deterministic lat/lon grid cell encoding
+/// (not Uber H3 icosahedral projection), using clean resolution tags (`Res0=0, Res1=1, Res2=2`).
 fn derive_geo_cell(lat_e7: i32, lon_e7: i32, tier: LdiTier) -> u64 {
     if tier == LdiTier::Global {
         return 0;
     }
-    let step_e7: i64 = match tier {
-        LdiTier::Global => 1,
-        LdiTier::Res0 => 100_000_000, // 10 deg (~1100 km)
-        LdiTier::Res1 => 20_000_000,  // 2 deg (~220 km)
-        LdiTier::Res2 => 5_000_000,   // 0.5 deg (~55 km)
+    let (step_e7, res_tag): (i64, u64) = match tier {
+        LdiTier::Global => (1, 0),
+        LdiTier::Res0 => (100_000_000, 0), // 10 deg (~1100 km)
+        LdiTier::Res1 => (20_000_000, 1),  // 2 deg (~220 km)
+        LdiTier::Res2 => (5_000_000, 2),   // 0.5 deg (~55 km)
     };
     let lat_bin = (((lat_e7 as i64) + 900_000_000).max(0) / step_e7) as u64;
     let lon_bin = (((lon_e7 as i64) + 1_800_000_000).max(0) / step_e7) as u64;
-    let res_tag = (tier as u64) & 0x0f;
     0x8000_0000_0000_0000u64
-        | (res_tag << 56)
-        | ((lat_bin & 0x0fff_ffff) << 28)
-        | (lon_bin & 0x0fff_ffff)
+        | (res_tag << 52)
+        | ((lat_bin & 0x03ff_ffff) << 26)
+        | (lon_bin & 0x03ff_ffff)
+}
+
+/// Derive a fine-grained per-point `SpatialBucket` shard cell (~0.05 deg ≈ 5.5 km)
+/// so points across different neighborhoods/cities shard across independent 360-point buckets
+/// instead of saturating a single layer-wide bucket.
+fn derive_point_bucket_cell(lat_e7: i32, lon_e7: i32) -> u64 {
+    let step_e7: i64 = 500_000; // 0.05 deg (~5.5 km)
+    let lat_bin = (((lat_e7 as i64) + 900_000_000).max(0) / step_e7) as u64;
+    let lon_bin = (((lon_e7 as i64) + 1_800_000_000).max(0) / step_e7) as u64;
+    let res_tag: u64 = 7; // fine bucket grid
+    0x8000_0000_0000_0000u64
+        | (res_tag << 52)
+        | ((lat_bin & 0x03ff_ffff) << 26)
+        | (lon_bin & 0x03ff_ffff)
+}
+
+fn parse_media_refs(
+    inputs: &[MediaRefRpcInput],
+    coarse_cell: u64,
+) -> Result<Vec<MediaRef>, String> {
+    let mut out = Vec::with_capacity(inputs.len());
+    for m in inputs {
+        let bh = parse_hash32(&m.blob_hash_hex)?;
+        let kind = match m.kind {
+            0 => MediaKind::Image,
+            1 => MediaKind::Audio,
+            2 => MediaKind::Video,
+            _ => MediaKind::Document,
+        };
+        out.push(MediaRef {
+            blob_hash: bh,
+            original_hash: bh,
+            mime_id: m.mime_id,
+            size_bytes: m.size_bytes,
+            kind,
+            cover_hash: None,
+            exif_public: m.capture_day_utc.map(|day| SanitizedExif {
+                capture_day_utc: Some(day),
+                orientation: 1,
+                coarse_cell: Some(coarse_cell),
+            }),
+            exif_encrypted_hash: None,
+            c2pa_sidecar_hash: None,
+            perceptual_hash: None,
+            duration_ms: None,
+            claimed_first_appearance: false,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_mod_action(s: &str) -> Result<ModAction, String> {
+    match s {
+        "Hide" => Ok(ModAction::Hide),
+        "Unhide" => Ok(ModAction::Unhide),
+        "PermanentIllegalMedia" => Ok(ModAction::PermanentIllegalMedia),
+        other => Err(format!("unsupported ModAction: {other}")),
+    }
+}
+
+fn keep_first_n_map<K: Ord + Clone, V>(map: &mut BTreeMap<K, V>, max_len: usize) {
+    while map.len() > max_len {
+        if let Some(last_key) = map.keys().next_back().cloned() {
+            map.remove(&last_key);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -359,6 +526,7 @@ fn build_point_draft(
     body_text: String,
     secondary_tags: Vec<String>,
     dag_parents: Vec<Hash32>,
+    media: Vec<MediaRef>,
     pow_nonce: u64,
     author_sig: Sig64,
 ) -> Result<PointImmutable, String> {
@@ -370,7 +538,7 @@ fn build_point_draft(
     let body = PointBody {
         body_text,
         secondary_tags,
-        media: Vec::new(),
+        media,
         entity_refs: Vec::new(),
     };
     let header = PointHeader {
@@ -1126,9 +1294,12 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             body_text,
             secondary_tags,
             dag_parents_hex,
+            media,
             pow_nonce,
         } => {
             let author_pk = parse_pubkey(&author_pk_hex)?;
+            let point_cell = derive_point_bucket_cell(lat_e7, lon_e7);
+            let media_refs = parse_media_refs(&media, point_cell)?;
             let pt = build_point_draft(
                 parse_hash32(&layer_id_hex)?,
                 parse_hash32(&vocab_id_hex)?,
@@ -1144,12 +1315,22 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                     .iter()
                     .map(|h| parse_hash32(h))
                     .collect::<Result<Vec<_>, _>>()?,
+                media_refs,
                 pow_nonce.unwrap_or(0),
                 Sig64::ZERO,
             )?;
+            // Enforce MAX_LIGHT_POINT_BYTES (4096 B) BEFORE wasting any PoW work!
+            let est_bytes = cbor_encode_canonical(&pt)?.len();
+            if est_bytes > MAX_LIGHT_POINT_BYTES {
+                return Err(format!(
+                    "Point CBOR ({est_bytes} B) exceeds MAX_LIGHT_POINT_BYTES ({MAX_LIGHT_POINT_BYTES} B). Shorten text or tags."
+                ));
+            }
             Ok(serde_json::json!({
                 "pow_challenge_hex": pt.header.pow_challenge().to_hex(),
                 "signing_bytes_hex": encode_hex(&pt.header.signing_bytes()),
+                "point_cell_u64": point_cell.to_string(),
+                "estimated_cbor_bytes": est_bytes,
             }))
         }
         RpcRequest::FinalizePointAndBucket {
@@ -1159,6 +1340,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             author_pk_hex,
             layer_owner_pk_hex,
             h3_cell_u64,
+            epoch,
             lat_e7,
             lon_e7,
             created_ts,
@@ -1166,6 +1348,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             body_text,
             secondary_tags,
             dag_parents_hex,
+            media,
             floor_q8,
             pow_nonce,
             author_sig_hex,
@@ -1174,9 +1357,13 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             let layer_id = parse_hash32(&layer_id_hex)?;
             let author_pk = parse_pubkey(&author_pk_hex)?;
             let owner_pk = parse_pubkey(&layer_owner_pk_hex)?;
-            let cell: u64 = h3_cell_u64
-                .parse()
-                .map_err(|_| "invalid h3_cell_u64".to_string())?;
+            let cell: u64 = match h3_cell_u64 {
+                Some(ref s) if !s.is_empty() => {
+                    s.parse().map_err(|_| "invalid h3_cell_u64".to_string())?
+                }
+                _ => derive_point_bucket_cell(lat_e7, lon_e7),
+            };
+            let media_refs = parse_media_refs(&media, cell)?;
             let sig = parse_sig64(&author_sig_hex)?;
             let pt = build_point_draft(
                 layer_id,
@@ -1193,12 +1380,20 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                     .iter()
                     .map(|h| parse_hash32(h))
                     .collect::<Result<Vec<_>, _>>()?,
+                media_refs,
                 pow_nonce,
                 sig,
             )?;
+            let pt_cbor_len = cbor_encode_canonical(&pt)?.len();
+            if pt_cbor_len > MAX_LIGHT_POINT_BYTES {
+                return Err(format!(
+                    "Point CBOR ({pt_cbor_len} B) exceeds MAX_LIGHT_POINT_BYTES ({MAX_LIGHT_POINT_BYTES} B)"
+                ));
+            }
             pt.verify_complete(floor_q8).map_err(|e| e.to_string())?;
             let pid = pt.header.header_hash();
 
+            const MAX_BUCKET_POINTS: u32 = 360;
             #[derive(Serialize)]
             struct SpatialBucketParamsWire {
                 layer_id: Hash32,
@@ -1215,11 +1410,11 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             let b_params = SpatialBucketParamsWire {
                 layer_id,
                 h3_cell: cell,
-                epoch: 0,
+                epoch,
                 floor_q8,
                 min_created_ts: 0,
                 owner_set_snapshot: owners,
-                max_points: 360,
+                max_points: MAX_BUCKET_POINTS,
                 max_revisions: 180,
             };
 
@@ -1228,6 +1423,10 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 points: BTreeMap<Hash32, PointImmutable>,
                 revisions: BTreeMap<Hash32, geolattice_common::types::PointRevision>,
             }
+            // 1-point delta for UPDATE: always has len == 1 <= max_points (NEVER hits 361-point wall!)
+            let mut delta_state = SpatialBucketStateWire::default();
+            delta_state.points.insert(pid, pt.clone());
+
             let mut b_state: SpatialBucketStateWire = match existing_bucket_state_hex {
                 Some(ref h) if !h.is_empty() => {
                     let raw = decode_hex(h).map_err(|e| e.to_string())?;
@@ -1236,13 +1435,19 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 _ => SpatialBucketStateWire::default(),
             };
             b_state.points.insert(pid, pt);
+            // Enforce exact contract `keep_first_n(360)` cap even on full-state PUT!
+            keep_first_n_map(&mut b_state.points, MAX_BUCKET_POINTS as usize);
 
             let params_cbor = cbor_encode_canonical(&b_params)?;
             let state_cbor = cbor_encode_canonical(&b_state)?;
+            let delta_cbor = cbor_encode_canonical(&delta_state)?;
             Ok(serde_json::json!({
                 "point_id_hex": pid.to_hex(),
+                "point_cell_u64": cell.to_string(),
+                "cbor_bytes": pt_cbor_len,
                 "bucket_params_hex": encode_hex(&params_cbor),
                 "bucket_state_hex": encode_hex(&state_cbor),
+                "bucket_delta_hex": encode_hex(&delta_cbor),
                 "point_count": b_state.points.len(),
             }))
         }
@@ -1269,6 +1474,20 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                         .map(|c| (c.lat_e7 as f64 / 1e7, c.lon_e7 as f64 / 1e7))
                         .unwrap_or((0.0, 0.0)),
                 };
+                let media_json: Vec<_> = pt
+                    .body
+                    .media
+                    .iter()
+                    .map(|m| {
+                        serde_json::json!({
+                            "blob_hash_hex": m.blob_hash.to_hex(),
+                            "mime_id": m.mime_id,
+                            "size_bytes": m.size_bytes,
+                            "kind": m.kind as u8,
+                            "capture_day_utc": m.exif_public.and_then(|e| e.capture_day_utc),
+                        })
+                    })
+                    .collect();
                 pts.push(serde_json::json!({
                     "point_id_hex": pid.to_hex(),
                     "layer_id_hex": pt.header.layer_id.to_hex(),
@@ -1281,6 +1500,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                     "body_text": pt.body.body_text,
                     "tags": pt.body.secondary_tags,
                     "dag_parents": pt.header.dag_parents.iter().map(|h| h.to_hex()).collect::<Vec<_>>(),
+                    "media": media_json,
                 }));
             }
             Ok(serde_json::json!({
@@ -1292,8 +1512,20 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             #[derive(Serialize, Deserialize)]
             struct LayerStateDec {
                 canaries: BTreeMap<PubKey, SignedOwnerCanary>,
-                #[serde(default)]
-                co_mod_certs: BTreeMap<Hash32, serde_json::Value>,
+                co_mod_certs: BTreeMap<Hash32, CoModCert>,
+                co_mod_revocations: BTreeMap<Hash32, CoModRevocation>,
+                pow_ratchets: BTreeMap<u32, PowRatchetUpdate>,
+                successions: BTreeMap<Hash32, SuccessionSnapshot>,
+                #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+                safety_mod_delegations: BTreeMap<Hash32, SafetyModDelegation>,
+                #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+                safety_mod_revocations: BTreeMap<Hash32, SafetyModRevocation>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                presidio_policy: Option<PresidioPolicy>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                presidio_advance: Option<PresidioEpochAdvance>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                raid_pow_epoch: Option<RaidPowEpoch>,
             }
             let raw = decode_hex(&state_hex).map_err(|e| e.to_string())?;
             let decoded: LayerStateDec =
@@ -1315,6 +1547,423 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 "co_mod_count": decoded.co_mod_certs.len(),
             }))
         }
+        RpcRequest::PrepareOwnerCanary {
+            layer_id_hex,
+            owner_pk_hex,
+            seq,
+            declared_ts,
+            cadence_days,
+            anchor0_hex,
+            anchor1_hex,
+        } => {
+            let canary = SignedOwnerCanary {
+                layer_id: parse_hash32(&layer_id_hex)?,
+                owner_pk: parse_pubkey(&owner_pk_hex)?,
+                seq,
+                declared_ts,
+                cadence_days,
+                status_flags: 0,
+                freshness_anchors: [parse_hash32(&anchor0_hex)?, parse_hash32(&anchor1_hex)?],
+                sig_algo: SIG_ALGO_ED25519,
+                sig: Sig64::ZERO,
+            };
+            Ok(serde_json::json!({
+                "signing_bytes_hex": encode_hex(&canary.signing_bytes()),
+            }))
+        }
+        RpcRequest::FinalizeLayerCanaryUpdate {
+            layer_id_hex,
+            owner_pk_hex,
+            seq,
+            declared_ts,
+            cadence_days,
+            anchor0_hex,
+            anchor1_hex,
+            sig_hex,
+        } => {
+            let layer_id = parse_hash32(&layer_id_hex)?;
+            let owner_pk = parse_pubkey(&owner_pk_hex)?;
+            let canary = SignedOwnerCanary {
+                layer_id,
+                owner_pk,
+                seq,
+                declared_ts,
+                cadence_days,
+                status_flags: 0,
+                freshness_anchors: [parse_hash32(&anchor0_hex)?, parse_hash32(&anchor1_hex)?],
+                sig_algo: SIG_ALGO_ED25519,
+                sig: parse_sig64(&sig_hex)?,
+            };
+            canary.verify_self(&layer_id).map_err(|e| e.to_string())?;
+            let cid = canary.canary_id();
+
+            #[derive(Serialize)]
+            struct LayerStateDeltaWire {
+                canaries: BTreeMap<PubKey, SignedOwnerCanary>,
+                co_mod_certs: BTreeMap<Hash32, ()>,
+                co_mod_revocations: BTreeMap<Hash32, ()>,
+                pow_ratchets: BTreeMap<u32, ()>,
+                successions: BTreeMap<Hash32, ()>,
+            }
+            let mut canaries = BTreeMap::new();
+            canaries.insert(owner_pk, canary);
+            let state = LayerStateDeltaWire {
+                canaries,
+                co_mod_certs: BTreeMap::new(),
+                co_mod_revocations: BTreeMap::new(),
+                pow_ratchets: BTreeMap::new(),
+                successions: BTreeMap::new(),
+            };
+            let state_cbor = cbor_encode_canonical(&state)?;
+            Ok(serde_json::json!({
+                "canary_id_hex": cid.to_hex(),
+                "state_hex": encode_hex(&state_cbor),
+            }))
+        }
+        RpcRequest::PrepareModFilterEvent {
+            layer_id_hex,
+            authority_pk_hex,
+            rev,
+            declared_ts,
+            target_point_id_hex,
+            target_media_hash_hex,
+            action,
+            reason_code,
+        } => {
+            let ev = ModFilterEvent {
+                layer_id: parse_hash32(&layer_id_hex)?,
+                authority_pk: parse_pubkey(&authority_pk_hex)?,
+                rev,
+                declared_ts,
+                target_point_id: parse_hash32(&target_point_id_hex)?,
+                target_media_hash: target_media_hash_hex
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(parse_hash32)
+                    .transpose()?,
+                action: parse_mod_action(&action)?,
+                reason_code,
+                sig_algo: SIG_ALGO_ED25519,
+                sig: Sig64::ZERO,
+            };
+            Ok(serde_json::json!({
+                "signing_bytes_hex": encode_hex(&ev.signing_bytes()),
+            }))
+        }
+        RpcRequest::FinalizeModFilterContract {
+            layer_id_hex,
+            authority_pk_hex,
+            rev,
+            declared_ts,
+            target_point_id_hex,
+            target_media_hash_hex,
+            action,
+            reason_code,
+            sig_hex,
+        } => {
+            let layer_id = parse_hash32(&layer_id_hex)?;
+            let authority_pk = parse_pubkey(&authority_pk_hex)?;
+            let act = parse_mod_action(&action)?;
+            let media_hash = target_media_hash_hex
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(parse_hash32)
+                .transpose()?;
+            let ev = ModFilterEvent {
+                layer_id,
+                authority_pk,
+                rev,
+                declared_ts,
+                target_point_id: parse_hash32(&target_point_id_hex)?,
+                target_media_hash: media_hash,
+                action: act,
+                reason_code,
+                sig_algo: SIG_ALGO_ED25519,
+                sig: parse_sig64(&sig_hex)?,
+            };
+            ev.verify_self(&layer_id).map_err(|e| e.to_string())?;
+            let eid = ev.event_id();
+
+            #[derive(Serialize)]
+            struct ModFilterParamsWire {
+                layer_id: Hash32,
+                authority_pk: PubKey,
+                max_events: u32,
+            }
+            #[derive(Serialize)]
+            struct ModFilterStateDeltaWire {
+                events: BTreeMap<u64, ModFilterEvent>,
+                permanent_illegal: BTreeMap<Hash32, ModFilterEvent>,
+            }
+            let params = ModFilterParamsWire {
+                layer_id,
+                authority_pk,
+                max_events: 4_096,
+            };
+            let mut events = BTreeMap::new();
+            let mut permanent_illegal = BTreeMap::new();
+            events.insert(rev, ev.clone());
+            if act == ModAction::PermanentIllegalMedia {
+                if let Some(mh) = media_hash {
+                    permanent_illegal.insert(mh, ev);
+                }
+            }
+            let state = ModFilterStateDeltaWire {
+                events,
+                permanent_illegal,
+            };
+            let params_cbor = cbor_encode_canonical(&params)?;
+            let state_cbor = cbor_encode_canonical(&state)?;
+            Ok(serde_json::json!({
+                "event_id_hex": eid.to_hex(),
+                "params_hex": encode_hex(&params_cbor),
+                "state_delta_hex": encode_hex(&state_cbor),
+            }))
+        }
+        RpcRequest::DecodeModFilterState { state_hex } => {
+            #[derive(Serialize, Deserialize)]
+            struct ModFilterStateDec {
+                events: BTreeMap<u64, ModFilterEvent>,
+                permanent_illegal: BTreeMap<Hash32, ModFilterEvent>,
+                #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+                co_mods: BTreeMap<PubKey, OverlayCoModCert>,
+                #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+                overlay_actions: BTreeMap<Hash32, OverlayAction>,
+            }
+            let raw = decode_hex(&state_hex).map_err(|e| e.to_string())?;
+            let decoded: ModFilterStateDec =
+                cbor_decode_strict(&raw).map_err(|e| format!("mod-filter decode failed: {e}"))?;
+            let events: Vec<_> = decoded
+                .events
+                .values()
+                .map(|ev| {
+                    let act_str = match ev.action {
+                        ModAction::Hide => "Hide",
+                        ModAction::Unhide => "Unhide",
+                        ModAction::PermanentIllegalMedia => "PermanentIllegalMedia",
+                    };
+                    serde_json::json!({
+                        "rev": ev.rev,
+                        "declared_ts": ev.declared_ts,
+                        "action": act_str,
+                        "target_point_id": ev.target_point_id.to_hex(),
+                        "target_media_hash": ev.target_media_hash.map(|h| h.to_hex()),
+                        "reason_code": ev.reason_code,
+                    })
+                })
+                .collect();
+            let perm: Vec<_> = decoded
+                .permanent_illegal
+                .keys()
+                .map(|h| h.to_hex())
+                .collect();
+            Ok(serde_json::json!({
+                "events": events,
+                "permanent_illegal_hashes": perm,
+            }))
+        }
+        RpcRequest::BuildMediaChunkContract {
+            data_hex,
+            layer_id_hex,
+            layer_owner_pk_hex,
+            safety_mod_quorum,
+        } => {
+            let data = decode_hex(&data_hex).map_err(|e| e.to_string())?;
+            if data.is_empty() || data.len() > MAX_MEDIA_CHUNK_BYTES {
+                return Err(format!(
+                    "Media chunk size {} B out of 1..={MAX_MEDIA_CHUNK_BYTES} B range",
+                    data.len()
+                ));
+            }
+            let quorum = safety_mod_quorum.unwrap_or(1);
+            if quorum == 0 || quorum > MAX_SAFETY_MOD_QUORUM {
+                return Err("safety_mod_quorum out of range".into());
+            }
+            let blob_hash = Hash32(*blake3::hash(&data).as_bytes());
+            let layer_id = parse_hash32(&layer_id_hex)?;
+            let layer_owner_pk = parse_pubkey(&layer_owner_pk_hex)?;
+
+            #[derive(Serialize)]
+            struct LayerRetirementBindingWire {
+                layer_id: Hash32,
+                layer_owner_pk: PubKey,
+                safety_mod_quorum: u8,
+            }
+            #[derive(Serialize)]
+            struct MediaChunkParamsWire {
+                expected_hash: Hash32,
+                kind: MediaChunkKind,
+                retirement_authority: Option<LayerRetirementBindingWire>,
+            }
+            #[derive(Serialize)]
+            struct MediaChunkStateWire {
+                #[serde(with = "opt_byte_vec_wire")]
+                data: Option<Vec<u8>>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                retired: Option<MediaRetirement>,
+            }
+            let params = MediaChunkParamsWire {
+                expected_hash: blob_hash,
+                kind: MediaChunkKind::DataChunk,
+                retirement_authority: Some(LayerRetirementBindingWire {
+                    layer_id,
+                    layer_owner_pk,
+                    safety_mod_quorum: quorum,
+                }),
+            };
+            let state = MediaChunkStateWire {
+                data: Some(data.clone()),
+                retired: None,
+            };
+            let params_cbor = cbor_encode_canonical(&params)?;
+            let state_cbor = cbor_encode_canonical(&state)?;
+            Ok(serde_json::json!({
+                "blob_hash_hex": blob_hash.to_hex(),
+                "size_bytes": data.len(),
+                "params_hex": encode_hex(&params_cbor),
+                "state_hex": encode_hex(&state_cbor),
+            }))
+        }
+        RpcRequest::DecodeMediaChunkState { state_hex } => {
+            #[derive(Serialize, Deserialize)]
+            struct MediaChunkStateDec {
+                #[serde(with = "opt_byte_vec_wire")]
+                data: Option<Vec<u8>>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                retired: Option<MediaRetirement>,
+            }
+            let raw = decode_hex(&state_hex).map_err(|e| e.to_string())?;
+            let decoded: MediaChunkStateDec =
+                cbor_decode_strict(&raw).map_err(|e| format!("media-chunk decode failed: {e}"))?;
+            let (data_hex, size_bytes) = match decoded.data {
+                Some(b) => {
+                    let len = b.len();
+                    (Some(encode_hex(&b)), len)
+                }
+                None => (None, 0),
+            };
+            Ok(serde_json::json!({
+                "retired": decoded.retired.is_some(),
+                "retirement_reason": decoded.retired.map(|r| r.reason),
+                "data_hex": data_hex,
+                "size_bytes": size_bytes,
+            }))
+        }
+        RpcRequest::PrepareMediaRetirement {
+            layer_id_hex,
+            chunk_hash_hex,
+            reason,
+        } => {
+            let ret = MediaRetirement {
+                layer_id: parse_hash32(&layer_id_hex)?,
+                chunk_hash: parse_hash32(&chunk_hash_hex)?,
+                reason,
+                sig_algo: SIG_ALGO_ED25519,
+                signatures: BTreeMap::new(),
+                delegations: Vec::new(),
+            };
+            Ok(serde_json::json!({
+                "signing_bytes_hex": encode_hex(&ret.signing_bytes()),
+            }))
+        }
+        RpcRequest::FinalizeMediaRetirementUpdate {
+            layer_id_hex,
+            chunk_hash_hex,
+            reason,
+            owner_pk_hex,
+            owner_sig_hex,
+        } => {
+            let layer_id = parse_hash32(&layer_id_hex)?;
+            let chunk_hash = parse_hash32(&chunk_hash_hex)?;
+            let owner_pk = parse_pubkey(&owner_pk_hex)?;
+            let owner_sig = parse_sig64(&owner_sig_hex)?;
+            let mut signatures = BTreeMap::new();
+            signatures.insert(owner_pk, owner_sig);
+            let ret = MediaRetirement {
+                layer_id,
+                chunk_hash,
+                reason,
+                sig_algo: SIG_ALGO_ED25519,
+                signatures,
+                delegations: Vec::new(),
+            };
+            ret.verify_offline(&layer_id, &chunk_hash, &owner_pk, 1)
+                .map_err(|e| e.to_string())?;
+            let rid = ret.retirement_id();
+
+            #[derive(Serialize)]
+            struct MediaChunkRetiredWire {
+                #[serde(with = "opt_byte_vec_wire")]
+                data: Option<Vec<u8>>,
+                retired: Option<MediaRetirement>,
+            }
+            let state = MediaChunkRetiredWire {
+                data: None,
+                retired: Some(ret),
+            };
+            let state_cbor = cbor_encode_canonical(&state)?;
+            Ok(serde_json::json!({
+                "retirement_id_hex": rid.to_hex(),
+                "state_hex": encode_hex(&state_cbor),
+            }))
+        }
+    }
+}
+
+mod opt_byte_vec_wire {
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            None => s.serialize_none(),
+            Some(b) => s.serialize_some(&ByteSlice(b)),
+        }
+    }
+
+    struct ByteSlice<'a>(&'a [u8]);
+    impl serde::Serialize for ByteSlice<'_> {
+        fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_bytes(self.0)
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+        struct OptVisitor;
+        impl<'de> serde::de::Visitor<'de> for OptVisitor {
+            type Value = Option<Vec<u8>>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "optional byte string")
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_some<De: Deserializer<'de>>(
+                self,
+                deserializer: De,
+            ) -> Result<Self::Value, De::Error> {
+                struct BytesVisitor;
+                impl<'de> serde::de::Visitor<'de> for BytesVisitor {
+                    type Value = Vec<u8>;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        write!(f, "byte string")
+                    }
+                    fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                        Ok(v.to_vec())
+                    }
+                    fn visit_byte_buf<E: serde::de::Error>(
+                        self,
+                        v: Vec<u8>,
+                    ) -> Result<Self::Value, E> {
+                        Ok(v)
+                    }
+                }
+                deserializer.deserialize_byte_buf(BytesVisitor).map(Some)
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+        }
+        d.deserialize_option(OptVisitor)
     }
 }
 

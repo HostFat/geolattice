@@ -1,4 +1,4 @@
-// AUTO-GENERATED from migrations/registry.toml by scripts/sync-contract-hashes.mjs
+// AUTO-GENERATED & BUILD-TIME VERIFIED from migrations/registry.toml by scripts/sync-contract-hashes.mjs
 // DO NOT EDIT MANUALLY — run `node scripts/sync-contract-hashes.mjs` after updating contracts.
 
 export const EXPECTED_CONTRACT_HASHES: Record<string, string> = {

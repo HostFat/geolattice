@@ -30,6 +30,10 @@ export interface CivicMediaAttachment {
   blobHash: string;
   kind: "Image" | "Audio" | "Video" | "Document";
   sizeBytes: number;
+  mimeType?: string;
+  captureDayUtc?: number;
+  freenetChunkContractId?: string;
+  freenetChunkKeyHex?: string;
   coverHash?: string;
   hasPqExif?: boolean;
   hasC2pa?: boolean;
@@ -55,6 +59,8 @@ export interface CivicPoint {
   disputes: number;
   stillValidCount?: number;
   media: CivicMediaAttachment[];
+  /** Live SpatialBucket ContractInstanceId that owns this point (for authoritative node pruning). */
+  freenetBucketContractId?: string;
 }
 
 export type ModAction = "Hide" | "Unhide" | "PermanentIllegalMedia";
@@ -114,9 +120,19 @@ export interface CivicLayer {
   /** Live Freenet on-network contract bindings (persisted in user-delegate). */
   freenetLayerContractId?: string;
   freenetLayerKeyHex?: string;
+  /** Primary / most recent bucket ContractInstanceId (kept for quick UI display). */
   freenetBucketContractId?: string;
   freenetBucketKeyHex?: string;
+  /** Per-cell + per-epoch sharded SpatialBucketContract map: key = `${cell}:${epoch}`. */
+  freenetBuckets?: Record<string, { contractId: string; keyHex: string; cell: string; epoch: number }>;
   freenetH3Cell?: string;
+  ownerCanarySeq?: number;
+  freenetModFilterContractId?: string;
+  freenetModFilterKeyHex?: string;
+  /** Real Freenet ContractInstanceId of parent layer (set ONLY when forking an already-published layer). */
+  parentFreenetContractId?: string;
+  /** Live MediaChunkContract bindings keyed by `blobHash`. */
+  freenetMediaContracts?: Record<string, { contractId: string; keyHex: string; mimeType: string }>;
 }
 
 export function toCoordE7(c: Coord): { lat_e7: number; lon_e7: number } {

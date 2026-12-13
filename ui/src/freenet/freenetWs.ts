@@ -1,19 +1,20 @@
 /**
  * Real Browser WebSocket Client for Freenet (`encodingProtocol=native` bincode via `geolattice_common.wasm`).
  *
- * Addresses every live WebContainer requirement cleanly:
- * - Single-source BLAKE3 verification (`./contractHashes.generated.ts` from `migrations/registry.toml`).
- * - Exact 32-byte WebContainer `ContractInstanceId` passed in `user-delegate v0.4.0` params
- *   for both `RegisterDelegate` and `ApplicationMessages` (`OriginPolicy::SameWebApp`).
- * - Delegate-first initialization: tries `list_keys` before sending 432 KB `RegisterDelegate`.
- * - Serialized request queue (prevents concurrent waiter collisions).
- * - Durable delegate storage (`put_app_state` / `get_app_state`) surviving `page.reload()` inside
- *   Freenet's opaque sandboxed iframe (where `localStorage`/`indexedDB` throw `SecurityError`).
- * - Real 2-step delegate-signed `LayerContract v0.2` & `SpatialBucketContract` `PUT`/`GET`/`UPDATE`
- *   with asynchronous non-blocking curve PoW, real geographic cells, and live `UpdateNotification` decoding.
+ * Implements the full GeoLattice live Freenet protocol:
+ * - Single-source BLAKE3 verification (`./contractHashes.generated.ts`, build-time verified from `migrations/registry.toml`).
+ * - Exact 32-byte WebContainer `ContractInstanceId` passed in `user-delegate v0.4.0` params (`OriginPolicy::SameWebApp`).
+ * - Delegate-first initialization (`list_keys` before 432 KB `RegisterDelegate`) + durable `put_app_state` / `get_app_state`.
+ * - Serialized RPC queue (`rpcChain`), zero waiter collisions.
+ * - Block 1: Per-point geographic bucket sharding (`${cell}:${epoch}`), 1-point delta `UPDATE` (never hits 360-pt wall!),
+ *   `MAX_LIGHT_POINT_BYTES` enforcement pre-PoW, authoritative node pruning.
+ * - Block 2: Live `LayerContract v0.2` initial `OwnerCanary` (seq=1) + `UPDATE` on canary refresh,
+ *   plus live `ModFilterContract v0.2` (`PUT`/`UPDATE`/`GET` + CBOR decode).
+ * - Block 3: Live `MediaChunkContract v0.2` photo upload (`PUT`), `MediaRef` attachment in points,
+ *   live image fetch (`GET`), and delegate-signed physical retirement (`UPDATE`, erasing bytes on-chain).
  */
 
-import { CivicLayer, CivicPoint, ProvenanceTier } from "../types/model";
+import { CivicLayer, CivicMediaAttachment, CivicPoint, ModAction, ProvenanceTier } from "../types/model";
 import { GeoLatticeWasm } from "../wasm/bridge";
 import { EXPECTED_CONTRACT_HASHES } from "./contractHashes.generated";
 
@@ -21,13 +22,13 @@ export { EXPECTED_CONTRACT_HASHES };
 
 const FALLBACK_LOCAL_SEED_KEY = "geolattice:offline_seed_hex:v1";
 
-function bytesToHex(bytes: Uint8Array): string {
+export function bytesToHex(bytes: Uint8Array): string {
   let out = "";
   for (let i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, "0");
   return out;
 }
 
-function hexToBytes(hex: string): Uint8Array {
+export function hexToBytes(hex: string): Uint8Array {
   const out = new Uint8Array(hex.length / 2);
   for (let i = 0; i < out.length; i++) {
     out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
@@ -47,6 +48,30 @@ export function random32BytesHex(): string {
   const bytes = new Uint8Array(32);
   crypto.getRandomValues(bytes);
   return bytesToHex(bytes);
+}
+
+export function mimeTypeToId(mime: string): number {
+  const m = mime.toLowerCase();
+  if (m.includes("png")) return 1;
+  if (m.includes("jpeg") || m.includes("jpg")) return 2;
+  if (m.includes("webp")) return 3;
+  if (m.includes("gif")) return 4;
+  return 99;
+}
+
+export function mimeIdToType(id: number): string {
+  switch (id) {
+    case 1:
+      return "image/png";
+    case 2:
+      return "image/jpeg";
+    case 3:
+      return "image/webp";
+    case 4:
+      return "image/gif";
+    default:
+      return "application/octet-stream";
+  }
 }
 
 /** Detect whether `localStorage` is actually writable (false inside Freenet's opaque sandboxed iframe). */
@@ -95,6 +120,14 @@ export async function solvePowAsync(
   throw new Error(`PoW did not find solution within ${nonce} attempts`);
 }
 
+export interface DecodedBucketMedia {
+  blob_hash_hex: string;
+  mime_id: number;
+  size_bytes: number;
+  kind: number;
+  capture_day_utc?: number | null;
+}
+
 export interface DecodedBucketPoint {
   point_id_hex: string;
   layer_id_hex: string;
@@ -107,9 +140,27 @@ export interface DecodedBucketPoint {
   body_text: string;
   tags: string[];
   dag_parents: string[];
+  media?: DecodedBucketMedia[];
 }
 
-export function decodedBucketPointToCivic(p: DecodedBucketPoint): CivicPoint {
+export function decodedBucketPointToCivic(
+  p: DecodedBucketPoint,
+  bucketContractId?: string,
+  mediaBindings?: Record<string, { contractId: string; keyHex: string; mimeType: string }>
+): CivicPoint {
+  const kindMap = ["Image", "Audio", "Video", "Document"] as const;
+  const media: CivicMediaAttachment[] = (p.media ?? []).map((m) => {
+    const binding = mediaBindings?.[m.blob_hash_hex];
+    return {
+      blobHash: m.blob_hash_hex,
+      kind: kindMap[m.kind] ?? "Image",
+      sizeBytes: m.size_bytes,
+      mimeType: binding?.mimeType ?? mimeIdToType(m.mime_id),
+      captureDayUtc: m.capture_day_utc ?? undefined,
+      freenetChunkContractId: binding?.contractId,
+      freenetChunkKeyHex: binding?.keyHex,
+    };
+  });
   return {
     pointId: p.point_id_hex,
     layerId: p.layer_id_hex,
@@ -117,7 +168,7 @@ export function decodedBucketPointToCivic(p: DecodedBucketPoint): CivicPoint {
     authorLabel: `pk:${p.author_pk_hex.slice(0, 8)}`,
     createdTs: p.created_ts,
     vocabCode: p.vocab_code,
-    categoryLabel: "Freenet P2P observation",
+    categoryLabel: media.length > 0 ? "Freenet P2P observation + media" : "Freenet P2P observation",
     provenance: Math.max(0, Math.min(4, p.provenance)) as ProvenanceTier,
     isEvent: false,
     geometry: { kind: "Point", coord: { lat: p.lat, lon: p.lon } },
@@ -126,7 +177,8 @@ export function decodedBucketPointToCivic(p: DecodedBucketPoint): CivicPoint {
     dagParents: p.dag_parents,
     countersigns: 0,
     disputes: 0,
-    media: [],
+    media,
+    freenetBucketContractId: bucketContractId,
   };
 }
 
@@ -211,16 +263,17 @@ export class FreenetWsClient {
   private sendFrameSerialized(
     frameHex: string,
     predicate: (msg: Record<string, unknown>) => boolean,
-    timeoutMs = 15_000
+    label = "rpc",
+    timeoutMs = 30_000
   ): Promise<Record<string, unknown>> {
     const run = async (): Promise<Record<string, unknown>> => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-        throw new Error("Freenet WebSocket not connected");
+        throw new Error(`Freenet WebSocket not connected (${label})`);
       }
       return await new Promise<Record<string, unknown>>((resolve, reject) => {
         const timer = window.setTimeout(() => {
           this.activeWaiter = null;
-          reject(new Error("Timed out waiting for Freenet HostResponse"));
+          reject(new Error(`Timed out waiting for Freenet HostResponse (${label})`));
         }, timeoutMs);
         this.activeWaiter = (msg) => {
           if (msg.kind === "error" || predicate(msg)) {
@@ -291,7 +344,8 @@ export class FreenetWsClient {
     });
     const resp = await this.sendFrameSerialized(
       enc.frame_hex,
-      (m) => m.kind === "delegate_response"
+      (m) => m.kind === "delegate_response",
+      `delegate:${input.cmdOp}`
     );
     const replies = Array.isArray(resp.replies) ? (resp.replies as Record<string, unknown>[]) : [];
     const first = replies[0];
@@ -309,7 +363,6 @@ export class FreenetWsClient {
    * 1. Derives `DelegateKey` with exact 32-byte `webappId` params.
    * 2. Tries `list_keys` FIRST (avoids re-uploading 432 KB WASM when already registered).
    * 3. Registers `user-delegate v0.4.0` ONLY if missing, then ensures `"default"` Ed25519 key exists.
-   * 4. Verifies `user-delegate` truly executes commands under `OriginPolicy::SameWebApp`.
    */
   async initDelegateCustody(): Promise<{
     publicKeyHex: string;
@@ -327,11 +380,11 @@ export class FreenetWsClient {
     try {
       keysReply = await this.sendDelegateCommand({ cmdOp: "list_keys" });
     } catch {
-      // Delegate not yet registered on this node -> register once with exact 32-byte webappId params
       const reg = this.wasm.freenetEncodeRegisterDelegate(wasmHex, this.webappId);
       await this.sendFrameSerialized(
         reg.frame_hex,
-        (m) => m.kind === "ok" || m.kind === "delegate_response"
+        (m) => m.kind === "ok" || m.kind === "delegate_response",
+        "delegate:register"
       );
       registeredFresh = true;
       keysReply = await this.sendDelegateCommand({ cmdOp: "list_keys" });
@@ -402,12 +455,16 @@ export class FreenetWsClient {
 
   async saveWorkspaceToDelegate(workspaceObj: unknown, slot = "workspace"): Promise<number> {
     const json = JSON.stringify(workspaceObj);
+    const bytes = new TextEncoder().encode(json);
+    if (bytes.length > 128 * 1024) {
+      throw new Error(`Workspace (${bytes.length} B) exceeds 128 KiB delegate slot limit`);
+    }
     const rep = await this.sendDelegateCommand({
       cmdOp: "put_app_state",
       slot,
-      dataHex: utf8ToHex(json),
+      dataHex: bytesToHex(bytes),
     });
-    return Number(rep.bytes ?? json.length);
+    return Number(rep.bytes ?? bytes.length);
   }
 
   async loadWorkspaceFromDelegate<T>(slot = "workspace"): Promise<T | null> {
@@ -418,16 +475,15 @@ export class FreenetWsClient {
   }
 
   /**
-   * Publish a GeoLattice layer as a real `LayerContract v0.2` on Freenet:
-   * - Derives real geographic cell from `layer.center`.
-   * - Preserves `parentLayerId` and `parentSnapshotTips` for forks.
-   * - Solves real PoW asynchronously (non-blocking) at the exact declared `minCreationPowQ8`.
-   * - Signs `LayerGenesis` inside `user-delegate v0.4.0` (`SignPayload` — private key never leaves delegate!).
+   * Publish a GeoLattice layer as a real `LayerContract v0.2` on Freenet WITH initial `SignedOwnerCanary` (seq=1):
+   * - Only sets `parent_layer_id` if the parent layer has a real `parentFreenetContractId`.
+   * - Solves real curve PoW asynchronously (non-blocking).
+   * - Signs both `LayerGenesis` AND initial `SignedOwnerCanary` (seq=1) inside `user-delegate`.
    */
   async publishLayerContract(
     layer: CivicLayer,
     opts?: {
-      /** If true, uses the full frozen LDI curve (18–23 bits); default uses real curve for local Res2 (~18 bits). */
+      declaredTs?: number;
       targetPowQ8Override?: number;
       onProgress?: (msg: string) => void;
     }
@@ -438,6 +494,7 @@ export class FreenetWsClient {
     h3CellU64: string;
     creatorPkHex: string;
     creationPowBits: number;
+    initialCanarySeq: number;
   }> {
     if (!this.delegateReady || !this.identityPublicKeyHex) {
       throw new Error("user-delegate not initialized");
@@ -452,15 +509,17 @@ export class FreenetWsClient {
     const minCreationPowQ8 = opts?.targetPowQ8Override ?? curve.target_q8;
     const vocabIdHex = this.wasm.blake3Hex(utf8ToHex(`geolattice:vocab:default:v1:${layer.name}`));
 
+    // Block 1 fix: NEVER attach a dangling `parent_layer_id` unless parent was genuinely published on Freenet!
     const validParentLayerId =
-      layer.parentLayerId && /^[0-9a-f]{64}$/i.test(layer.parentLayerId)
+      layer.parentFreenetContractId &&
+      layer.parentLayerId &&
+      /^[0-9a-f]{64}$/i.test(layer.parentLayerId)
         ? layer.parentLayerId
         : undefined;
     const validParentTips = validParentLayerId
       ? layer.parentSnapshotTips.filter((t) => /^[0-9a-f]{64}$/i.test(t))
       : [];
 
-    // Step 1a: compute PoW challenge
     const prep1 = this.wasm.prepareLayerGenesis({
       creatorPkHex,
       centerLatE7,
@@ -474,7 +533,6 @@ export class FreenetWsClient {
       parentSnapshotTipsHex: validParentTips,
     });
 
-    // Step 1b: solve PoW asynchronously (non-blocking UI)
     opts?.onProgress?.(`Solving ${(minCreationPowQ8 / 256).toFixed(2)}-bit BLAKE3 genesis PoW…`);
     const powNonce = await solvePowAsync(
       this.wasm,
@@ -483,7 +541,6 @@ export class FreenetWsClient {
       (n) => opts?.onProgress?.(`Solving ${(minCreationPowQ8 / 256).toFixed(2)}-bit PoW (${n.toLocaleString()} hashes)…`)
     );
 
-    // Step 1c: get exact canonical signing bytes INCLUDING `powNonce`, then sign inside `user-delegate`
     const prep2 = this.wasm.prepareLayerGenesis({
       creatorPkHex,
       centerLatE7,
@@ -500,7 +557,6 @@ export class FreenetWsClient {
     opts?.onProgress?.("Signing LayerGenesis inside user-delegate…");
     const sig = await this.signWithDelegate(prep2.signing_bytes_hex);
 
-    // Step 2: verify PoW + delegate sig and emit canonical CBOR params & state
     const fin = this.wasm.finalizeLayerContract({
       creatorPkHex,
       centerLatE7,
@@ -517,16 +573,44 @@ export class FreenetWsClient {
       creatorSigHex: sig.signatureHex,
     });
 
-    opts?.onProgress?.("Publishing LayerContract v0.2 to Freenet (PUT + SUBSCRIBE)…");
+    // Block 2: sign initial OwnerCanary (seq=1) inside user-delegate so LayerContract starts with live liveness proof!
+    const declaredTs = opts?.declaredTs ?? Math.floor(Date.now() / 1000);
+    const cadenceDays = Math.max(1, Math.min(365, layer.ownerCanaryCadenceDays || 14));
+    const anchor0Hex = this.wasm.blake3Hex(utf8ToHex(`canary:genesis:0:${fin.layer_id_hex}:${declaredTs}`));
+    const anchor1Hex = this.wasm.blake3Hex(utf8ToHex(`canary:genesis:1:${fin.layer_id_hex}:${declaredTs}`));
+    const canaryPrep = this.wasm.prepareOwnerCanary({
+      layerIdHex: fin.layer_id_hex,
+      ownerPkHex: creatorPkHex,
+      seq: 1,
+      declaredTs,
+      cadenceDays,
+      anchor0Hex,
+      anchor1Hex,
+    });
+    opts?.onProgress?.("Signing initial OwnerCanary (seq=1) inside user-delegate…");
+    const canarySig = await this.signWithDelegate(canaryPrep.signing_bytes_hex);
+    const canaryFin = this.wasm.finalizeLayerCanaryUpdate({
+      layerIdHex: fin.layer_id_hex,
+      ownerPkHex: creatorPkHex,
+      seq: 1,
+      declaredTs,
+      cadenceDays,
+      anchor0Hex,
+      anchor1Hex,
+      sigHex: canarySig.signatureHex,
+    });
+
+    opts?.onProgress?.("Publishing LayerContract v0.2 + OwnerCanary seq=1 to Freenet (PUT + SUBSCRIBE)…");
     const put = this.wasm.freenetEncodePutContract({
       wasmHex: layerWasmHex,
       paramsHex: fin.params_hex,
-      stateHex: fin.state_hex,
+      stateHex: canaryFin.state_hex,
       subscribe: true,
     });
     const resp = await this.sendFrameSerialized(
       put.frame_hex,
-      (m) => m.kind === "put_response" && m.contract_id === put.contract_id
+      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      `put:layer:${put.contract_id.slice(0, 8)}`
     );
     return {
       contractId: String(resp.contract_id ?? put.contract_id),
@@ -535,12 +619,249 @@ export class FreenetWsClient {
       h3CellU64: fin.h3_cell_u64,
       creatorPkHex,
       creationPowBits: minCreationPowQ8 / 256,
+      initialCanarySeq: 1,
     };
   }
 
+  /** Block 2: Sign a fresh `SignedOwnerCanary` inside `user-delegate` and `UPDATE` the live `LayerContract v0.2`. */
+  async publishOwnerCanaryUpdate(
+    layer: CivicLayer,
+    nextSeq: number,
+    declaredTs: number
+  ): Promise<{ canaryIdHex: string; seq: number; contractId: string }> {
+    if (!this.delegateReady || !this.identityPublicKeyHex) {
+      throw new Error("user-delegate not initialized");
+    }
+    if (!layer.freenetLayerContractId || !layer.freenetLayerKeyHex) {
+      throw new Error("Layer is not published on Freenet yet");
+    }
+    const ownerPkHex = this.identityPublicKeyHex;
+    const cadenceDays = Math.max(1, Math.min(365, layer.ownerCanaryCadenceDays || 14));
+    const anchor0Hex = this.wasm.blake3Hex(utf8ToHex(`canary:anchor0:${layer.layerId}:${nextSeq}:${declaredTs}`));
+    const anchor1Hex = this.wasm.blake3Hex(utf8ToHex(`canary:anchor1:${layer.layerId}:${nextSeq}:${declaredTs}`));
+    const prep = this.wasm.prepareOwnerCanary({
+      layerIdHex: layer.layerId,
+      ownerPkHex,
+      seq: nextSeq,
+      declaredTs,
+      cadenceDays,
+      anchor0Hex,
+      anchor1Hex,
+    });
+    const sig = await this.signWithDelegate(prep.signing_bytes_hex);
+    const fin = this.wasm.finalizeLayerCanaryUpdate({
+      layerIdHex: layer.layerId,
+      ownerPkHex,
+      seq: nextSeq,
+      declaredTs,
+      cadenceDays,
+      anchor0Hex,
+      anchor1Hex,
+      sigHex: sig.signatureHex,
+    });
+    const upd = this.wasm.freenetEncodeUpdateContract(layer.freenetLayerKeyHex, fin.state_hex);
+    await this.sendFrameSerialized(
+      upd.frame_hex,
+      (m) => m.kind === "update_response" && m.contract_id === layer.freenetLayerContractId,
+      `update:canary:${layer.freenetLayerContractId.slice(0, 8)}`
+    );
+    return {
+      canaryIdHex: fin.canary_id_hex,
+      seq: nextSeq,
+      contractId: layer.freenetLayerContractId,
+    };
+  }
+
+  /** Block 2: Sign a `ModFilterEvent` inside `user-delegate` and `PUT`/`UPDATE` `ModFilterContract v0.2` on Freenet. */
+  async publishModFilterEvent(
+    layer: CivicLayer,
+    input: {
+      rev: number;
+      declaredTs: number;
+      targetPointIdHex: string;
+      targetMediaHashHex?: string;
+      action: ModAction;
+      reasonCode: number;
+    }
+  ): Promise<{ eventIdHex: string; modFilterContractId: string; modFilterKeyHex: string }> {
+    if (!this.delegateReady || !this.identityPublicKeyHex) {
+      throw new Error("user-delegate not initialized");
+    }
+    const authorityPkHex = this.identityPublicKeyHex;
+    // Ensure targetPointIdHex is a valid 32-byte hash (hash short/demo IDs deterministically)
+    const targetPidHex = /^[0-9a-f]{64}$/i.test(input.targetPointIdHex)
+      ? input.targetPointIdHex.toLowerCase()
+      : this.wasm.blake3Hex(utf8ToHex(input.targetPointIdHex));
+    const mediaHashHex =
+      input.targetMediaHashHex && /^[0-9a-f]{64}$/i.test(input.targetMediaHashHex)
+        ? input.targetMediaHashHex.toLowerCase()
+        : input.action === "PermanentIllegalMedia"
+          ? this.wasm.blake3Hex(utf8ToHex(input.targetMediaHashHex || targetPidHex))
+          : undefined;
+
+    const prep = this.wasm.prepareModFilterEvent({
+      layerIdHex: layer.layerId,
+      authorityPkHex,
+      rev: input.rev,
+      declaredTs: input.declaredTs,
+      targetPointIdHex: targetPidHex,
+      targetMediaHashHex: mediaHashHex,
+      action: input.action,
+      reasonCode: input.reasonCode,
+    });
+    const sig = await this.signWithDelegate(prep.signing_bytes_hex);
+    const fin = this.wasm.finalizeModFilterContract({
+      layerIdHex: layer.layerId,
+      authorityPkHex,
+      rev: input.rev,
+      declaredTs: input.declaredTs,
+      targetPointIdHex: targetPidHex,
+      targetMediaHashHex: mediaHashHex,
+      action: input.action,
+      reasonCode: input.reasonCode,
+      sigHex: sig.signatureHex,
+    });
+
+    if (layer.freenetModFilterContractId && layer.freenetModFilterKeyHex) {
+      const upd = this.wasm.freenetEncodeUpdateContract(
+        layer.freenetModFilterKeyHex,
+        fin.state_delta_hex
+      );
+      await this.sendFrameSerialized(
+        upd.frame_hex,
+        (m) => m.kind === "update_response" && m.contract_id === layer.freenetModFilterContractId
+      );
+      return {
+        eventIdHex: fin.event_id_hex,
+        modFilterContractId: layer.freenetModFilterContractId,
+        modFilterKeyHex: layer.freenetModFilterKeyHex,
+      };
+    }
+
+    const modWasmHex = await this.fetchVerifiedContractWasmHex("mod-filter");
+    const put = this.wasm.freenetEncodePutContract({
+      wasmHex: modWasmHex,
+      paramsHex: fin.params_hex,
+      stateHex: fin.state_delta_hex,
+      subscribe: true,
+    });
+    const resp = await this.sendFrameSerialized(
+      put.frame_hex,
+      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      `put:mod-filter:${put.contract_id.slice(0, 8)}`
+    );
+    return {
+      eventIdHex: fin.event_id_hex,
+      modFilterContractId: String(resp.contract_id ?? put.contract_id),
+      modFilterKeyHex: put.contract_key_hex,
+    };
+  }
+
+  /** Block 3: Upload a media blob (photo/image <= 512 KiB) as a real `MediaChunkContract v0.2` on Freenet. */
+  async publishMediaChunk(
+    layer: CivicLayer,
+    bytes: Uint8Array,
+    mimeType: string
+  ): Promise<{
+    blobHashHex: string;
+    sizeBytes: number;
+    mimeId: number;
+    mimeType: string;
+    chunkContractId: string;
+    chunkKeyHex: string;
+  }> {
+    if (!this.delegateReady || !this.identityPublicKeyHex) {
+      throw new Error("user-delegate not initialized");
+    }
+    const mediaWasmHex = await this.fetchVerifiedContractWasmHex("media-chunk");
+    const built = this.wasm.buildMediaChunkContract({
+      dataHex: bytesToHex(bytes),
+      layerIdHex: layer.layerId,
+      layerOwnerPkHex: layer.ownerPk,
+      safetyModQuorum: layer.presidio?.safetyModQuorum ?? 1,
+    });
+    const put = this.wasm.freenetEncodePutContract({
+      wasmHex: mediaWasmHex,
+      paramsHex: built.params_hex,
+      stateHex: built.state_hex,
+      subscribe: true,
+    });
+    const resp = await this.sendFrameSerialized(
+      put.frame_hex,
+      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      `put:media-chunk:${put.contract_id.slice(0, 8)}`
+    );
+    return {
+      blobHashHex: built.blob_hash_hex,
+      sizeBytes: built.size_bytes,
+      mimeId: mimeTypeToId(mimeType),
+      mimeType,
+      chunkContractId: String(resp.contract_id ?? put.contract_id),
+      chunkKeyHex: put.contract_key_hex,
+    };
+  }
+
+  /** Block 3: Fetch & decode a live `MediaChunkContract v0.2` (returns live bytes or retired tombstone). */
+  async fetchMediaChunk(chunkContractId: string): Promise<{
+    retired: boolean;
+    retirementReason: string | null;
+    bytes: Uint8Array | null;
+    sizeBytes: number;
+  }> {
+    await this.connect();
+    const cid = chunkContractId.trim();
+    const req = this.wasm.freenetEncodeGetContract(cid, false);
+    const resp = await this.sendFrameSerialized(
+      req.frame_hex,
+      (m) => m.kind === "get_response" && m.contract_id === cid,
+      `get:media-chunk:${cid.slice(0, 8)}`
+    );
+    const dec = this.wasm.decodeMediaChunkState(String(resp.state_hex ?? ""));
+    return {
+      retired: dec.retired,
+      retirementReason: dec.retirement_reason ?? null,
+      bytes: dec.data_hex ? hexToBytes(dec.data_hex) : null,
+      sizeBytes: dec.size_bytes,
+    };
+  }
+
+  /** Block 3: Physically retire a `MediaChunkContract v0.2` via delegate-signed `UPDATE` (wipes bytes on Freenet). */
+  async retireMediaChunk(
+    layer: CivicLayer,
+    blobHashHex: string,
+    chunkContractId: string,
+    chunkKeyHex: string,
+    reason: string
+  ): Promise<{ retirementIdHex: string }> {
+    if (!this.delegateReady || !this.identityPublicKeyHex) {
+      throw new Error("user-delegate not initialized");
+    }
+    const prep = this.wasm.prepareMediaRetirement({
+      layerIdHex: layer.layerId,
+      chunkHashHex: blobHashHex,
+      reason,
+    });
+    const sig = await this.signWithDelegate(prep.signing_bytes_hex);
+    const fin = this.wasm.finalizeMediaRetirementUpdate({
+      layerIdHex: layer.layerId,
+      chunkHashHex: blobHashHex,
+      reason,
+      ownerPkHex: this.identityPublicKeyHex,
+      ownerSigHex: sig.signatureHex,
+    });
+    const upd = this.wasm.freenetEncodeUpdateContract(chunkKeyHex, fin.state_hex);
+    await this.sendFrameSerialized(
+      upd.frame_hex,
+      (m) => m.kind === "update_response" && m.contract_id === chunkContractId,
+      `update:retire-media:${chunkContractId.slice(0, 8)}`
+    );
+    return { retirementIdHex: fin.retirement_id_hex };
+  }
+
   /**
-   * Publish a delegate-signed `PointImmutable` into the layer's real `SpatialBucketContract`
-   * on Freenet (`PUT` for first point in bucket, `UPDATE` for subsequent points).
+   * Block 1 + Block 3: Publish a delegate-signed `PointImmutable` (optionally with real `MediaRef`s)
+   * into its **per-point geographic shard `SpatialBucketContract` (`${pointCell}:${epoch}`)** using
+   * a **1-point delta `UPDATE`** (NEVER hits the 360-point validation wall, zero stale client cache!).
    */
   async publishPointToBucket(
     layer: CivicLayer,
@@ -551,16 +872,25 @@ export class FreenetWsClient {
       bodyText: string;
       tags: string[];
       dagParentsHex: string[];
+      media?: Array<{
+        blob_hash_hex: string;
+        mime_id: number;
+        size_bytes: number;
+        kind?: number;
+        capture_day_utc?: number | null;
+      }>;
     },
-    existingBucketStateHex?: string,
     onProgress?: (msg: string) => void
   ): Promise<{
     pointIdHex: string;
     authorPkHex: string;
+    pointCellU64: string;
+    epoch: number;
+    shardKey: string;
     bucketContractId: string;
     bucketKeyHex: string;
-    bucketStateHex: string;
-    pointCount: number;
+    cborBytes: number;
+    wasUpdate: boolean;
   }> {
     if (!this.delegateReady || !this.identityPublicKeyHex) {
       throw new Error("user-delegate not initialized");
@@ -571,7 +901,9 @@ export class FreenetWsClient {
     const latE7 = Math.round(pointInput.lat * 1e7);
     const lonE7 = Math.round(pointInput.lon * 1e7);
     const floorQ8 = layer.pointPowFloorQ8;
+    const epoch = layer.raidPowEpoch ?? 0;
 
+    // Step 1: Pre-PoW MAX_LIGHT_POINT_BYTES (4096 B) check + per-point shard cell derivation!
     const prep1 = this.wasm.preparePointForDelegate({
       layerIdHex: layer.layerId,
       vocabIdHex,
@@ -584,8 +916,12 @@ export class FreenetWsClient {
       bodyText: pointInput.bodyText,
       secondaryTags: pointInput.tags,
       dagParentsHex: pointInput.dagParentsHex,
+      media: pointInput.media,
     });
-    onProgress?.(`Solving ${(floorQ8 / 256).toFixed(1)}-bit point PoW…`);
+    const pointCellU64 = prep1.point_cell_u64;
+    const shardKey = `${pointCellU64}:${epoch}`;
+
+    onProgress?.(`Solving ${(floorQ8 / 256).toFixed(1)}-bit point PoW (${prep1.estimated_cbor_bytes} B)…`);
     const powNonce = await solvePowAsync(this.wasm, prep1.pow_challenge_hex, floorQ8);
 
     const prep2 = this.wasm.preparePointForDelegate({
@@ -600,19 +936,20 @@ export class FreenetWsClient {
       bodyText: pointInput.bodyText,
       secondaryTags: pointInput.tags,
       dagParentsHex: pointInput.dagParentsHex,
+      media: pointInput.media,
       powNonce,
     });
     onProgress?.("Signing PointImmutable inside user-delegate…");
     const sig = await this.signWithDelegate(prep2.signing_bytes_hex);
 
-    const h3CellU64 = layer.freenetH3Cell ?? "9223372036854775809";
     const fin = this.wasm.finalizePointAndBucket({
       layerIdHex: layer.layerId,
       vocabIdHex,
       vocabCode: 1,
       authorPkHex,
       layerOwnerPkHex: layer.ownerPk,
-      h3CellU64,
+      h3CellU64: pointCellU64,
+      epoch,
       latE7,
       lonE7,
       createdTs: pointInput.createdTs,
@@ -620,84 +957,155 @@ export class FreenetWsClient {
       bodyText: pointInput.bodyText,
       secondaryTags: pointInput.tags,
       dagParentsHex: pointInput.dagParentsHex,
+      media: pointInput.media,
       floorQ8,
       powNonce,
       authorSigHex: sig.signatureHex,
-      existingBucketStateHex,
     });
 
-    if (layer.freenetBucketContractId && layer.freenetBucketKeyHex) {
-      onProgress?.("Updating live SpatialBucketContract on Freenet (UPDATE)…");
+    const existingShard = layer.freenetBuckets?.[shardKey];
+    if (existingShard) {
+      // 1-point delta UPDATE: always passes `incoming.validate` (1 <= 360) and lets the node perform canonical CRDT merge!
+      onProgress?.(`Updating SpatialBucket shard ${pointCellU64.slice(-6)} (1-pt delta UPDATE)…`);
       const upd = this.wasm.freenetEncodeUpdateContract(
-        layer.freenetBucketKeyHex,
-        fin.bucket_state_hex
+        existingShard.keyHex,
+        fin.bucket_delta_hex
       );
       await this.sendFrameSerialized(
         upd.frame_hex,
-        (m) => m.kind === "update_response" && m.contract_id === layer.freenetBucketContractId
+        (m) => m.kind === "update_response" && m.contract_id === existingShard.contractId,
+        `update:bucket:${existingShard.contractId.slice(0, 8)}`
       );
       return {
         pointIdHex: fin.point_id_hex,
         authorPkHex,
-        bucketContractId: layer.freenetBucketContractId,
-        bucketKeyHex: layer.freenetBucketKeyHex,
-        bucketStateHex: fin.bucket_state_hex,
-        pointCount: fin.point_count,
+        pointCellU64,
+        epoch,
+        shardKey,
+        bucketContractId: existingShard.contractId,
+        bucketKeyHex: existingShard.keyHex,
+        cborBytes: fin.cbor_bytes,
+        wasUpdate: true,
       };
     }
 
-    onProgress?.("Publishing SpatialBucketContract to Freenet (PUT + SUBSCRIBE)…");
+    onProgress?.(`Publishing SpatialBucket shard ${pointCellU64.slice(-6)} (PUT + SUBSCRIBE)…`);
     const put = this.wasm.freenetEncodePutContract({
       wasmHex: bucketWasmHex,
       paramsHex: fin.bucket_params_hex,
-      stateHex: fin.bucket_state_hex,
+      stateHex: fin.bucket_delta_hex,
       subscribe: true,
     });
     const resp = await this.sendFrameSerialized(
       put.frame_hex,
-      (m) => m.kind === "put_response" && m.contract_id === put.contract_id
+      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      `put:bucket:${put.contract_id.slice(0, 8)}`
     );
     return {
       pointIdHex: fin.point_id_hex,
       authorPkHex,
+      pointCellU64,
+      epoch,
+      shardKey,
       bucketContractId: String(resp.contract_id ?? put.contract_id),
       bucketKeyHex: put.contract_key_hex,
-      bucketStateHex: fin.bucket_state_hex,
-      pointCount: fin.point_count,
+      cborBytes: fin.cbor_bytes,
+      wasUpdate: false,
     };
   }
 
-  /** Fetch & subscribe to any contract, decoding `SpatialBucketState` or `LayerState` CBOR! */
-  async getAndDecodeContract(contractId: string): Promise<{
+  /** Fetch & subscribe to any contract, decoding `SpatialBucketState`, `LayerState`, `ModFilterState`, or `MediaChunkState`. */
+  async getAndDecodeContract(
+    contractId: string,
+    mediaBindings?: Record<string, { contractId: string; keyHex: string; mimeType: string }>,
+    subscribe = true
+  ): Promise<{
     contractId: string;
     stateBytes: number;
     stateHex: string;
     decodedBucketPoints: CivicPoint[] | null;
-    decodedLayerCanaries: number | null;
+    decodedLayerCanaries: Array<{ owner_pk_hex: string; seq: number; declared_ts: number; cadence_days: number }> | null;
+    decodedModFilter: {
+      events: Array<{
+        rev: number;
+        declared_ts: number;
+        action: ModAction;
+        target_point_id: string;
+        target_media_hash?: string | null;
+        reason_code: number;
+      }>;
+      permanent_illegal_hashes: string[];
+    } | null;
+    decodedMediaChunk: {
+      retired: boolean;
+      retirement_reason?: string | null;
+      data_hex?: string | null;
+      size_bytes: number;
+    } | null;
   }> {
     await this.connect();
     const cid = contractId.trim();
-    const req = this.wasm.freenetEncodeGetContract(cid, true);
+    const req = this.wasm.freenetEncodeGetContract(cid, subscribe);
     const resp = await this.sendFrameSerialized(
       req.frame_hex,
-      (m) => m.kind === "get_response" && m.contract_id === cid
+      (m) => m.kind === "get_response" && m.contract_id === cid,
+      `get:${cid.slice(0, 8)}`
     );
     const stateHex = String(resp.state_hex ?? "");
     const stateBytes = Number(resp.state_bytes ?? 0);
 
     let decodedBucketPoints: CivicPoint[] | null = null;
-    let decodedLayerCanaries: number | null = null;
+    let decodedLayerCanaries: Array<{
+      owner_pk_hex: string;
+      seq: number;
+      declared_ts: number;
+      cadence_days: number;
+    }> | null = null;
+    let decodedModFilter: {
+      events: Array<{
+        rev: number;
+        declared_ts: number;
+        action: ModAction;
+        target_point_id: string;
+        target_media_hash?: string | null;
+        reason_code: number;
+      }>;
+      permanent_illegal_hashes: string[];
+    } | null = null;
+    let decodedMediaChunk: {
+      retired: boolean;
+      retirement_reason?: string | null;
+      data_hex?: string | null;
+      size_bytes: number;
+    } | null = null;
+
     try {
       const b = this.wasm.decodeSpatialBucketState(stateHex);
-      decodedBucketPoints = b.points.map(decodedBucketPointToCivic);
+      decodedBucketPoints = b.points.map((p) => decodedBucketPointToCivic(p, cid, mediaBindings));
     } catch {
       try {
         const l = this.wasm.decodeLayerState(stateHex);
-        decodedLayerCanaries = l.canaries.length;
+        decodedLayerCanaries = l.canaries;
       } catch {
-        // other contract state format
+        try {
+          decodedModFilter = this.wasm.decodeModFilterState(stateHex);
+        } catch {
+          try {
+            decodedMediaChunk = this.wasm.decodeMediaChunkState(stateHex);
+          } catch {
+            // other contract state format
+          }
+        }
       }
     }
-    return { contractId: cid, stateBytes, stateHex, decodedBucketPoints, decodedLayerCanaries };
+    return {
+      contractId: cid,
+      stateBytes,
+      stateHex,
+      decodedBucketPoints,
+      decodedLayerCanaries,
+      decodedModFilter,
+      decodedMediaChunk,
+    };
   }
 }
