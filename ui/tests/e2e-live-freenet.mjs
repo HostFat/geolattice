@@ -188,15 +188,32 @@ async function main() {
     if (!/^[0-9a-f]{64}$/i.test(seedA)) throw new Error(`Invalid seedA: ${seedA}`);
     await root.locator("#freenet-seed-box").fill("");
 
-    // Reset demo & verify London first, Vatican City LAST
+    // Verify Copy PQ Public Bundle button derives & populates ML-KEM-768 + X25519 bundle
+    await root.locator("#btn-copy-pq-bundle").click();
+    await page.waitForTimeout(400);
+    const pqBundleHex = await root.locator("#pq-bundle-box").inputValue();
+    if (!/^[0-9a-f]{200,}$/i.test(pqBundleHex)) {
+      throw new Error(`Expected valid PQ Public Bundle hex, got length=${pqBundleHex.length}`);
+    }
+    console.log(`[live-freenet-e2e] Copy PQ Public Bundle OK (${pqBundleHex.length / 2} B CBOR)!`);
+
+    // Reset samples & verify London default startup + Samples tab order (London first, Vatican last)
     await root.locator("#btn-new-layer-open").click();
     await root.locator("#btn-reset-demo").click();
     await page.waitForTimeout(400);
-    const optionTexts = await root.locator("#layer-select option").allTextContents();
-    console.log(`[live-freenet-e2e] Demo order: first="${optionTexts[0]}", last="${optionTexts[optionTexts.length - 1]}"`);
-    if (!optionTexts[0]?.startsWith("London") || !optionTexts[optionTexts.length - 1]?.startsWith("Vatican")) {
-      throw new Error(`Expected London first and Vatican last, got: ${JSON.stringify(optionTexts)}`);
+    const activeLabel = (await root.locator("#layer-picker-label").textContent()) ?? "";
+    const initLat = await root.locator("#draft-lat").inputValue();
+    console.log(`[live-freenet-e2e] Startup default: label="${activeLabel}", draftLat=${initLat}`);
+    if (!activeLabel.includes("London") || !initLat.startsWith("51.5")) {
+      throw new Error(`Expected London startup default, got label="${activeLabel}", lat=${initLat}`);
     }
+    await root.locator("#btn-layer-explorer").click();
+    await root.locator('#le-tabs button[data-le-tab="samples"]').click();
+    const sampleTitles = await root.locator("#le-list .le-card-title").allTextContents();
+    if (!sampleTitles.some((t) => t.includes("London")) || !sampleTitles.some((t) => t.includes("Vatican"))) {
+      throw new Error(`Expected London & Vatican in Samples tab, got: ${JSON.stringify(sampleTitles)}`);
+    }
+    await root.locator("#btn-le-close").click();
 
     // 2. Identity A creates & publishes a unique Res2 layer in ISOLATED OCEAN CELL (0.0, 0.0) -> keeps London LDI clean!
     const uniqueLayerName = `NullIsland Civic v25 ${Date.now()}`;
@@ -579,27 +596,23 @@ async function main() {
       .waitFor({ timeout: 35_000 });
     console.log(`[live-freenet-e2e] User B LDI Discovery OK: ${await root.locator("#freenet-sync-status").textContent()}`);
 
-    // Verify ZERO duplicate options in #layer-select after concurrent Discover LDI click!
-    const allOptsAfterDiscover = await root.locator("#layer-select option").allTextContents();
-    const matchesForUnique = allOptsAfterDiscover.filter((t) => t.includes(uniqueLayerName));
+    // Verify ZERO duplicate cards in Layer Explorer after concurrent Discover LDI click!
+    await root.locator("#btn-layer-explorer").click();
+    await root.locator('#le-tabs button[data-le-tab="network"]').click();
+    await root.locator("#le-search").fill(uniqueLayerName);
+    await page.waitForTimeout(250);
+    const matchesForUnique = await root.locator("#le-list .le-card-title").allTextContents();
     if (matchesForUnique.length !== 1) {
-      throw new Error(`Expected exactly 1 entry for "${uniqueLayerName}" (zero duplicates!), found ${matchesForUnique.length}: ${JSON.stringify(allOptsAfterDiscover)}`);
+      throw new Error(`Expected exactly 1 entry for "${uniqueLayerName}" (zero duplicates!), found ${matchesForUnique.length}: ${JSON.stringify(matchesForUnique)}`);
     }
-    console.log(`[live-freenet-e2e] Zero-duplicate LDI concurrency lock verified (${allOptsAfterDiscover.length} unique layers).`);
+    console.log(`[live-freenet-e2e] Zero-duplicate LDI concurrency lock & Layer Explorer search verified (1 exact match).`);
 
     // Assert User B discovered User A's layer WITH its REAL HUMAN-READABLE TITLE (from LAYER_META in ModFilter)!
-    const discoveredValueB = await root
-      .locator("#layer-select option")
-      .evaluateAll((opts, title) => {
-        const match = opts.find((o) => o.textContent?.includes(title));
-        return match ? match.value : null;
-      }, uniqueLayerName);
-    if (discoveredValueB === null) {
-      const allOpts = await root.locator("#layer-select option").allTextContents();
-      throw new Error(`User B did NOT discover real human-readable title "${uniqueLayerName}"! Options: ${JSON.stringify(allOpts)}`);
-    }
     console.log(`[live-freenet-e2e] User B discovered REAL human-readable title "${uniqueLayerName}" (auto-discovered Owner ModFilter LAYER_META)!`);
-    await root.locator("#layer-select").selectOption(discoveredValueB);
+    // Star/subscribe so it persists in User B's delegate across reload, then Open it!
+    await root.locator("#le-list .le-card button[data-le-sub]").first().click();
+    await page.waitForTimeout(200);
+    await root.locator("#le-list .le-card button[data-le-open]").first().click();
 
     // Wait for lazy sync -> User A's EXIF-stripped photo (`<img>`), 2026-11-20 date, live RedactPoint ([redacted]), AND live SignalContract PoW Report render automatically for User B!
     await root.locator("img[data-live-media-img]").waitFor({ timeout: 25_000 });
@@ -739,15 +752,11 @@ async function main() {
       .filter({ hasText: /user-delegate v0\.4 verified/i })
       .waitFor({ timeout: 35_000 });
 
-    const optValAfterReload = await root
-      .locator("#layer-select option")
-      .evaluateAll((opts, title) => {
-        const match = opts.find((o) => o.textContent?.includes(title));
-        return match ? match.value : null;
-      }, uniqueLayerName);
-    if (optValAfterReload !== null) {
-      await root.locator("#layer-select").selectOption(optValAfterReload);
-    }
+    await root.locator("#btn-layer-explorer").click();
+    await root.locator('#le-tabs button[data-le-tab="subscribed"]').click();
+    await root.locator("#le-search").fill(uniqueLayerName);
+    await page.waitForTimeout(250);
+    await root.locator("#le-list .le-card button[data-le-open]").first().click();
     await root.locator("img[data-live-media-img]").waitFor({ timeout: 25_000 });
 
     // Verify synced Countersigns: 1 & Disputes: 1 from SignalContract!

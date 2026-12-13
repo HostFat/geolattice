@@ -174,16 +174,15 @@ async function main() {
       .filter({ hasText: /LDI Discovery OK! \+[1-9]/ })
       .waitFor({ timeout: 35_000 });
 
-    const heavyOptVal = await root
-      .locator("#layer-select option")
-      .evaluateAll((opts, title) => {
-        const match = opts.find((o) => o.textContent?.includes(title));
-        return match ? match.value : null;
-      }, heavyLayerName);
-    if (heavyOptVal === null) {
-      throw new Error(`User B did not discover Heavy layer "${heavyLayerName}"!`);
+    await root.locator("#btn-layer-explorer").click();
+    await root.locator('#le-tabs button[data-le-tab="network"]').click();
+    await root.locator("#le-search").fill(heavyLayerName);
+    await page.waitForTimeout(250);
+    const heavyMatchCount = await root.locator("#le-list .le-card").count();
+    if (heavyMatchCount < 1) {
+      throw new Error(`User B did not discover Heavy layer "${heavyLayerName}" in Layer Explorer!`);
     }
-    await root.locator("#layer-select").selectOption(heavyOptVal);
+    await root.locator("#le-list .le-card button[data-le-open]").first().click();
 
     // User B fetches TileIndex summary -> auto-selects pin -> lazy-loads PointHeavyContract (6KB dossier + Revision #1) + 2-chunk PDF!
     await root
@@ -197,13 +196,25 @@ async function main() {
     await root.locator("a[data-live-media-doc]").waitFor({ timeout: 30_000 });
     console.log(`[heavy-e2e] User B lazy-loaded full 6KB PointHeavyContract + PointRevision #1 + reassembled 2-chunk 650KB PDF from Freenet!`);
 
-    // Restore Owner seedA
+    // Restore Owner seedA -> physically retire the 2-chunk MediaManifest on-chain (Bug B verification!)
     await root.locator("#freenet-seed-box").fill(seedA);
     await root.locator("#btn-freenet-import-seed").click();
     await root
       .locator("#freenet-sync-status")
       .filter({ hasText: /Imported Ed25519 identity pk:/ })
       .waitFor({ timeout: 15_000 });
+
+    const retireBtn = root.locator("button[data-retire-blob]").first();
+    const retiredHash = await retireBtn.getAttribute("data-retire-blob");
+    await retireBtn.click();
+    await root
+      .locator(`div[data-media-retired="${retiredHash}"]`)
+      .waitFor({ timeout: 30_000 });
+    const retireSyncText = (await root.locator("#freenet-sync-status").textContent()) ?? "";
+    if (!retireSyncText.includes("2/2 chunks erased")) {
+      throw new Error(`Expected live 2/2 chunks erased on MediaManifest retirement, got: ${retireSyncText}`);
+    }
+    console.log(`[heavy-e2e] Multi-chunk MediaManifest physical retirement LIVE OK: ${retireSyncText}`);
 
     if (consoleErrors.length > 0) throw new Error(`Console errors: ${consoleErrors.join(" | ")}`);
     if (pageErrors.length > 0) throw new Error(`Page errors: ${pageErrors.join(" | ")}`);

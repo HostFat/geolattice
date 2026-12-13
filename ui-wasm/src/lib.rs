@@ -17,7 +17,7 @@ use freenet_stdlib::prelude::{
 };
 use geolattice_common::canonical::{
     cbor_decode_strict, cbor_encode_canonical, decode_hex, encode_hex, CanonicalWriter, Hash32,
-    PubKey, Sig64,
+    LangCode, PubKey, Sig64,
 };
 use geolattice_common::crypto::{public_key_from_seed, sign_ed25519, SIG_ALGO_ED25519};
 use geolattice_common::delegate_protocol::{DelegateCommand, DelegateReply};
@@ -30,7 +30,7 @@ use geolattice_common::fora_gov::{
 use geolattice_common::media::{
     compute_manifest_blob_hash, sanitize_exif, validate_media_ref_policy, AudioTranscriptRecord,
     FullExifMetadata, MediaChunkKind, MediaManifestRecord, PqExifEnvelope, PqPublicKeyBundle,
-    TilePointSummary, MAX_MEDIA_CHUNK_BYTES,
+    TilePointSummary, TranscriptSource, MAX_MEDIA_CHUNK_BYTES,
 };
 use geolattice_common::pow::{
     layer_creation_target_q8, solve_pow, verify_pow, LdiTier, PowCurveConfig, PowProof,
@@ -893,6 +893,31 @@ pub enum RpcRequest {
         #[serde(default)]
         secondary_tags: Vec<String>,
         floor_q8: u16,
+        pow_nonce: u64,
+        sig_hex: String,
+    },
+    /// Append-only `AudioTranscriptRecord` Step 1 on `PointHeavyContract` (12-bit PoW + Ed25519 signature).
+    PrepareAudioTranscript {
+        layer_id_hex: String,
+        point_id_hex: String,
+        audio_blob_hash_hex: String,
+        lang: String,
+        text: String,
+        declared_day: u32,
+        author_pk_hex: String,
+        #[serde(default)]
+        pow_nonce: Option<u64>,
+    },
+    /// Append-only `AudioTranscriptRecord` Step 2: verify & merge into `PointHeavyState` for `UPDATE`.
+    FinalizeAudioTranscript {
+        existing_state_hex: String,
+        layer_id_hex: String,
+        point_id_hex: String,
+        audio_blob_hash_hex: String,
+        lang: String,
+        text: String,
+        declared_day: u32,
+        author_pk_hex: String,
         pow_nonce: u64,
         sig_hex: String,
     },
@@ -5106,10 +5131,30 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 })
                 .collect();
             revs.sort_by_key(|v| v["revision_seq"].as_u64().unwrap_or(0));
+            let transcripts: Vec<_> = decoded
+                .transcripts
+                .into_iter()
+                .map(|(tid, tr)| {
+                    let lang_str = std::str::from_utf8(&tr.lang.0).unwrap_or("en").to_string();
+                    serde_json::json!({
+                        "transcript_id_hex": tid.to_hex(),
+                        "audio_blob_hash_hex": tr.audio_blob_hash.to_hex(),
+                        "lang": lang_str,
+                        "source": match tr.source {
+                            TranscriptSource::Manual => "Manual",
+                            TranscriptSource::OnDeviceModel => "OnDeviceModel",
+                        },
+                        "text": tr.text,
+                        "declared_day": tr.declared_day,
+                        "author_pk_hex": tr.author_pk.to_hex(),
+                    })
+                })
+                .collect();
             Ok(serde_json::json!({
                 "point": pt_json,
                 "revisions": revs,
-                "transcript_count": decoded.transcripts.len(),
+                "transcript_count": transcripts.len(),
+                "transcripts": transcripts,
             }))
         }
         RpcRequest::PrepareMediaManifest {
@@ -5407,6 +5452,114 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             let state_cbor = cbor_encode_canonical(&full_state)?;
             Ok(serde_json::json!({
                 "revision_id_hex": rev_id.to_hex(),
+                "state_delta_hex": encode_hex(&state_cbor),
+            }))
+        }
+        RpcRequest::PrepareAudioTranscript {
+            layer_id_hex,
+            point_id_hex,
+            audio_blob_hash_hex,
+            lang,
+            text,
+            declared_day,
+            author_pk_hex,
+            pow_nonce,
+        } => {
+            let lb = lang.trim().to_ascii_lowercase();
+            let lang_bytes = lb.as_bytes();
+            if lang_bytes.len() != 2 || !lang_bytes.iter().all(|b| b.is_ascii_lowercase()) {
+                return Err("lang must be a 2-letter ASCII ISO-639-1 code (e.g. en, it, fr)".into());
+            }
+            let tr = AudioTranscriptRecord {
+                layer_id: parse_hash32(&layer_id_hex)?,
+                point_id: parse_hash32(&point_id_hex)?,
+                audio_blob_hash: parse_hash32(&audio_blob_hash_hex)?,
+                lang: LangCode([lang_bytes[0], lang_bytes[1]]),
+                source: TranscriptSource::Manual,
+                model_manifest_hash: None,
+                text,
+                declared_day,
+                author_pk: parse_pubkey(&author_pk_hex)?,
+                pow: PowProof {
+                    algo: POW_ALGO_BLAKE3,
+                    nonce: pow_nonce.unwrap_or(0),
+                },
+                sig_algo: SIG_ALGO_ED25519,
+                sig: Sig64::ZERO,
+            };
+            Ok(serde_json::json!({
+                "min_pow_q8": 12 * 256,
+                "pow_challenge_hex": tr.pow_challenge().to_hex(),
+                "signing_bytes_hex": encode_hex(&tr.signing_bytes()),
+            }))
+        }
+        RpcRequest::FinalizeAudioTranscript {
+            existing_state_hex,
+            layer_id_hex,
+            point_id_hex,
+            audio_blob_hash_hex,
+            lang,
+            text,
+            declared_day,
+            author_pk_hex,
+            pow_nonce,
+            sig_hex,
+        } => {
+            const TRANSCRIPT_MIN_POW_Q8: u16 = 12 * 256;
+            #[derive(Serialize, Deserialize)]
+            struct PointHeavyStateFullWire {
+                point: Option<PointImmutable>,
+                #[serde(default)]
+                revisions: BTreeMap<Hash32, PointRevision>,
+                #[serde(default)]
+                transcripts: BTreeMap<Hash32, AudioTranscriptRecord>,
+            }
+            let raw_existing = decode_hex(&existing_state_hex).map_err(|e| e.to_string())?;
+            let mut full_state: PointHeavyStateFullWire = cbor_decode_strict(&raw_existing)
+                .map_err(|e| format!("invalid existing PointHeavyState CBOR: {e}"))?;
+            let Some(ref target_pt) = full_state.point else {
+                return Err("existing PointHeavyState has no base point".into());
+            };
+            let lid = parse_hash32(&layer_id_hex)?;
+            let pid = parse_hash32(&point_id_hex)?;
+            let audio_hash = parse_hash32(&audio_blob_hash_hex)?;
+            if !target_pt
+                .body
+                .media
+                .iter()
+                .any(|m| m.kind == MediaKind::Audio && m.blob_hash == audio_hash)
+            {
+                return Err("audio_blob_hash does not match any Audio attachment on this Heavy point".into());
+            }
+            let lb = lang.trim().to_ascii_lowercase();
+            let lang_bytes = lb.as_bytes();
+            if lang_bytes.len() != 2 || !lang_bytes.iter().all(|b| b.is_ascii_lowercase()) {
+                return Err("lang must be a 2-letter ASCII ISO-639-1 code (e.g. en, it, fr)".into());
+            }
+            let tr = AudioTranscriptRecord {
+                layer_id: lid,
+                point_id: pid,
+                audio_blob_hash: audio_hash,
+                lang: LangCode([lang_bytes[0], lang_bytes[1]]),
+                source: TranscriptSource::Manual,
+                model_manifest_hash: None,
+                text,
+                declared_day,
+                author_pk: parse_pubkey(&author_pk_hex)?,
+                pow: PowProof {
+                    algo: POW_ALGO_BLAKE3,
+                    nonce: pow_nonce,
+                },
+                sig_algo: SIG_ALGO_ED25519,
+                sig: parse_sig64(&sig_hex)?,
+            };
+            tr.verify_self(&lid, &pid, TRANSCRIPT_MIN_POW_Q8)
+                .map_err(|e| e.to_string())?;
+            let tid = tr.transcript_id();
+            full_state.transcripts.insert(tid, tr);
+            let state_cbor = cbor_encode_canonical(&full_state)?;
+            Ok(serde_json::json!({
+                "transcript_id_hex": tid.to_hex(),
                 "state_delta_hex": encode_hex(&state_cbor),
             }))
         }

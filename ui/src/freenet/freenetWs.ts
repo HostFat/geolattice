@@ -583,7 +583,7 @@ export class FreenetWsClient {
     }
     const creatorPkHex = this.identityPublicKeyHex;
     const layerWasmHex = await this.fetchVerifiedContractWasmHex("layer");
-    const center = layer.center ?? { lat: 41.9029, lon: 12.4534 };
+    const center = layer.center ?? { lat: 51.5074, lon: -0.1278 };
     const centerLatE7 = Math.round(center.lat * 1e7);
     const centerLonE7 = Math.round(center.lon * 1e7);
     const areaKm2E2 = Math.max(100, Math.round(layer.areaKm2 * 100));
@@ -2176,6 +2176,22 @@ export class FreenetWsClient {
       forkNotices: ForkNoticeItem[];
       memberCount: number;
     } | null;
+    decodedTileIndex: {
+      points: CivicPoint[];
+    } | null;
+    decodedPointHeavy: {
+      point: CivicPoint | null;
+      revisionCount: number;
+      transcriptCount: number;
+    } | null;
+    decodedMediaManifest: {
+      blobHashHex: string;
+      kind: number;
+      mimeId: number;
+      totalSizeBytes: number;
+      chunkCount: number;
+      chunkHashesHex: string[];
+    } | null;
   }> {
     await this.connect();
     const cid = contractId.trim();
@@ -2253,6 +2269,22 @@ export class FreenetWsClient {
       forkNotices: ForkNoticeItem[];
       memberCount: number;
     } | null = null;
+    let decodedTileIndex: {
+      points: CivicPoint[];
+    } | null = null;
+    let decodedPointHeavy: {
+      point: CivicPoint | null;
+      revisionCount: number;
+      transcriptCount: number;
+    } | null = null;
+    let decodedMediaManifest: {
+      blobHashHex: string;
+      kind: number;
+      mimeId: number;
+      totalSizeBytes: number;
+      chunkCount: number;
+      chunkHashesHex: string[];
+    } | null = null;
 
     try {
       const b = this.wasm.decodeSpatialBucketState(stateHex);
@@ -2324,7 +2356,79 @@ export class FreenetWsClient {
                   })),
                 };
               } catch {
-                // other contract state format
+                try {
+                  const ti = this.wasm.decodeTileIndexState(stateHex);
+                  decodedTileIndex = {
+                    points: ti.points.map((s) => ({
+                      pointId: s.point_id_hex,
+                      layerId: s.layer_id_hex,
+                      authorPk: s.author_pk_hex,
+                      authorLabel: `pk:${s.author_pk_hex.slice(0, 8)}`,
+                      createdTs: s.created_ts,
+                      vocabCode: s.vocab_code,
+                      categoryLabel: `${VOCAB_LABELS[s.vocab_code] ?? "Heavy Entry"}${s.media_count > 0 ? ` (${s.media_count} media)` : ""}`,
+                      provenance: Math.max(0, Math.min(4, s.provenance)) as ProvenanceTier,
+                      isEvent: s.has_video,
+                      geometry: { kind: "Point", coord: { lat: s.lat, lon: s.lon } },
+                      bodyText: "Tap to lazy-load full Heavy record from PointHeavyContract…",
+                      tags: ["freenet-p2p", "heavy-tile"],
+                      dagParents: s.dag_parents,
+                      countersigns: 0,
+                      disputes: 0,
+                      media: [],
+                      freenetBucketContractId: cid,
+                      headerCborHex: s.header_cbor_hex,
+                      heavyBodyLoaded: false,
+                    })),
+                  };
+                } catch {
+                  try {
+                    const ph = this.wasm.decodePointHeavyState(stateHex);
+                    const pt = ph.point
+                      ? decodedBucketPointToCivic(ph.point, cid, mediaBindings, pqExifEnvelopes)
+                      : null;
+                    if (pt) {
+                      pt.heavyBodyLoaded = true;
+                      pt.freenetPointHeavyContractId = cid;
+                      pt.revisions = ph.revisions.map((r) => ({
+                        revisionId: r.revision_id_hex,
+                        revisionSeq: r.revision_seq,
+                        authorPk: r.author_pk_hex,
+                        createdTs: r.created_ts,
+                        bodyText: r.new_body_text ?? undefined,
+                        tags: r.new_tags ?? undefined,
+                      }));
+                      pt.transcripts = (ph.transcripts ?? []).map((t) => ({
+                        transcriptId: t.transcript_id_hex,
+                        audioBlobHash: t.audio_blob_hash_hex,
+                        lang: t.lang,
+                        source: t.source,
+                        text: t.text,
+                        declaredDay: t.declared_day,
+                        authorPk: t.author_pk_hex,
+                      }));
+                    }
+                    decodedPointHeavy = {
+                      point: pt,
+                      revisionCount: ph.revisions.length,
+                      transcriptCount: ph.transcript_count,
+                    };
+                  } catch {
+                    try {
+                      const mm = this.wasm.decodeMediaManifestState(stateHex);
+                      decodedMediaManifest = {
+                        blobHashHex: mm.blob_hash_hex,
+                        kind: mm.kind,
+                        mimeId: mm.mime_id,
+                        totalSizeBytes: mm.total_size_bytes,
+                        chunkCount: mm.chunk_hashes_hex.length,
+                        chunkHashesHex: mm.chunk_hashes_hex,
+                      };
+                    } catch {
+                      // other contract state format
+                    }
+                  }
+                }
               }
             }
           }
@@ -2345,6 +2449,9 @@ export class FreenetWsClient {
       decodedMediaChunk,
       decodedSignals,
       decodedJoinNotices,
+      decodedTileIndex,
+      decodedPointHeavy,
+      decodedMediaManifest,
     };
   }
 
@@ -2822,9 +2929,9 @@ export class FreenetWsClient {
     }
     // Use 384 KiB chunks (well under Freenet's ~512 KiB WS/transport frame ceiling including CBOR + bincode headers; 64 × 384 KiB = 24 MiB)
     const MAX_CHUNK = 384 * 1024;
-    const MAX_TOTAL = 32 * 1024 * 1024;
+    const MAX_TOTAL = 64 * MAX_CHUNK; // 24 MiB
     if (bytes.length === 0 || bytes.length > MAX_TOTAL) {
-      throw new Error(`Multi-chunk media size ${(bytes.length / 1024 / 1024).toFixed(2)} MiB out of 1B..=32MiB bounds`);
+      throw new Error(`Multi-chunk media size ${(bytes.length / 1024 / 1024).toFixed(2)} MiB out of 1B..=24MiB bounds`);
     }
     const chunkCount = Math.ceil(bytes.length / MAX_CHUNK);
     if (chunkCount > 64) {
@@ -2977,6 +3084,45 @@ export class FreenetWsClient {
       bytes: merged,
       mimeType,
       chunkCount: parts.length,
+      manifestContractId: derived.contract_id,
+    };
+  }
+
+  /** Physically retire a multi-chunk `MediaManifestContract`'s underlying `MediaChunkContract`s (Owner or Safety Mod). */
+  async retireMediaManifest(
+    layer: CivicLayer,
+    blobHashHex: string,
+    reason: string
+  ): Promise<{ retiredChunks: number; totalChunks: number; asSafetyMod: boolean; manifestContractId: string }> {
+    if (!this.delegateReady || !this.identityPublicKeyHex) {
+      throw new Error("user-delegate not initialized");
+    }
+    await this.connect();
+    const manifestWasmHex = await this.fetchVerifiedContractWasmHex("media-manifest");
+    const derived = this.wasm.deriveMediaManifestContract({
+      mediaManifestWasmHex: manifestWasmHex,
+      blobHashHex,
+    });
+    const req = this.wasm.freenetEncodeGetContract(derived.contract_id, false);
+    const resp = await this.sendFrameSerialized(
+      req.frame_hex,
+      (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
+      `get:media-manifest-retire:${derived.contract_id.slice(0, 8)}`,
+      10_000
+    );
+    const dec = this.wasm.decodeMediaManifestState(String(resp.state_hex ?? ""));
+    let retiredChunks = 0;
+    let asSafetyMod = false;
+    for (const chHash of dec.chunk_hashes_hex) {
+      const chBind = await this.deriveMediaChunkBinding(layer, chHash);
+      const ret = await this.retireMediaChunk(layer, chHash, chBind.contractId, chBind.keyHex, reason);
+      retiredChunks += 1;
+      asSafetyMod = asSafetyMod || ret.asSafetyMod;
+    }
+    return {
+      retiredChunks,
+      totalChunks: dec.chunk_hashes_hex.length,
+      asSafetyMod,
       manifestContractId: derived.contract_id,
     };
   }
@@ -3254,62 +3400,80 @@ export class FreenetWsClient {
   }> {
     await this.connect();
     const pointHeavyWasmHex = await this.fetchVerifiedContractWasmHex("point-heavy");
-    const floorQ8 = layer.pointPowFloorQ8;
+    // Try current floor first, then fall back to genesis floor (pre-Raid Heavy points stay fetchable after Raid Mode!).
+    const floorCandidates = Array.from(
+      new Set(
+        [layer.pointPowFloorQ8, layer.genesisPointPowFloorQ8].filter(
+          (v): v is number => typeof v === "number" && v > 0
+        )
+      )
+    );
     const tryFlags = isEventHint ? [true, false] : [false, true];
     let lastErr: Error | null = null;
-    for (const isEvent of tryFlags) {
-      try {
-        const derived = this.wasm.derivePointHeavyContract({
-          pointHeavyWasmHex,
-          layerIdHex: layer.layerId,
-          pointIdHex,
-          layerOwnerPkHex: layer.ownerPk,
-          isEvent,
-          floorQ8,
-        });
-        const req = this.wasm.freenetEncodeGetContract(derived.contract_id, true);
-        const resp = await this.sendFrameSerialized(
-          req.frame_hex,
-          (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
-          `get:point-heavy:${derived.contract_id.slice(0, 8)}`,
-          6_000
-        );
-        const stateHex = String(resp.state_hex ?? "");
-        const dec = this.wasm.decodePointHeavyState(stateHex);
-        if (!dec.point) throw new Error("Empty PointHeavyState");
-        const civic = decodedBucketPointToCivic(
-          dec.point,
-          derived.contract_id,
-          layer.freenetMediaContracts,
-          layer.pqExifEnvelopes
-        );
-        civic.isEvent = isEvent;
-        civic.freenetPointHeavyContractId = derived.contract_id;
-        civic.freenetPointHeavyKeyHex = derived.contract_key_hex;
-        civic.heavyBodyLoaded = true;
-        civic.revisions = dec.revisions.map((r) => ({
-          revisionId: r.revision_id_hex,
-          revisionSeq: r.revision_seq,
-          authorPk: r.author_pk_hex,
-          createdTs: r.created_ts,
-          bodyText: r.new_body_text ?? undefined,
-          tags: r.new_tags ?? undefined,
-        }));
-        // Mark attachments > 512 KiB or video/manifest refs as multi-chunk manifests
-        for (const m of civic.media) {
-          if (m.sizeBytes > 512 * 1024 || m.kind === "Video" || !layer.freenetMediaContracts?.[m.blobHash]) {
-            m.isMultiChunkManifest = m.sizeBytes > 512 * 1024 || m.kind === "Video";
+    for (const floorQ8 of floorCandidates) {
+      for (const isEvent of tryFlags) {
+        try {
+          const derived = this.wasm.derivePointHeavyContract({
+            pointHeavyWasmHex,
+            layerIdHex: layer.layerId,
+            pointIdHex,
+            layerOwnerPkHex: layer.ownerPk,
+            isEvent,
+            floorQ8,
+          });
+          const req = this.wasm.freenetEncodeGetContract(derived.contract_id, true);
+          const resp = await this.sendFrameSerialized(
+            req.frame_hex,
+            (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
+            `get:point-heavy:${derived.contract_id.slice(0, 8)}`,
+            6_000
+          );
+          const stateHex = String(resp.state_hex ?? "");
+          const dec = this.wasm.decodePointHeavyState(stateHex);
+          if (!dec.point) throw new Error("Empty PointHeavyState");
+          const civic = decodedBucketPointToCivic(
+            dec.point,
+            derived.contract_id,
+            layer.freenetMediaContracts,
+            layer.pqExifEnvelopes
+          );
+          civic.isEvent = isEvent;
+          civic.freenetPointHeavyContractId = derived.contract_id;
+          civic.freenetPointHeavyKeyHex = derived.contract_key_hex;
+          civic.heavyBodyLoaded = true;
+          civic.revisions = dec.revisions.map((r) => ({
+            revisionId: r.revision_id_hex,
+            revisionSeq: r.revision_seq,
+            authorPk: r.author_pk_hex,
+            createdTs: r.created_ts,
+            bodyText: r.new_body_text ?? undefined,
+            tags: r.new_tags ?? undefined,
+          }));
+          civic.transcripts = (dec.transcripts ?? []).map((t) => ({
+            transcriptId: t.transcript_id_hex,
+            audioBlobHash: t.audio_blob_hash_hex,
+            lang: t.lang,
+            source: t.source,
+            text: t.text,
+            declaredDay: t.declared_day,
+            authorPk: t.author_pk_hex,
+          }));
+          // Mark attachments > 512 KiB or video/manifest refs as multi-chunk manifests
+          for (const m of civic.media) {
+            if (m.sizeBytes > 512 * 1024 || m.kind === "Video" || !layer.freenetMediaContracts?.[m.blobHash]) {
+              m.isMultiChunkManifest = m.sizeBytes > 512 * 1024 || m.kind === "Video";
+            }
           }
+          return {
+            point: civic,
+            contractId: derived.contract_id,
+            contractKeyHex: derived.contract_key_hex,
+            stateHex,
+            isEvent,
+          };
+        } catch (err) {
+          lastErr = err as Error;
         }
-        return {
-          point: civic,
-          contractId: derived.contract_id,
-          contractKeyHex: derived.contract_key_hex,
-          stateHex,
-          isEvent,
-        };
-      } catch (err) {
-        lastErr = err as Error;
       }
     }
     throw lastErr ?? new Error("PointHeavyContract not found");
@@ -3384,6 +3548,73 @@ export class FreenetWsClient {
     return {
       revisionIdHex: fin.revision_id_hex,
       revisionSeq: nextSeq,
+      contractId: live.contractId,
+    };
+  }
+
+  /** Publish a signed + 12-bit PoW `AudioTranscriptRecord` on a live `PointHeavyContract`! */
+  async publishHeavyAudioTranscript(
+    layer: CivicLayer,
+    pt: CivicPoint,
+    audioBlobHashHex: string,
+    text: string,
+    lang = "en",
+    onProgress?: (msg: string) => void
+  ): Promise<{ transcriptIdHex: string; declaredDay: number; contractId: string }> {
+    if (!this.delegateReady || !this.identityPublicKeyHex) {
+      throw new Error("user-delegate not initialized");
+    }
+    const authorPkHex = this.identityPublicKeyHex;
+    onProgress?.("Fetching latest PointHeavyContract state…");
+    const live = await this.fetchPointHeavyDetails(layer, pt.pointId, pt.isEvent);
+    const declaredDay = Math.floor(Date.now() / 86_400_000);
+    const cleanLang = (lang.trim().toLowerCase().slice(0, 2) || "en").padEnd(2, "n");
+
+    const prep1 = this.wasm.prepareAudioTranscript({
+      layerIdHex: layer.layerId,
+      pointIdHex: pt.pointId,
+      audioBlobHashHex,
+      lang: cleanLang,
+      text,
+      declaredDay,
+      authorPkHex,
+    });
+    onProgress?.("Solving 12-bit AudioTranscript PoW…");
+    const powNonce = await solvePowAsync(this.wasm, prep1.pow_challenge_hex, prep1.min_pow_q8);
+    const prep2 = this.wasm.prepareAudioTranscript({
+      layerIdHex: layer.layerId,
+      pointIdHex: pt.pointId,
+      audioBlobHashHex,
+      lang: cleanLang,
+      text,
+      declaredDay,
+      authorPkHex,
+      powNonce,
+    });
+    onProgress?.("Signing AudioTranscriptRecord inside user-delegate…");
+    const sig = await this.signWithDelegate(prep2.signing_bytes_hex);
+    const fin = this.wasm.finalizeAudioTranscript({
+      existingStateHex: live.stateHex,
+      layerIdHex: layer.layerId,
+      pointIdHex: pt.pointId,
+      audioBlobHashHex,
+      lang: cleanLang,
+      text,
+      declaredDay,
+      authorPkHex,
+      powNonce,
+      sigHex: sig.signatureHex,
+    });
+    onProgress?.(`Updating PointHeavyContract (${live.contractId.slice(0, 10)}…)…`);
+    const upd = this.wasm.freenetEncodeUpdateContract(live.contractKeyHex, fin.state_delta_hex);
+    await this.sendFrameSerialized(
+      upd.frame_hex,
+      (m) => m.kind === "update_response" && m.contract_id === live.contractId,
+      `update:point-heavy-transcript:${live.contractId.slice(0, 8)}`
+    );
+    return {
+      transcriptIdHex: fin.transcript_id_hex,
+      declaredDay,
       contractId: live.contractId,
     };
   }

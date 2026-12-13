@@ -76,7 +76,7 @@ export interface CivicMediaAttachment {
   rawExifDateTime?: string;
   freenetChunkContractId?: string;
   freenetChunkKeyHex?: string;
-  /** True when stored across 1..=64 chunks via `MediaManifestContract` (up to 32 MiB). */
+  /** True when stored across 1..=64 chunks via `MediaManifestContract` (up to 24 MiB = 64 × 384 KiB). */
   isMultiChunkManifest?: boolean;
   freenetManifestContractId?: string;
   chunkCount?: number;
@@ -122,6 +122,15 @@ export interface CivicPoint {
     createdTs: number;
     bodyText?: string;
     tags?: string[];
+  }>;
+  transcripts?: Array<{
+    transcriptId: string;
+    audioBlobHash: string;
+    lang: string;
+    source: "Manual" | "OnDeviceModel";
+    text: string;
+    declaredDay: number;
+    authorPk: string;
   }>;
 }
 
@@ -186,6 +195,8 @@ export interface CivicLayer {
   points: CivicPoint[];
   modEvents: ModFilterEventItem[];
   favorite?: boolean;
+  /** True when explicitly saved/owned/contributed so it persists in `user-delegate` (ephemeral LDI stays in RAM). */
+  subscribed?: boolean;
   vitality?: {
     layerVotes: number;
     pointConfirmations: number;

@@ -132,25 +132,23 @@ async function main() {
     }
     console.log(`[mobile-audit] Mobile bottom sheet opened cleanly (${Math.round(sheetBox.width)}x${Math.round(sheetBox.height)}).`);
 
-    // 4. Local Hidden Layers test: hide active layer (London) -> Hidden (1), then Hide All Demos -> Hidden (7)
-    const beforeCount = await root.locator("#layer-select option").count();
+    // 4. Local Hidden Layers & Layer Explorer test on 390x844: hide active layer (London) -> Hidden (1), then Hide Samples -> Hidden (7)
     await root.locator("#btn-hide-active-layer").click();
     await page.waitForTimeout(300);
-    const afterHideOne = await root.locator("#layer-select option").count();
     const hiddenBtn1 = await root.locator("#btn-hidden-layers-open").textContent();
-    if (afterHideOne !== beforeCount - 1 || hiddenBtn1 !== "Hidden (1)") {
-      throw new Error(`Expected count ${beforeCount - 1} & Hidden (1), got ${afterHideOne} & ${hiddenBtn1}`);
+    if (hiddenBtn1 !== "Hidden (1)") {
+      throw new Error(`Expected Hidden (1), got ${hiddenBtn1}`);
     }
-    console.log(`[mobile-audit] Hide active layer OK: dropdown ${beforeCount} -> ${afterHideOne}, button="${hiddenBtn1}"`);
+    console.log(`[mobile-audit] Hide active layer OK: button="${hiddenBtn1}"`);
 
     await root.locator("#btn-hide-all-demos").click();
     await page.waitForTimeout(500);
     const hiddenBtnAll = await root.locator("#btn-hidden-layers-open").textContent();
-    const emptyOptText = await root.locator("#layer-select option").first().textContent();
-    if (hiddenBtnAll !== "Hidden (7)" || !emptyOptText?.includes("All layers hidden")) {
-      throw new Error(`Expected Hidden (7) & empty placeholder, got ${hiddenBtnAll} / ${emptyOptText}`);
+    const emptyPickerText = await root.locator("#layer-picker-label").textContent();
+    if (hiddenBtnAll !== "Hidden (7)" || !emptyPickerText?.includes("All layers hidden")) {
+      throw new Error(`Expected Hidden (7) & empty placeholder, got ${hiddenBtnAll} / ${emptyPickerText}`);
     }
-    console.log(`[mobile-audit] Hide All Demos OK: "${hiddenBtnAll}", selector="${emptyOptText}"`);
+    console.log(`[mobile-audit] Hide All Samples OK: "${hiddenBtnAll}", picker="${emptyPickerText}"`);
 
     // 5. Reload page -> confirm Hidden (7) persisted in user-delegate v0.4 across reload!
     await page.reload({ waitUntil: "domcontentloaded", timeout: 30_000 });
@@ -168,26 +166,27 @@ async function main() {
     }
     console.log(`[mobile-audit] Hidden Layers persisted in user-delegate across reload: "${hiddenAfterReload}"!`);
 
-    // 6. Open Hidden Layers modal -> verify fit on 390x844 -> Unhide 1 layer -> Restore All!
+    // 6. Open Layer Explorer (Hidden tab) -> verify fit on 390x844 -> Unhide 1 layer -> Restore All!
     await root.locator("#btn-hidden-layers-open").click();
-    await page.waitForTimeout(200);
-    const hlBox = await root.locator("#hidden-layers-modal .modal-card").boundingBox();
-    if (!hlBox || hlBox.width > 390 || hlBox.height > 844) {
-      throw new Error(`Hidden Layers modal overflows 390x844: ${JSON.stringify(hlBox)}`);
+    await page.waitForTimeout(250);
+    const leBox = await root.locator("#layer-explorer-modal .modal-card").boundingBox();
+    if (!leBox || leBox.width > 390 || leBox.height > 844) {
+      throw new Error(`Layer Explorer modal overflows 390x844: ${JSON.stringify(leBox)}`);
     }
-    await root.locator("button[data-unhide-layer]").first().click();
+    await root.locator("button[data-le-unhide]").first().click();
     await page.waitForTimeout(300);
     const hiddenAfterUnhideOne = await root.locator("#btn-hidden-layers-open").textContent();
     if (hiddenAfterUnhideOne !== "Hidden (6)") {
       throw new Error(`Expected Hidden (6) after unhide 1, got: ${hiddenAfterUnhideOne}`);
     }
-    await root.locator("#btn-modal-unhide-all").click();
+    await root.locator("#btn-le-restore-all").click();
     await page.waitForTimeout(400);
+    await root.locator("#btn-le-close").click();
     const hiddenAfterRestoreAll = await root.locator("#btn-hidden-layers-open").textContent();
     if (hiddenAfterRestoreAll !== "Hidden (0)") {
       throw new Error(`Expected Hidden (0) after Restore All, got: ${hiddenAfterRestoreAll}`);
     }
-    console.log(`[mobile-audit] Unhide 1 -> Hidden (6), Restore All -> Hidden (0) OK!`);
+    console.log(`[mobile-audit] Layer Explorer on 390x844 + Unhide 1 -> Hidden (6), Restore All -> Hidden (0) OK!`);
 
     if (consoleErrors.length > 0) throw new Error(`Console errors: ${consoleErrors.join(" | ")}`);
     if (pageErrors.length > 0) throw new Error(`Page errors: ${pageErrors.join(" | ")}`);

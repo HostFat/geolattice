@@ -290,6 +290,176 @@ button.fav-active {
   pointer-events: auto;
 }
 
+.map-controls-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  pointer-events: none;
+}
+
+.search-area-btn {
+  pointer-events: auto;
+  background: rgba(2, 132, 199, 0.94);
+  border-color: var(--accent);
+  color: #f8fafc;
+  font-weight: 600;
+  font-size: 12px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+  white-space: nowrap;
+}
+
+.layer-picker-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 170px;
+  max-width: 320px;
+  background: #0f172a;
+  border: 1px solid var(--panel-border);
+  border-radius: 7px;
+  padding: 5px 9px;
+  text-align: left;
+  overflow: hidden;
+}
+
+.layer-picker-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.nearby-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(56, 189, 248, 0.18);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.layer-picker-caret {
+  color: var(--muted);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.layer-explorer-card {
+  max-width: 600px;
+  display: flex;
+  flex-direction: column;
+}
+
+.le-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.le-tabs button {
+  padding: 4px 8px;
+  font-size: 11px;
+  border-radius: 999px;
+  background: rgba(30, 41, 59, 0.85);
+  color: var(--muted);
+}
+
+.le-tabs button.active {
+  background: #0369a1;
+  border-color: var(--accent);
+  color: #f8fafc;
+  font-weight: 600;
+}
+
+.le-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+
+.le-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 52dvh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.le-card {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid var(--panel-border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.le-card.active {
+  border-color: var(--accent);
+  background: rgba(3, 105, 161, 0.18);
+}
+
+.le-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.le-card-title {
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.le-card-badges {
+  display: inline-flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.le-pill {
+  font-size: 10px;
+  padding: 1px 6px;
+}
+
+.le-card-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.le-card-actions {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.le-act-btn {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
 .zoom-controls button {
   width: 34px;
   height: 34px;
@@ -528,11 +698,21 @@ details.collapsible-section[open] > summary {
     justify-content: center;
   }
 
-  #layer-select {
-    flex: 1 1 150px;
-    min-width: 120px !important;
+  .layer-picker-btn {
+    flex: 1 1 140px;
+    min-width: 110px !important;
+    max-width: none;
     min-height: 36px;
     font-size: 12px;
+  }
+
+  .layer-explorer-card {
+    max-height: 86dvh;
+    padding: 12px;
+  }
+
+  .le-list {
+    max-height: 46dvh;
   }
 
   .topbar button {

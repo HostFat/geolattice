@@ -1986,6 +1986,15 @@ export class GeoLatticeWasm {
       new_tags: string[] | null;
     }>;
     transcript_count: number;
+    transcripts?: Array<{
+      transcript_id_hex: string;
+      audio_blob_hash_hex: string;
+      lang: string;
+      source: "Manual" | "OnDeviceModel";
+      text: string;
+      declared_day: number;
+      author_pk_hex: string;
+    }>;
   } {
     return this.rpc({ op: "decode_point_heavy_state", state_hex: stateHex });
   }
@@ -2137,6 +2146,56 @@ export class GeoLatticeWasm {
       new_body_text: input.newBodyText,
       secondary_tags: input.secondaryTags,
       floor_q8: input.floorQ8,
+      pow_nonce: input.powNonce,
+      sig_hex: input.sigHex,
+    });
+  }
+
+  prepareAudioTranscript(input: {
+    layerIdHex: string;
+    pointIdHex: string;
+    audioBlobHashHex: string;
+    lang: string;
+    text: string;
+    declaredDay: number;
+    authorPkHex: string;
+    powNonce?: number;
+  }): { min_pow_q8: number; pow_challenge_hex: string; signing_bytes_hex: string } {
+    return this.rpc({
+      op: "prepare_audio_transcript",
+      layer_id_hex: input.layerIdHex,
+      point_id_hex: input.pointIdHex,
+      audio_blob_hash_hex: input.audioBlobHashHex,
+      lang: input.lang,
+      text: input.text,
+      declared_day: input.declaredDay,
+      author_pk_hex: input.authorPkHex,
+      pow_nonce: input.powNonce,
+    });
+  }
+
+  finalizeAudioTranscript(input: {
+    existingStateHex: string;
+    layerIdHex: string;
+    pointIdHex: string;
+    audioBlobHashHex: string;
+    lang: string;
+    text: string;
+    declaredDay: number;
+    authorPkHex: string;
+    powNonce: number;
+    sigHex: string;
+  }): { transcript_id_hex: string; state_delta_hex: string } {
+    return this.rpc({
+      op: "finalize_audio_transcript",
+      existing_state_hex: input.existingStateHex,
+      layer_id_hex: input.layerIdHex,
+      point_id_hex: input.pointIdHex,
+      audio_blob_hash_hex: input.audioBlobHashHex,
+      lang: input.lang,
+      text: input.text,
+      declared_day: input.declaredDay,
+      author_pk_hex: input.authorPkHex,
       pow_nonce: input.powNonce,
       sig_hex: input.sigHex,
     });

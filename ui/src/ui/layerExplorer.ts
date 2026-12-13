@@ -1,0 +1,557 @@
+/**
+ * Scalable Layer Explorer (replaces the flat `<select>` dropdown for 10s–1000s of layers).
+ *
+ * Pure query/sort/paginate engine (`queryExplorerLayers`) + responsive desktop modal / mobile sheet UI.
+ * Keeps `Subscribed ★` / owned layers separate from ephemeral LDI `Network` layers and built-in `Samples`.
+ */
+
+import {
+  classifyLayerBuckets,
+  computeEvergreenVitality,
+  ensureLayerGovDefaults,
+  evaluatePowSignalStatus,
+} from "../governance/zeroCreator";
+import { isLayerSubscribedOrOwned } from "../state/workspaceHelper";
+import { CivicLayer, Coord } from "../types/model";
+
+export type ExplorerTab = "area" | "subscribed" | "global" | "network" | "samples" | "hidden";
+export type ExplorerFilter = "all" | "Light" | "Heavy" | "Evergreen" | "Mine";
+export type ExplorerSort = "score" | "nearest" | "evergreen" | "newest";
+
+export interface GeoBounds {
+  minLat: number;
+  maxLat: number;
+  minLon: number;
+  maxLon: number;
+}
+
+export interface ExplorerLayerRow {
+  layer: CivicLayer;
+  index: number;
+  distanceKm: number | null;
+  inArea: boolean;
+  isSample: boolean;
+  isSubscribed: boolean;
+  isMine: boolean;
+  isHidden: boolean;
+  evergreenScore: number;
+  rankScore: number;
+  signalStatus: "Normal" | "Contested" | "Deboosted";
+  latestTs: number;
+}
+
+export interface ExplorerQueryResult {
+  totalMatching: number;
+  pageItems: ExplorerLayerRow[];
+  remaining: number;
+  tabCounts: Record<ExplorerTab, number>;
+}
+
+const TIER_LABELS: Record<number, string> = {
+  0: "Global",
+  1: "Res0",
+  2: "Res1",
+  3: "Res2",
+};
+
+export function haversineKm(a: Coord, b: Coord): number {
+  const R = 6371;
+  const dLat = ((b.lat - a.lat) * Math.PI) / 180;
+  const dLon = ((b.lon - a.lon) * Math.PI) / 180;
+  const lat1 = (a.lat * Math.PI) / 180;
+  const lat2 = (b.lat * Math.PI) / 180;
+  const h =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+export function isLayerInArea(layer: CivicLayer, mapCenter: Coord, bounds: GeoBounds): boolean {
+  if (layer.ldiTier === 0) return true;
+  if (!layer.center) return false;
+  const { lat, lon } = layer.center;
+  if (lat >= bounds.minLat && lat <= bounds.maxLat && lon >= bounds.minLon && lon <= bounds.maxLon) {
+    return true;
+  }
+  const approxRadiusKm = Math.max(35, Math.min(800, Math.sqrt(Math.max(1, layer.areaKm2) / Math.PI) * 1.5));
+  return haversineKm(layer.center, mapCenter) <= approxRadiusKm;
+}
+
+export function computeFastRankScore(layer: CivicLayer, cutoffTs: number): number {
+  ensureLayerGovDefaults(layer, cutoffTs);
+  const pts = layer.points.length;
+  const evergreen = computeEvergreenVitality(layer);
+  const sig = evaluatePowSignalStatus(layer);
+  const arrivalMult = 1 / (1 + Math.max(0, layer.recentArrivals ?? 0) * 0.08);
+  const sigMult = sig === "Deboosted" ? 0.2 : sig === "Contested" ? 0.7 : 1.0;
+  const base = (pts * 2.5 + evergreen * 1.2 + (layer.freenetLayerContractId ? 4 : 0)) * arrivalMult * sigMult;
+  return Math.round(base * 10) / 10;
+}
+
+export function queryExplorerLayers(opts: {
+  layers: CivicLayer[];
+  hiddenLayerIds: Set<string>;
+  defaultDemoIds: Set<string>;
+  identityPk: string | null;
+  mapCenter: Coord;
+  bounds: GeoBounds;
+  cutoffTs: number;
+  tab: ExplorerTab;
+  filter: ExplorerFilter;
+  sort: ExplorerSort;
+  searchQuery: string;
+  limit: number;
+}): ExplorerQueryResult {
+  const q = opts.searchQuery.trim().toLowerCase();
+  const tabCounts: Record<ExplorerTab, number> = {
+    area: 0,
+    subscribed: 0,
+    global: 0,
+    network: 0,
+    samples: 0,
+    hidden: 0,
+  };
+
+  const rows: ExplorerLayerRow[] = [];
+  for (let i = 0; i < opts.layers.length; i++) {
+    const layer = opts.layers[i];
+    ensureLayerGovDefaults(layer, opts.cutoffTs);
+    const isHidden = opts.hiddenLayerIds.has(layer.layerId);
+    const isSample = opts.defaultDemoIds.has(layer.layerId) && !layer.freenetLayerContractId;
+    const isMine = Boolean(opts.identityPk && layer.ownerPk === opts.identityPk);
+    const isSubscribed = isLayerSubscribedOrOwned(layer, opts.identityPk, opts.defaultDemoIds);
+    const inArea = isLayerInArea(layer, opts.mapCenter, opts.bounds);
+    const distanceKm = layer.center ? haversineKm(layer.center, opts.mapCenter) : null;
+    const evergreenScore = computeEvergreenVitality(layer);
+    const rankScore = computeFastRankScore(layer, opts.cutoffTs);
+    const signalStatus = evaluatePowSignalStatus(layer);
+    const latestTs = Math.max(
+      layer.ownerCanaryTs || 0,
+      layer.vitality?.lastPingTs || 0,
+      ...layer.points.map((p) => p.createdTs)
+    );
+
+    if (isHidden) {
+      tabCounts.hidden += 1;
+    } else {
+      if (inArea) tabCounts.area += 1;
+      if (isSubscribed) tabCounts.subscribed += 1;
+      if (layer.ldiTier === 0) tabCounts.global += 1;
+      if (!isSample) tabCounts.network += 1;
+      if (isSample) tabCounts.samples += 1;
+    }
+
+    rows.push({
+      layer,
+      index: i,
+      distanceKm,
+      inArea,
+      isSample,
+      isSubscribed,
+      isMine,
+      isHidden,
+      evergreenScore,
+      rankScore,
+      signalStatus,
+      latestTs,
+    });
+  }
+
+  let filtered = rows.filter((r) => {
+    if (opts.tab === "hidden") return r.isHidden;
+    if (r.isHidden) return false;
+    if (opts.tab === "area") return r.inArea;
+    if (opts.tab === "subscribed") return r.isSubscribed;
+    if (opts.tab === "global") return r.layer.ldiTier === 0;
+    if (opts.tab === "network") return !r.isSample;
+    if (opts.tab === "samples") return r.isSample;
+    return true;
+  });
+
+  if (opts.filter === "Light") {
+    filtered = filtered.filter((r) => r.layer.weightClass === "Light");
+  } else if (opts.filter === "Heavy") {
+    filtered = filtered.filter((r) => r.layer.weightClass === "Heavy");
+  } else if (opts.filter === "Evergreen") {
+    filtered = filtered.filter((r) => classifyLayerBuckets(r.layer, opts.cutoffTs).includes("Evergreen"));
+  } else if (opts.filter === "Mine") {
+    filtered = filtered.filter((r) => r.isMine);
+  }
+
+  if (q.length > 0) {
+    filtered = filtered.filter((r) => {
+      const hay = `${r.layer.name} ${r.layer.description} ${r.layer.layerId} ${r.layer.ownerPk}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }
+
+  filtered.sort((a, b) => {
+    if (opts.sort === "nearest") {
+      const da = a.distanceKm ?? 999_999;
+      const db = b.distanceKm ?? 999_999;
+      if (Math.abs(da - db) > 0.05) return da - db;
+      return b.rankScore - a.rankScore;
+    }
+    if (opts.sort === "evergreen") {
+      if (b.evergreenScore !== a.evergreenScore) return b.evergreenScore - a.evergreenScore;
+      return b.rankScore - a.rankScore;
+    }
+    if (opts.sort === "newest") {
+      if (b.latestTs !== a.latestTs) return b.latestTs - a.latestTs;
+      return b.rankScore - a.rankScore;
+    }
+    // Default "score": Subscribed slightly boosted only on ties; rankScore dominates
+    if (b.rankScore !== a.rankScore) return b.rankScore - a.rankScore;
+    return (a.distanceKm ?? 999_999) - (b.distanceKm ?? 999_999);
+  });
+
+  const totalMatching = filtered.length;
+  const pageItems = filtered.slice(0, Math.max(1, opts.limit));
+  return {
+    totalMatching,
+    pageItems,
+    remaining: Math.max(0, totalMatching - pageItems.length),
+    tabCounts,
+  };
+}
+
+function escHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function formatDistance(km: number | null, tier: number): string {
+  const tierLabel = TIER_LABELS[tier] ?? "Res2";
+  if (tier === 0) return "Global";
+  if (km === null) return tierLabel;
+  if (km < 1) return `${Math.round(km * 1000)} m · ${tierLabel}`;
+  if (km < 100) return `${km.toFixed(1)} km · ${tierLabel}`;
+  return `${Math.round(km).toLocaleString("en-US")} km · ${tierLabel}`;
+}
+
+export interface LayerExplorerController {
+  open: (tab?: ExplorerTab) => void;
+  close: () => void;
+  refresh: () => void;
+  setActiveTab: (tab: ExplorerTab) => void;
+  getTabCounts: () => Record<ExplorerTab, number>;
+}
+
+export function createLayerExplorer(opts: {
+  getLayers: () => CivicLayer[];
+  getActiveLayerIdx: () => number;
+  getHiddenLayerIds: () => Set<string>;
+  defaultDemoIds: Set<string>;
+  getIdentityPk: () => string | null;
+  getMapCenter: () => Coord;
+  getVisibleBounds: () => GeoBounds;
+  getCutoffTs: () => number;
+  onSelectLayer: (index: number) => void;
+  onToggleSubscribe: (layerId: string) => void;
+  onHideLayer: (layerId: string) => void;
+  onUnhideLayer: (layerId: string) => void;
+  onHideAllSamples: () => void;
+  onRestoreAllHidden: () => void;
+  onDiscoverHere: () => Promise<void>;
+}): LayerExplorerController {
+  const modal = document.getElementById("layer-explorer-modal") as HTMLElement;
+  const btnOpen = document.getElementById("btn-layer-explorer") as HTMLButtonElement;
+  const btnLabel = document.getElementById("layer-picker-label") as HTMLElement;
+  const nearbyBadge = document.getElementById("nearby-layers-badge") as HTMLElement;
+  const btnClose = document.getElementById("btn-le-close") as HTMLButtonElement;
+  const searchInput = document.getElementById("le-search") as HTMLInputElement;
+  const tabsEl = document.getElementById("le-tabs") as HTMLElement;
+  const filterChipsEl = document.getElementById("le-filter-chips") as HTMLElement;
+  const sortSelect = document.getElementById("le-sort") as HTMLSelectElement;
+  const listEl = document.getElementById("le-list") as HTMLElement;
+  const summaryEl = document.getElementById("le-summary") as HTMLElement;
+  const batchActionsEl = document.getElementById("le-batch-actions") as HTMLElement;
+  const btnMore = document.getElementById("btn-le-more") as HTMLButtonElement;
+  const btnDiscover = document.getElementById("btn-le-discover") as HTMLButtonElement;
+  const btnHiddenOpen = document.getElementById("btn-hidden-layers-open") as HTMLButtonElement | null;
+
+  let activeTab: ExplorerTab = "area";
+  let activeFilter: ExplorerFilter = "all";
+  let activeSort: ExplorerSort = "score";
+  let searchQuery = "";
+  let pageLimit = 25;
+  let lastTabCounts: Record<ExplorerTab, number> = {
+    area: 0,
+    subscribed: 0,
+    global: 0,
+    network: 0,
+    samples: 0,
+    hidden: 0,
+  };
+
+  function render(): void {
+    const layers = opts.getLayers();
+    const activeIdx = opts.getActiveLayerIdx();
+    const activeLayer = layers[activeIdx];
+    const hiddenSet = opts.getHiddenLayerIds();
+
+    const result = queryExplorerLayers({
+      layers,
+      hiddenLayerIds: hiddenSet,
+      defaultDemoIds: opts.defaultDemoIds,
+      identityPk: opts.getIdentityPk(),
+      mapCenter: opts.getMapCenter(),
+      bounds: opts.getVisibleBounds(),
+      cutoffTs: opts.getCutoffTs(),
+      tab: activeTab,
+      filter: activeFilter,
+      sort: activeSort,
+      searchQuery,
+      limit: pageLimit,
+    });
+    lastTabCounts = result.tabCounts;
+
+    // Update topbar picker button label & nearby badge
+    if (activeLayer && !hiddenSet.has(activeLayer.layerId)) {
+      const star = activeLayer.favorite || activeLayer.subscribed ? "★ " : "";
+      const tag = activeLayer.weightClass === "Heavy" ? " [H]" : "";
+      btnLabel.textContent = `${star}${activeLayer.name}${tag}`;
+      btnOpen.title = `${activeLayer.name} (${activeLayer.weightClass}) — Click to browse or switch layers`;
+    } else {
+      btnLabel.textContent =
+        hiddenSet.size > 0
+          ? `All layers hidden (${hiddenSet.size}) — Explore`
+          : "Explore Layers…";
+      btnOpen.title = "Open Layer Explorer";
+    }
+    const otherInArea = Math.max(0, result.tabCounts.area - (activeLayer ? 1 : 0));
+    if (otherInArea > 0) {
+      nearbyBadge.textContent = `+${otherInArea}`;
+      nearbyBadge.style.display = "inline-flex";
+      nearbyBadge.title = `${result.tabCounts.area} layer(s) in this area`;
+    } else {
+      nearbyBadge.style.display = "none";
+    }
+    if (btnHiddenOpen) {
+      btnHiddenOpen.textContent = `Hidden (${hiddenSet.size})`;
+    }
+
+    // Update tab badges
+    const tabLabels: Record<ExplorerTab, string> = {
+      area: `In Area (${result.tabCounts.area})`,
+      subscribed: `Subscribed ★ (${result.tabCounts.subscribed})`,
+      global: `Global (${result.tabCounts.global})`,
+      network: `Network (${result.tabCounts.network})`,
+      samples: `Samples (${result.tabCounts.samples})`,
+      hidden: `Hidden (${result.tabCounts.hidden})`,
+    };
+    tabsEl.querySelectorAll<HTMLButtonElement>("button[data-le-tab]").forEach((btn) => {
+      const t = btn.dataset.leTab as ExplorerTab;
+      btn.classList.toggle("active", t === activeTab);
+      if (tabLabels[t]) btn.textContent = tabLabels[t];
+    });
+
+    // Only rebuild the card list when modal is open (zero DOM cost while browsing map!)
+    if (modal.style.display !== "flex") return;
+
+    summaryEl.textContent = `Showing ${result.pageItems.length} of ${result.totalMatching} layer(s) · Delegate persists Subscribed/Owned only (${result.tabCounts.subscribed})`;
+
+    // Contextual batch actions for Samples / Hidden tabs
+    if (activeTab === "samples" && result.tabCounts.samples > 0) {
+      batchActionsEl.innerHTML = `<button type="button" id="btn-le-hide-samples">Hide All Samples (${result.tabCounts.samples})</button>`;
+      batchActionsEl.querySelector("#btn-le-hide-samples")?.addEventListener("click", () => {
+        opts.onHideAllSamples();
+        render();
+      });
+    } else if (activeTab === "hidden" && result.tabCounts.hidden > 0) {
+      batchActionsEl.innerHTML = `<button type="button" id="btn-le-restore-all" class="primary">Restore All Hidden (${result.tabCounts.hidden})</button>`;
+      batchActionsEl.querySelector("#btn-le-restore-all")?.addEventListener("click", () => {
+        opts.onRestoreAllHidden();
+        render();
+      });
+    } else {
+      batchActionsEl.innerHTML = "";
+    }
+
+    if (result.pageItems.length === 0) {
+      const emptyHint =
+        activeTab === "network" || activeTab === "area"
+          ? "No layers match here yet. Pan the map and click 'Discover Here (LDI)' or '+ New' to create one."
+          : activeTab === "subscribed"
+            ? "No subscribed layers yet. Star (★) any network layer or create your own."
+            : activeTab === "hidden"
+              ? "No locally hidden layers."
+              : "No layers match your search/filter.";
+      listEl.innerHTML = `<div class="muted" style="padding:14px 6px;text-align:center;">${emptyHint}</div>`;
+    } else {
+      listEl.innerHTML = result.pageItems
+        .map((row) => {
+          const isActive = row.index === activeIdx && !row.isHidden;
+          const distText = formatDistance(row.distanceKm, row.layer.ldiTier);
+          const weightBadge =
+            row.layer.weightClass === "Heavy"
+              ? `<span class="pill ok le-pill">Heavy</span>`
+              : `<span class="pill le-pill">Light</span>`;
+          const sourceBadge = row.isSample
+            ? `<span class="pill warn le-pill">Sample</span>`
+            : row.isMine
+              ? `<span class="pill ok le-pill">Mine</span>`
+              : row.layer.freenetLayerContractId
+                ? `<span class="pill le-pill">Live</span>`
+                : `<span class="pill le-pill">Local</span>`;
+          const sigBadge =
+            row.signalStatus === "Deboosted"
+              ? `<span class="pill danger le-pill">Deboosted</span>`
+              : row.signalStatus === "Contested"
+                ? `<span class="pill warn le-pill">Contested</span>`
+                : "";
+          const subBtn = row.isHidden
+            ? ""
+            : `<button type="button" class="le-act-btn ${row.isSubscribed ? "fav-active" : ""}" data-le-sub="${escHtml(row.layer.layerId)}" title="${row.isSubscribed ? "Subscribed (persisted in delegate) — click to unstar" : "Subscribe ★ (persist in delegate)"}">${row.isSubscribed ? "★" : "☆"}</button>`;
+          const hideBtn = row.isHidden
+            ? `<button type="button" class="le-act-btn primary" data-le-unhide="${escHtml(row.layer.layerId)}">Restore</button>`
+            : `<button type="button" class="le-act-btn" data-le-hide="${escHtml(row.layer.layerId)}" title="Hide locally">Hide</button>`;
+          const openBtn = row.isHidden
+            ? ""
+            : `<button type="button" class="le-act-btn ${isActive ? "" : "primary"}" data-le-open="${row.index}">${isActive ? "Active" : "Open"}</button>`;
+
+          return `<div class="le-card ${isActive ? "active" : ""}" data-explorer-layer-id="${escHtml(row.layer.layerId)}">
+            <div class="le-card-top">
+              <div class="le-card-title" data-le-open="${row.index}" title="${escHtml(row.layer.description || row.layer.name)}">
+                <strong>${escHtml(row.layer.name)}</strong>
+              </div>
+              <div class="le-card-badges">${weightBadge}${sourceBadge}${sigBadge}</div>
+            </div>
+            <div class="le-card-bottom">
+              <span class="mono">${escHtml(distText)} · S:${row.rankScore.toFixed(1)} · Ev:${row.evergreenScore} · ${row.layer.points.length} pts</span>
+              <div class="le-card-actions">${openBtn}${subBtn}${hideBtn}</div>
+            </div>
+          </div>`;
+        })
+        .join("");
+
+      listEl.querySelectorAll<HTMLElement>("[data-le-open]").forEach((el) => {
+        el.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const idx = Number(el.dataset.leOpen);
+          if (!Number.isNaN(idx)) {
+            opts.onSelectLayer(idx);
+            close();
+          }
+        });
+      });
+      listEl.querySelectorAll<HTMLButtonElement>("button[data-le-sub]").forEach((btn) => {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const id = btn.dataset.leSub;
+          if (id) {
+            opts.onToggleSubscribe(id);
+            render();
+          }
+        });
+      });
+      listEl.querySelectorAll<HTMLButtonElement>("button[data-le-hide]").forEach((btn) => {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const id = btn.dataset.leHide;
+          if (id) {
+            opts.onHideLayer(id);
+            render();
+          }
+        });
+      });
+      listEl.querySelectorAll<HTMLButtonElement>("button[data-le-unhide]").forEach((btn) => {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const id = btn.dataset.leUnhide;
+          if (id) {
+            opts.onUnhideLayer(id);
+            render();
+          }
+        });
+      });
+    }
+
+    if (result.remaining > 0) {
+      btnMore.style.display = "inline-flex";
+      btnMore.textContent = `Show 25 more (${result.remaining} remaining)`;
+    } else {
+      btnMore.style.display = "none";
+    }
+  }
+
+  function open(tab?: ExplorerTab): void {
+    if (tab) activeTab = tab;
+    pageLimit = 25;
+    modal.style.display = "flex";
+    render();
+    if (window.innerWidth > 860) {
+      searchInput.focus();
+    }
+  }
+
+  function close(): void {
+    modal.style.display = "none";
+  }
+
+  btnOpen.addEventListener("click", () => open());
+  btnClose.addEventListener("click", close);
+  modal.addEventListener("click", (ev) => {
+    if (ev.target === modal) close();
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && modal.style.display === "flex") close();
+  });
+
+  searchInput.addEventListener("input", () => {
+    searchQuery = searchInput.value;
+    pageLimit = 25;
+    render();
+  });
+
+  tabsEl.querySelectorAll<HTMLButtonElement>("button[data-le-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeTab = (btn.dataset.leTab as ExplorerTab) ?? "area";
+      pageLimit = 25;
+      render();
+    });
+  });
+
+  filterChipsEl.querySelectorAll<HTMLButtonElement>("button[data-le-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeFilter = (btn.dataset.leFilter as ExplorerFilter) ?? "all";
+      filterChipsEl.querySelectorAll("button").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      pageLimit = 25;
+      render();
+    });
+  });
+
+  sortSelect.addEventListener("change", () => {
+    activeSort = (sortSelect.value as ExplorerSort) ?? "score";
+    render();
+  });
+
+  btnMore.addEventListener("click", () => {
+    pageLimit += 25;
+    render();
+  });
+
+  btnDiscover.addEventListener("click", async () => {
+    btnDiscover.disabled = true;
+    const prev = btnDiscover.textContent;
+    btnDiscover.textContent = "Searching LDI…";
+    try {
+      await opts.onDiscoverHere();
+    } finally {
+      btnDiscover.disabled = false;
+      btnDiscover.textContent = prev || "Discover Here (LDI)";
+      render();
+    }
+  });
+
+  return {
+    open,
+    close,
+    refresh: render,
+    setActiveTab: (tab: ExplorerTab) => {
+      activeTab = tab;
+      render();
+    },
+    getTabCounts: () => ({ ...lastTabCounts }),
+  };
+}

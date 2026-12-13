@@ -1,0 +1,530 @@
+/**
+ * Main application shell HTML template (extracted from main.ts for modular maintainability).
+ * All default startup coordinates are centered on London (51.5074, -0.1278).
+ * Heavy multi-chunk media ceiling is aligned to 24 MiB (64 × 384 KiB chunks).
+ */
+
+import { GPS_ROUNDING_SPECS } from "../geo/gps";
+import { PROVENANCE_LABELS, VOCAB_LABELS } from "../types/model";
+import { helpIconHtml } from "./helpPopovers";
+
+const DAY = 86_400;
+
+export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): string {
+  const maxSlider = Math.max(demoNowTs, liveNowTsVal);
+  return `
+    <div class="shell">
+      <canvas id="map-canvas" class="map-canvas"></canvas>
+
+      <div class="left-overlay">
+        <div class="topbar">
+          <span id="brand-title" class="brand">GeoLattice</span>
+          <button type="button" id="btn-layer-explorer" class="layer-picker-btn" title="Open Layer Explorer">
+            <span class="layer-picker-pin">📍</span>
+            <span id="layer-picker-label" class="layer-picker-label">Loading layers…</span>
+            <span id="nearby-layers-badge" class="nearby-badge" style="display:none;"></span>
+            <span class="layer-picker-caret">▾</span>
+          </button>
+          <button id="btn-fav-layer" title="Subscribe ★ (persist in user-delegate)">☆</button>
+          <button id="btn-new-layer-open" class="primary">+ New</button>
+          <button id="btn-panel-toggle" class="mobile-only">☰ Panel</button>
+          <span id="node-status" class="pill hide-mobile">Node: checking…</span>
+          <button id="btn-about-open" class="pill hide-mobile" style="cursor:pointer;">About</button>
+        </div>
+
+        <div class="map-controls-row">
+          <div class="zoom-controls">
+            <button id="zoom-in" title="Zoom in">+</button>
+            <button id="zoom-out" title="Zoom out">−</button>
+            <button id="reset-view" title="Center on active layer">◎</button>
+          </div>
+          <button type="button" id="btn-search-this-area" class="search-area-btn" style="display:none;" title="Query Freenet LDI layers in this map area">
+            🔍 Search this area
+          </button>
+        </div>
+      </div>
+
+      <!-- SCALABLE LAYER EXPLORER MODAL / MOBILE SHEET -->
+      <div id="layer-explorer-modal" class="modal-backdrop">
+        <div class="card modal-card layer-explorer-card">
+          <div class="row" style="margin-bottom:8px;">
+            <div style="display:flex;align-items:center;gap:6px;">
+              <h3 style="margin:0;">Layer Explorer</h3>
+              ${helpIconHtml("layer-explorer")}
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button type="button" id="btn-le-discover" class="primary">Discover Here (LDI)</button>
+              <button type="button" id="btn-le-close">Close ✕</button>
+            </div>
+          </div>
+          <div class="row" style="margin-bottom:6px;">
+            <input type="text" id="le-search" placeholder="Search layers by title, description, layer ID, or owner pk…" />
+          </div>
+          <div id="le-tabs" class="le-tabs">
+            <button type="button" data-le-tab="area" class="active">In Area</button>
+            <button type="button" data-le-tab="subscribed">Subscribed ★</button>
+            <button type="button" data-le-tab="global">Global</button>
+            <button type="button" data-le-tab="network">Network</button>
+            <button type="button" data-le-tab="samples">Samples</button>
+            <button type="button" data-le-tab="hidden">Hidden</button>
+          </div>
+          <div class="le-controls-row">
+            <div id="le-filter-chips" class="bucket-bar">
+              <button type="button" data-le-filter="all" class="active">All</button>
+              <button type="button" data-le-filter="Light">Light</button>
+              <button type="button" data-le-filter="Heavy">Heavy</button>
+              <button type="button" data-le-filter="Evergreen">Evergreen</button>
+              <button type="button" data-le-filter="Mine">Mine</button>
+            </div>
+            <select id="le-sort" style="width:auto;min-width:130px;font-size:11px;padding:3px 6px;">
+              <option value="score" selected>Sort: Score S</option>
+              <option value="nearest">Sort: Nearest</option>
+              <option value="evergreen">Sort: Evergreen</option>
+              <option value="newest">Sort: Newest</option>
+            </select>
+          </div>
+          <div class="row" style="margin:4px 0 6px 0;">
+            <span id="le-summary" class="mono"></span>
+            <div id="le-batch-actions" style="display:flex;gap:6px;"></div>
+          </div>
+          <div id="le-list" class="le-list"></div>
+          <div style="display:flex;justify-content:center;margin-top:8px;">
+            <button type="button" id="btn-le-more" style="display:none;">Show 25 more</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="new-layer-modal" class="modal-backdrop">
+        <div class="card modal-card" style="max-width:460px;">
+          <div class="row">
+            <h3 style="margin:0;">Create New Layer (BLAKE3 Genesis)</h3>
+            <button id="btn-new-layer-close">Close ✕</button>
+          </div>
+          <div class="row">
+            <input type="text" id="nl-name" placeholder="Layer name (e.g. London — Thames Bike Lanes)" />
+          </div>
+          <div class="row">
+            <input type="text" id="nl-desc" placeholder="Short description (optional)" />
+          </div>
+          <div class="row">
+            <select id="nl-weight" style="flex:1;">
+              <option value="Light" selected>Weight class: Light (SpatialBucket ≤ 4 KiB · media ≤ 512 KiB)</option>
+              <option value="Heavy">Weight class: Heavy (TileIndex + PointHeavy ≤ 64 KiB · media ≤ 24 MiB)</option>
+            </select>
+            ${helpIconHtml("new-layer-weight")}
+          </div>
+          <div class="row">
+            <select id="nl-tier">
+              <option value="3" selected>LDI Tier: Res2 (Neighborhood / City — 18.0-bit floor)</option>
+              <option value="2">LDI Tier: Res1 (Region / Country — 20.0-bit floor)</option>
+              <option value="1">LDI Tier: Res0 (Continent — 21.5-bit floor)</option>
+              <option value="0">LDI Tier: Global (Worldwide — 23.0-bit floor, mod 8)</option>
+            </select>
+          </div>
+          <div class="row">
+            <label class="mono" style="white-space:nowrap;">Area (km²):</label>
+            <input type="number" id="nl-area" value="25" min="1" max="510000000" style="width:120px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:4px 8px;" />
+            <span id="nl-target-preview" class="pill">Genesis: —</span>
+          </div>
+          <div class="row">
+            <label class="mono" style="white-space:nowrap;">Center:</label>
+            <input type="number" id="nl-lat" step="0.0001" value="51.5074" title="Center latitude" style="width:92px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:3px 6px;font-size:11px;" />
+            <input type="number" id="nl-lon" step="0.0001" value="-0.1278" title="Center longitude" style="width:92px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:3px 6px;font-size:11px;" />
+            <span id="nl-center-preview" class="mono" style="font-size:10px;">(viewport)</span>
+          </div>
+          <div class="row" style="margin-top:8px;">
+            <button id="btn-reset-demo" title="Reset back to the 7 initial international sample layers">Reset samples</button>
+            <button id="btn-new-layer-create" class="primary">Solve PoW &amp; Create Layer</button>
+          </div>
+          <div id="nl-status" class="mono">Checking persistence backend…</div>
+        </div>
+      </div>
+
+      <div id="about-modal" class="modal-backdrop">
+        <div class="card modal-card" style="max-width:520px;">
+          <div class="row">
+            <h3 id="about-title" style="margin:0;">GeoLattice — Zero Global Creator Power</h3>
+            <button id="btn-about-close">Close ✕</button>
+          </div>
+          <p class="muted" style="margin:6px 0;">
+            Decentralized geospatial annotation app on Freenet (<code>freenet-stdlib 0.12.3</code>, <code>freenet-migrate 0.8.0</code>).
+            Zero CDN, vendored Natural Earth 50m offline world basemap, BLAKE3-only PoW (<code>target_q8</code>), opt-in hybrid PQ EXIF encryption (<code>ML-KEM-768 + X25519 + XChaCha20-Poly1305</code>).
+          </p>
+          <div class="denylist-box note" style="margin:8px 0;">
+            <strong>Zero Global Creator Power (Fora-inspired):</strong> There is <strong>no global admin key and no global creator denylist</strong>. Media safety is enforced per-layer by each Layer Owner &amp; delegated Safety Mods (<strong>physical media retirement</strong> + <strong>Presidio Epochs</strong> auto-quarantine/freeze), user-chosen <strong>Community Mod Overlays</strong> (redactions, notes, opt-in blocklists), and ownerless 72h <strong>PowSignal</strong> (<code>Deboost/Defend</code>). Releases support <strong>immutable burn-key containers</strong> &amp; 1-click mirrors.
+          </div>
+          <div class="mono" style="line-height:1.6;">
+            License: LGPL-3.0-or-later<br/>
+            Basemap: Natural Earth 50m (Public Domain / CC0, packed offline)<br/>
+            WASM components: 13 active Freenet contracts + user-delegate v0.4.0<br/>
+            Migration: Use <strong>Export Seed</strong> + <strong>Export Workspace</strong> before migrating devices.
+          </div>
+        </div>
+      </div>
+
+      <aside id="sidebar" class="sidebar">
+        <div class="sheet-header">
+          <div>
+            <div class="sheet-handle"></div>
+            <strong style="font-size:12px;">GeoLattice Panel</strong>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button id="btn-about-mobile" class="pill">About</button>
+            <button id="btn-sheet-close">Close ✕</button>
+          </div>
+        </div>
+        <div class="tabs">
+          <button id="tab-btn-explore" class="active" data-tab="explore">Explore</button>
+          <button id="tab-btn-mod" data-tab="mod">Mod / Safety</button>
+          <button id="tab-btn-gov" data-tab="gov">Fork / Gov</button>
+        </div>
+
+        <!-- TAB 1: EXPLORE & DRAW -->
+        <div id="tab-explore" class="tab-panel">
+          <section class="card">
+            <div class="section-title-row">
+              <h3>Layer &amp; Discovery (LDI)</h3>
+              ${helpIconHtml("ldi-discovery")}
+            </div>
+            <div id="layer-buckets-row" class="badge-list" style="margin-top:0;margin-bottom:6px;"></div>
+            <div class="row">
+              <button id="btn-freenet-discover-ldi" title="Discover layers & shards near the current map center, active layer, and Global tier">Discover Here (LDI)</button>
+              <button id="btn-layer-still-valid" class="primary">✓ Still Valid</button>
+            </div>
+            <div class="row">
+              <button id="btn-hide-active-layer" title="Hide the active layer locally (samples or Freenet layers)">Hide Layer</button>
+              <button id="btn-hide-all-demos" title="Hide all 7 built-in sample layers in one click">Hide Samples</button>
+              <button id="btn-hidden-layers-open" title="Manage locally hidden layers">Hidden (0)</button>
+            </div>
+            <div class="tech-strip">
+              <span id="wasm-status" class="pill warn">WASM: loading…</span>
+              <span id="score-pill" class="pill">S: —</span>
+              <span id="pow-pill" class="pill">PoW: —</span>
+              <span id="cluster-pill" class="pill">Items: —</span>
+            </div>
+            <details class="collapsible-section" id="layer-signals-details" open>
+              <summary>Community Signals &amp; Snapshot Export</summary>
+              <div class="row">
+                <button id="btn-signal-deboost">Deboost (72h PoW)</button>
+                <button id="btn-signal-defend">Defend (72h PoW)</button>
+                <button id="btn-export-snapshot" title="Download portable JSON snapshot">Export JSON</button>
+              </div>
+            </details>
+            <div id="vitality-status" class="mono" style="margin-top:4px;">Completed layers stay discoverable via Evergreen PoW votes.</div>
+          </section>
+
+          <section class="card" style="margin-top:10px;">
+            <div class="section-title-row">
+              <h3>Add Feature (Point / Line / Polygon)</h3>
+              ${helpIconHtml("feature-composer")}
+            </div>
+            <div class="row" style="margin-bottom:4px;">
+              <div class="bucket-bar" id="geom-mode-bar" title="Choose geometry type">
+                <button type="button" data-geom="Point" class="active">● Point</button>
+                <button type="button" data-geom="LineString">╱ Line</button>
+                <button type="button" data-geom="Polygon">⬠ Polygon</button>
+              </div>
+              <label id="draft-directed-wrap" style="display:none;align-items:center;gap:4px;font-size:11px;">
+                <input type="checkbox" id="draft-directed" />
+                Directed →
+              </label>
+            </div>
+            <div id="draft-multi-controls" style="display:none;margin-bottom:5px;">
+              <div class="row">
+                <button type="button" id="btn-draft-add-vertex" title="Append current lat/lon as vertex">+ Vertex</button>
+                <button type="button" id="btn-draft-undo" title="Remove last vertex">Undo</button>
+                <button type="button" id="btn-draft-clear" title="Clear all vertices">Clear</button>
+              </div>
+              <div id="draft-vertices-info" class="mono">0 vertices — click map or press + Vertex</div>
+            </div>
+            <div class="row">
+              <input type="text" id="new-text" placeholder="Civic observation (≤ 4 KiB CBOR)…" />
+            </div>
+            <div class="row" style="margin-top:4px;">
+              <input type="number" id="draft-lat" step="0.0001" value="51.5074" title="Latitude" style="width:86px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:3px 6px;font-size:11px;" />
+              <input type="number" id="draft-lon" step="0.0001" value="-0.1278" title="Longitude" style="width:86px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:3px 6px;font-size:11px;" />
+              <button type="button" id="btn-pan-to-draft" title="Center map viewport on these coordinates">⌖</button>
+              <button id="btn-add-point" class="primary">Sign &amp; Add</button>
+            </div>
+            <details class="collapsible-section" id="composer-details" open>
+              <summary><span>Category, Provenance, Tags, DAG &amp; Media</span>${helpIconHtml("provenance-dag")}</summary>
+              <div class="row">
+                <select id="new-point-vocab" title="Category" style="flex:1;min-width:0;">
+                  <option value="1" selected>${VOCAB_LABELS[1]}</option>
+                  <option value="2">${VOCAB_LABELS[2]}</option>
+                  <option value="3">${VOCAB_LABELS[3]}</option>
+                  <option value="4">${VOCAB_LABELS[4]}</option>
+                  <option value="5">${VOCAB_LABELS[5]}</option>
+                  <option value="6">${VOCAB_LABELS[6]}</option>
+                </select>
+                <select id="new-point-provenance" title="Provenance Tier" style="flex:1;min-width:0;">
+                  <option value="0">0 · ${PROVENANCE_LABELS[0]}</option>
+                  <option value="1">1 · ${PROVENANCE_LABELS[1]}</option>
+                  <option value="2" selected>2 · ${PROVENANCE_LABELS[2]}</option>
+                  <option value="3">3 · ${PROVENANCE_LABELS[3]}</option>
+                  <option value="4">4 · ${PROVENANCE_LABELS[4]}</option>
+                </select>
+              </div>
+              <div class="row" style="margin-top:4px;">
+                <input type="text" id="new-point-tags" placeholder="Tags (comma-separated, optional)…" style="font-size:11px;" />
+              </div>
+              <div class="row" style="margin-top:2px;">
+                <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
+                  <input type="checkbox" id="new-point-link-parent" />
+                  <span id="new-point-link-label">Reply / link to selected point (DAG parent)</span>
+                </label>
+              </div>
+              <div class="row" style="margin-top:4px;">
+                <input type="file" id="new-point-media" accept="image/*,application/pdf,audio/*,video/*" style="font-size:11px;max-width:100%;" title="Optional photo, PDF, audio, or event video (Light ≤ 512 KiB · Heavy multi-chunk ≤ 24 MiB)" />
+              </div>
+              <div class="row" id="new-point-event-row" style="display:none;margin-top:2px;">
+                <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
+                  <input type="checkbox" id="new-point-is-event" />
+                  Event record (enables Heavy video ≤ 60 s / 24 MiB + CoverFrame)
+                </label>
+              </div>
+              <div class="row" style="margin-top:2px;">
+                <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
+                  <input type="checkbox" id="new-point-pq-exif" />
+                  Attach PQ-encrypted EXIF envelope (ML-KEM-768 + X25519, photos)
+                </label>
+              </div>
+              <div class="row" id="new-point-pq-recipient-row" style="display:none;margin-top:2px;">
+                <input type="text" id="new-point-pq-recipient" placeholder="Optional recipient PQ bundle hex (blank = seal to self)" style="font-size:11px;" />
+              </div>
+            </details>
+            <div id="draft-coord" class="mono" style="margin-top:4px;">51.5074, -0.1278 (click map, edit, or enable GPS)</div>
+            <div id="pow-status" class="mono"></div>
+          </section>
+
+          <section class="card" style="margin-top:10px;">
+            <div class="section-title-row">
+              <h3>Feature Inspector &amp; Media Safety</h3>
+              ${helpIconHtml("inspector")}
+            </div>
+            <div id="inspector" class="muted">Tap a point, line, or polygon on the map (or tap a cluster to expand).</div>
+          </section>
+
+          <section class="card" style="margin-top:10px;">
+            <div class="section-title-row">
+              <h3>Live Freenet P2P Sync &amp; Custody</h3>
+              ${helpIconHtml("freenet-sync")}
+            </div>
+            <div id="freenet-identity-status" class="mono" style="margin-bottom:6px;">Identity: offline preview</div>
+            <div class="row">
+              <button id="btn-freenet-put-layer" class="primary">Publish Layer (PUT)</button>
+              <button id="btn-freenet-register-del">Sync Delegate</button>
+            </div>
+            <details class="collapsible-section" id="freenet-advanced-details" open>
+              <summary>Direct Contract GET, Identity Seed, PQ Bundle &amp; Backup</summary>
+              <div class="row">
+                <input type="text" id="freenet-contract-id" placeholder="Freenet ContractInstanceId to GET / Subscribe…" />
+                <button id="btn-freenet-get-contract">GET</button>
+              </div>
+              <div class="row">
+                <input type="text" id="freenet-seed-box" placeholder="64-hex backup seed (Export / Import)" />
+                <button id="btn-freenet-export-seed" title="Export 32-byte Ed25519 seed from user-delegate for backup">Export Seed</button>
+                <button id="btn-freenet-import-seed" title="Import 64-hex Ed25519 seed into user-delegate">Import</button>
+              </div>
+              <div class="row">
+                <input type="text" id="pq-bundle-box" readonly placeholder="My ML-KEM-768 + X25519 PQ public bundle hex…" style="font-size:11px;" />
+                <button type="button" id="btn-copy-pq-bundle" title="Derive & copy your hybrid PQ public bundle so others can encrypt EXIF to you">Copy PQ Bundle</button>
+              </div>
+              <div class="row">
+                <button id="btn-freenet-export-ws" title="Export workspace index JSON for backup or device migration">Export Workspace</button>
+                <button id="btn-freenet-import-ws" title="Import workspace JSON (restores subscribed layers & pointers)">Import Workspace</button>
+                <input type="file" id="freenet-import-ws-file" accept=".json,application/json" style="display:none;" />
+              </div>
+            </details>
+            <div id="freenet-sync-status" class="mono" style="margin-top:4px;">Offline preview — open via Freenet gateway (or ?node=...) for live P2P sync.</div>
+          </section>
+
+          <section class="card" style="margin-top:10px;">
+            <div class="section-title-row">
+              <h3>GPS Privacy (Opt-In)</h3>
+              ${helpIconHtml("gps-privacy")}
+            </div>
+            <div class="row">
+              <label style="display:flex;align-items:center;gap:5px;white-space:nowrap;">
+                <input type="checkbox" id="gps-opt-in" />
+                GPS
+              </label>
+              <select id="gps-mode" style="flex:1;">
+                <option value="district_11km">${GPS_ROUNDING_SPECS.district_11km.label}</option>
+                <option value="neighborhood_1km" selected>${GPS_ROUNDING_SPECS.neighborhood_1km.label}</option>
+                <option value="block_100m">${GPS_ROUNDING_SPECS.block_100m.label}</option>
+                <option value="exact">${GPS_ROUNDING_SPECS.exact.label}</option>
+              </select>
+            </div>
+            <div id="gps-output" class="mono">GPS disabled — no navigator.geolocation requests made.</div>
+          </section>
+        </div>
+
+        <!-- TAB 2: MODFILTER COMPOSER & POW REPORT -->
+        <div id="tab-mod" class="tab-panel hidden">
+          <section class="card">
+            <div class="section-title-row">
+              <h3>ModFilter Composer (Owner)</h3>
+              ${helpIconHtml("mod-filter")}
+            </div>
+            <div class="row">
+              <input type="text" id="mod-target-point" placeholder="Target point_id (e.g. pt-london-01)" />
+            </div>
+            <div class="row">
+              <select id="mod-action">
+                <option value="Hide">Hide (hide point)</option>
+                <option value="Unhide">Unhide (restore point)</option>
+                <option value="PermanentIllegalMedia">PermanentIllegalMedia (irreversible)</option>
+              </select>
+            </div>
+            <div class="row">
+              <input type="text" id="mod-media-hash" placeholder="Media blob_hash (only for PermanentIllegalMedia)" />
+            </div>
+            <div class="row">
+              <input type="text" id="mod-reason" placeholder="Reason (e.g. duplicate / verification)" />
+            </div>
+            <div class="row">
+              <button id="btn-mod-apply" class="primary">Append ModFilter Event</button>
+            </div>
+            <div id="mod-status" class="mono">ModFilter log replays chronologically in Time Machine.</div>
+          </section>
+
+          <section class="card" style="margin-top:10px;">
+            <h3>Community Soft Mod Overlay (Redaction / Note)</h3>
+            <div class="row">
+              <input type="text" id="overlay-redact-phrase" placeholder="Phrase to redact (e.g. phone/address)" />
+              <button id="btn-overlay-redact">Redact</button>
+            </div>
+            <div class="row">
+              <input type="text" id="overlay-note-text" placeholder="Context ModNote for selected point…" />
+              <button id="btn-overlay-note">Add Note</button>
+            </div>
+            <div id="overlay-status" class="mono">Opt-in community overlays: zero global creator key.</div>
+          </section>
+
+          <section class="card" style="margin-top:10px;">
+            <div class="section-title-row">
+              <h3>Presidio Epochs &amp; Raid Mode</h3>
+              ${helpIconHtml("presidio-raid")}
+            </div>
+            <div id="presidio-badge" class="pill" style="margin-bottom:6px;">Presidio: —</div>
+            <div class="row">
+              <button id="btn-presidio-advance" class="primary">Advance Presidio Epoch</button>
+              <button id="btn-raid-mode">Raid Mode (+2 bits)</button>
+            </div>
+            <div id="presidio-status" class="mono">Auto-quarantines &amp; freezes unmonitored media uploads.</div>
+          </section>
+
+          <section class="card" style="margin-top:10px;">
+            <h3>Safety Mods Delegation (LayerContract v0.2)</h3>
+            <div class="row">
+              <input type="text" id="safety-mod-pk" placeholder="64-hex Ed25519 pubkey to delegate as Safety Mod" />
+            </div>
+            <div class="row">
+              <button id="btn-delegate-safety-mod" class="primary">Delegate Safety Mod</button>
+            </div>
+            <div id="safety-mod-list" style="display:flex;flex-direction:column;gap:4px;margin:6px 0;"></div>
+            <div id="safety-mod-status" class="mono">Delegated Safety Mods can physically retire illegal media on Freenet.</div>
+          </section>
+
+          <section class="card" style="margin-top:10px;">
+            <div class="section-title-row">
+              <h3>PoW Report (SignalContract)</h3>
+              ${helpIconHtml("pow-report")}
+            </div>
+            <div class="row">
+              <input type="text" id="report-target-point" placeholder="Target point_id to report" />
+            </div>
+            <div class="row">
+              <select id="report-reason">
+                <option value="1">1 — Obvious spam / fabrication</option>
+                <option value="2">2 — Wrong coordinates</option>
+                <option value="9">9 — Illegal content</option>
+              </select>
+            </div>
+            <div class="row">
+              <button id="btn-pow-report" class="primary">Solve PoW &amp; Submit Report</button>
+            </div>
+            <div id="report-status" class="mono">Report PoW floor &gt; point creation floor (BLAKE3 target_q8).</div>
+          </section>
+        </div>
+
+        <!-- TAB 3: 1-CLICK SOFT/HARD FORK, CANARY, SUCCESSION & DIAGNOSTICS -->
+        <div id="tab-gov" class="tab-panel hidden">
+          <section class="card">
+            <div class="section-title-row">
+              <h3>1-Click Fork (Soft / Hard Fork)</h3>
+              ${helpIconHtml("fork")}
+            </div>
+            <div class="row">
+              <input type="text" id="fork-name" placeholder="Fork name (optional)" />
+            </div>
+            <div class="row">
+              <button id="btn-soft-fork">Soft Fork (ModFilter)</button>
+              <button id="btn-hard-fork" class="primary">Hard Fork (capture tips)</button>
+            </div>
+            <div class="row">
+              <button id="btn-publish-fork-notice" title="Announce this published Hard Fork to the parent layer's deterministic JoinContract">Publish ForkNotice (On-Chain)</button>
+            </div>
+            <div id="fork-notices-list" style="display:flex;flex-direction:column;gap:4px;margin:6px 0;"></div>
+            <div id="fork-status" class="mono">Captures up to 32 parent_snapshot_tips and evaluates ForkNotice promotion in WASM.</div>
+          </section>
+
+          <section class="card" style="margin-top:10px;">
+            <div class="section-title-row">
+              <h3>OwnerCanary &amp; Live Succession</h3>
+              ${helpIconHtml("canary-succession")}
+            </div>
+            <div id="canary-badge" class="pill" style="margin-bottom:8px;">Canary: —</div>
+            <div class="row">
+              <button id="btn-canary-refresh" class="primary">Refresh OwnerCanary (+1 seq)</button>
+            </div>
+            <div id="canary-status" class="mono">BLAKE3 freshness anchors prevent pre-signing.</div>
+            <hr style="border-color:var(--panel-border);margin:8px 0;" />
+            <div class="row">
+              <button id="btn-propose-succession" class="primary">Propose Succession (On-Chain)</button>
+            </div>
+            <div id="succession-list" style="display:flex;flex-direction:column;gap:4px;margin:6px 0;"></div>
+            <details class="collapsible-section" id="succession-import-details">
+              <summary>Import Co-Signer WeightedAck CBOR Bundle</summary>
+              <div class="row">
+                <input type="text" id="succession-ack-input" placeholder="Paste WeightedAck CBOR hex from another contributor…" style="font-size:11px;" />
+                <button id="btn-import-weighted-ack">Import Ack</button>
+              </div>
+            </details>
+            <div id="succession-status" class="mono" style="margin-top:4px;">Phase 1: SignalContract AbandonAck · Phase 2: WeightedAck (weight ≥ 32) → LayerContract v0.2 UPDATE.</div>
+          </section>
+
+          <details class="collapsible-section" id="dev-diagnostics-details" style="margin-top:10px;">
+            <summary>Developer Diagnostics &amp; Offline Self-Tests</summary>
+            <div class="row">
+              <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
+                <input type="checkbox" id="denylist-unreachable" />
+                Simulate unreachable overlay (fail-soft)
+              </label>
+            </div>
+            <div class="row">
+              <button id="btn-pq-test">Test PQ EXIF (ML-KEM-768 + X25519)</button>
+            </div>
+            <div id="pq-status" class="mono">Zero CDN · Offline vector basemap z0–z7 active.</div>
+            <div class="row" style="margin-top:6px;">
+              <button id="btn-audit-contested">Simulate Contested Succession (35 norm / 17.5 adv)</button>
+            </div>
+          </details>
+        </div>
+      </aside>
+
+      <footer class="timemachine">
+        <strong style="white-space:nowrap;">Time Machine</strong>
+        ${helpIconHtml("time-machine")}
+        <button id="tm-play" title="Play timeline">▶</button>
+        <input id="tm-slider" type="range" min="${demoNowTs - 90 * DAY}" max="${maxSlider}" step="${DAY}" value="${maxSlider}" />
+        <label style="white-space:nowrap;display:flex;align-items:center;gap:5px;">
+          <input type="checkbox" id="tm-modfilter" checked />
+          ModFilter
+        </label>
+        <span id="tm-label" class="mono" style="min-width:210px;text-align:right;"></span>
+      </footer>
+    </div>
+  `;
+}

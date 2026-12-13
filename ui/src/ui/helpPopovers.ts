@@ -78,8 +78,8 @@ export const HELP_TOPICS: Record<string, HelpTopic> = {
   "freenet-sync": {
     title: "Freenet P2P Sync, Identity Seed & Backup",
     scope: "Freenet + Local",
-    body: "Your Ed25519 private key and workspace index live durably inside user-delegate v0.4 (not browser localStorage). Export both your 64-hex Seed and Workspace JSON before migrating devices or switching to an ImmutableRelease container.",
-    tip: "Paste any ContractInstanceId into GET to inspect or subscribe to a specific Layer, SpatialBucket, or MediaChunk directly.",
+    body: "Your Ed25519 private key and subscribed workspace live durably inside user-delegate v0.4 (not browser localStorage). Export both your 64-hex Seed and Workspace JSON before migrating devices. Ephemeral LDI layers stay in RAM until you star/subscribe them.",
+    tip: "Paste any ContractInstanceId into GET to inspect or subscribe to a Layer, SpatialBucket, TileIndex, PointHeavy, MediaManifest, or MediaChunk directly. Use 'Copy My PQ Bundle' to share your ML-KEM-768 + X25519 recipient key.",
   },
   "time-machine": {
     title: "Time Machine",
@@ -90,8 +90,14 @@ export const HELP_TOPICS: Record<string, HelpTopic> = {
   "new-layer-weight": {
     title: "Weight Class (Light vs Heavy)",
     scope: "Freenet P2P",
-    body: "Light layers pack compact points (<= 4 KiB CBOR) in 5.5 km SpatialBucket shards with single-chunk media (<= 512 KiB). Heavy layers use lightweight TileIndex map pins (~300 B) and lazy-load per-point PointHeavyContracts (<= 64 KiB + append-only PointRevisions) with multi-chunk MediaManifestContract assets up to 32 MiB (including 60s event video).",
+    body: "Light layers pack compact points (<= 4 KiB CBOR) in 5.5 km SpatialBucket shards with single-chunk media (<= 512 KiB). Heavy layers use lightweight TileIndex map pins (~300 B) and lazy-load per-point PointHeavyContracts (<= 64 KiB + append-only PointRevisions & AudioTranscripts) with multi-chunk MediaManifestContract assets up to 24 MiB (64 × 384 KiB chunks, including 60s event video).",
     tip: "Use Light + Res2 for fast civic points; choose Heavy for detailed reports, multi-megabyte PDFs/audio, event videos, or points that need follow-up revisions.",
+  },
+  "layer-explorer": {
+    title: "Layer Explorer & Subscribed Split",
+    scope: "Freenet + Local",
+    body: "Browsing the Network LDI directory stays in RAM so the 128 KiB user-delegate slot never fills up with ephemeral layers. Only your own layers, forks, and starred (★ Subscribed) layers are persisted durably.",
+    tip: "Use 'In This Area' + 'Search this area' on the map to discover layers geographically as you pan around the world.",
   },
 };
 

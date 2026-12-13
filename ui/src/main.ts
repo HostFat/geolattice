@@ -8,10 +8,10 @@ import {
   random32BytesHex,
 } from "./freenet/freenetWs";
 import { buildPqExifMetadataJson, sanitizeAndPreparePhoto } from "./media/photoPipeline";
+import { extractVideoMetadataAndCoverFrame, MAX_HEAVY_MEDIA_BYTES } from "./media/videoHelper";
 import { probeFreenetNode, resolveConfiguredNodeUrl } from "./freenet/nodeClient";
 import {
   createInitialGpsState,
-  GPS_ROUNDING_SPECS,
   GpsRoundingMode,
   requestOptInBrowserGps,
   roundCoordinate,
@@ -34,7 +34,6 @@ import {
   evaluatePowSignalStatus,
   evaluatePresidioStatus,
   exportLayerSnapshotJson,
-  LdiBucket,
   solveVitalityPingPow,
   submitPowSignalBallot,
 } from "./governance/zeroCreator";
@@ -47,6 +46,15 @@ import {
 } from "./state/storage";
 import { evaluateTimeMachine } from "./state/timeMachine";
 import {
+  buildCompactWorkspacePayload,
+  deduplicateLayersInPlace as deduplicateLayersArr,
+  getLayerShardEntries,
+  isValidCivicLayer,
+  mergeLayerSuccessions,
+  mergePointsIntoLayer,
+  reconcileBucketPointsOnLayer,
+} from "./state/workspaceHelper";
+import {
   CivicLayer,
   CivicPoint,
   Coord,
@@ -55,12 +63,13 @@ import {
   pointGeometryToRpc,
   PROVENANCE_LABELS,
   ProvenanceTier,
-  SuccessionProposalItem,
   toCoordE7,
   VOCAB_LABELS,
 } from "./types/model";
 import { GeoLatticeWasm } from "./wasm/bridge";
-import { bindHelpPopovers, helpIconHtml } from "./ui/helpPopovers";
+import { bindHelpPopovers } from "./ui/helpPopovers";
+import { createLayerExplorer, haversineKm, LayerExplorerController } from "./ui/layerExplorer";
+import { renderAppShellHtml } from "./ui/shellTemplate";
 
 const DAY = 86_400;
 const liveNowTs = (): number => Math.floor(Date.now() / 1000);
@@ -69,482 +78,7 @@ async function bootstrap(): Promise<void> {
   const app = document.getElementById("app");
   if (!app) return;
 
-  app.innerHTML = `
-    <div class="shell">
-      <canvas id="map-canvas" class="map-canvas"></canvas>
-
-      <div class="left-overlay">
-        <div class="topbar">
-          <span id="brand-title" class="brand">GeoLattice</span>
-          <select id="layer-select" style="width:auto;min-width:190px;max-width:100%;"></select>
-          <button id="btn-fav-layer" title="Pin to local Favorites">☆</button>
-          <button id="btn-new-layer-open" class="primary">+ New</button>
-          <button id="btn-panel-toggle" class="mobile-only">☰ Panel</button>
-          <span id="node-status" class="pill hide-mobile">Node: checking…</span>
-          <button id="btn-about-open" class="pill hide-mobile" style="cursor:pointer;">About</button>
-        </div>
-
-        <div class="zoom-controls">
-          <button id="zoom-in" title="Zoom in">+</button>
-          <button id="zoom-out" title="Zoom out">−</button>
-          <button id="reset-view" title="Center on active layer">◎</button>
-        </div>
-      </div>
-
-      <div id="new-layer-modal" class="modal-backdrop">
-        <div class="card modal-card" style="max-width:460px;">
-          <div class="row">
-            <h3 style="margin:0;">Create New Layer (BLAKE3 Genesis)</h3>
-            <button id="btn-new-layer-close">Close ✕</button>
-          </div>
-          <div class="row">
-            <input type="text" id="nl-name" placeholder="Layer name (e.g. London — Thames Bike Lanes)" />
-          </div>
-          <div class="row">
-            <input type="text" id="nl-desc" placeholder="Short description (optional)" />
-          </div>
-          <div class="row">
-            <select id="nl-weight" style="flex:1;">
-              <option value="Light" selected>Weight class: Light (SpatialBucket ≤ 4 KiB · media ≤ 512 KiB)</option>
-              <option value="Heavy">Weight class: Heavy (TileIndex + PointHeavy ≤ 64 KiB · media ≤ 32 MiB)</option>
-            </select>
-            ${helpIconHtml("new-layer-weight")}
-          </div>
-          <div class="row">
-            <select id="nl-tier">
-              <option value="3" selected>LDI Tier: Res2 (Neighborhood / City — 18.0-bit floor)</option>
-              <option value="2">LDI Tier: Res1 (Region / Country — 20.0-bit floor)</option>
-              <option value="1">LDI Tier: Res0 (Continent — 21.5-bit floor)</option>
-              <option value="0">LDI Tier: Global (Worldwide — 23.0-bit floor, mod 8)</option>
-            </select>
-          </div>
-          <div class="row">
-            <label class="mono" style="white-space:nowrap;">Area (km²):</label>
-            <input type="number" id="nl-area" value="25" min="1" max="510000000" style="width:120px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:4px 8px;" />
-            <span id="nl-target-preview" class="pill">Genesis: —</span>
-          </div>
-          <div class="row">
-            <label class="mono" style="white-space:nowrap;">Center:</label>
-            <input type="number" id="nl-lat" step="0.0001" value="51.5074" title="Center latitude" style="width:92px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:3px 6px;font-size:11px;" />
-            <input type="number" id="nl-lon" step="0.0001" value="-0.1278" title="Center longitude" style="width:92px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:3px 6px;font-size:11px;" />
-            <span id="nl-center-preview" class="mono" style="font-size:10px;">(viewport)</span>
-          </div>
-          <div class="row" style="margin-top:8px;">
-            <button id="btn-reset-demo" title="Reset back to the 7 initial international demo layers">Reset demo</button>
-            <button id="btn-new-layer-create" class="primary">Solve PoW &amp; Create Layer</button>
-          </div>
-          <div id="nl-status" class="mono">Checking persistence backend…</div>
-        </div>
-      </div>
-
-      <div id="about-modal" class="modal-backdrop">
-        <div class="card modal-card" style="max-width:520px;">
-          <div class="row">
-            <h3 id="about-title" style="margin:0;">GeoLattice — Zero Global Creator Power</h3>
-            <button id="btn-about-close">Close ✕</button>
-          </div>
-          <p class="muted" style="margin:6px 0;">
-            Decentralized geospatial annotation app on Freenet (<code>freenet-stdlib 0.12.3</code>, <code>freenet-migrate 0.8.0</code>).
-            Zero CDN, vendored Natural Earth 50m offline world basemap, BLAKE3-only PoW (<code>target_q8</code>), opt-in hybrid PQ EXIF encryption (<code>ML-KEM-768 + X25519 + XChaCha20-Poly1305</code>).
-          </p>
-          <div class="denylist-box note" style="margin:8px 0;">
-            <strong>Zero Global Creator Power (Fora-inspired):</strong> There is <strong>no global admin key and no global creator denylist</strong>. Media safety is enforced per-layer by each Layer Owner &amp; delegated Safety Mods (<strong>physical media retirement</strong> + <strong>Presidio Epochs</strong> auto-quarantine/freeze), user-chosen <strong>Community Mod Overlays</strong> (redactions, notes, opt-in blocklists), and ownerless 72h <strong>PowSignal</strong> (<code>Deboost/Defend</code>). Releases support <strong>immutable burn-key containers</strong> &amp; 1-click mirrors.
-          </div>
-          <div class="mono" style="line-height:1.6;">
-            License: LGPL-3.0-or-later<br/>
-            Basemap: Natural Earth 50m (Public Domain / CC0, packed offline)<br/>
-            WASM components: 13 active Freenet contracts + user-delegate v0.4.0<br/>
-            Migration: Use <strong>Export Seed</strong> + <strong>Export Workspace</strong> before moving to an immutable burn-key release.
-          </div>
-        </div>
-      </div>
-
-      <div id="hidden-layers-modal" class="modal-backdrop">
-        <div class="card modal-card" style="max-width:480px;">
-          <div class="row">
-            <h3 style="margin:0;">Locally Hidden Layers</h3>
-            <button id="btn-hidden-layers-close">Close ✕</button>
-          </div>
-          <p class="muted" style="margin:4px 0 8px 0;">
-            Hidden layers stay off your dropdown and are skipped by automatic LDI sync (zero wasted RPCs). This list is strictly local to your device/delegate and never affects other Freenet users.
-          </p>
-          <div class="row" style="margin-bottom:8px;">
-            <button id="btn-modal-hide-demos" title="Hide all built-in example layers">Hide All Demos</button>
-            <button id="btn-modal-unhide-all" class="primary" title="Restore all locally hidden layers">Restore All</button>
-          </div>
-          <div id="hidden-layers-list" style="display:flex;flex-direction:column;gap:6px;max-height:50dvh;overflow-y:auto;"></div>
-        </div>
-      </div>
-
-      <aside id="sidebar" class="sidebar">
-        <div class="sheet-header">
-          <div>
-            <div class="sheet-handle"></div>
-            <strong style="font-size:12px;">GeoLattice Panel</strong>
-          </div>
-          <div style="display:flex;gap:6px;">
-            <button id="btn-about-mobile" class="pill">About</button>
-            <button id="btn-sheet-close">Close ✕</button>
-          </div>
-        </div>
-        <div class="tabs">
-          <button id="tab-btn-explore" class="active" data-tab="explore">Explore</button>
-          <button id="tab-btn-mod" data-tab="mod">Mod / Safety</button>
-          <button id="tab-btn-gov" data-tab="gov">Fork / Gov</button>
-        </div>
-
-        <!-- TAB 1: EXPLORE & DRAW -->
-        <div id="tab-explore" class="tab-panel">
-          <section class="card">
-            <div class="section-title-row">
-              <h3>Layer &amp; Discovery (LDI)</h3>
-              ${helpIconHtml("ldi-discovery")}
-            </div>
-            <div class="row" style="margin-bottom:4px;">
-              <div class="bucket-bar" id="ldi-bucket-bar" title="Filter layer dropdown by discovery bucket">
-                <button data-bucket="All" class="active">All</button>
-                <button data-bucket="Active">Active</button>
-                <button data-bucket="Evergreen">Evergreen</button>
-                <button data-bucket="New">New</button>
-              </div>
-            </div>
-            <div id="layer-buckets-row" class="badge-list" style="margin-top:0;margin-bottom:6px;"></div>
-            <div class="row">
-              <button id="btn-freenet-discover-ldi" title="Discover layers & shards near the current map center, active layer, and Global tier">Discover Here (LDI)</button>
-              <button id="btn-layer-still-valid" class="primary">✓ Still Valid</button>
-            </div>
-            <div class="row">
-              <button id="btn-hide-active-layer" title="Hide the active layer locally (demos or Freenet layers)">Hide Layer</button>
-              <button id="btn-hide-all-demos" title="Hide all 7 built-in example layers in one click">Hide Demos</button>
-              <button id="btn-hidden-layers-open" title="Manage locally hidden layers">Hidden (0)</button>
-            </div>
-            <div class="tech-strip">
-              <span id="wasm-status" class="pill warn">WASM: loading…</span>
-              <span id="score-pill" class="pill">S: —</span>
-              <span id="pow-pill" class="pill">PoW: —</span>
-              <span id="cluster-pill" class="pill">Items: —</span>
-            </div>
-            <details class="collapsible-section" id="layer-signals-details" open>
-              <summary>Community Signals &amp; Snapshot Export</summary>
-              <div class="row">
-                <button id="btn-signal-deboost">Deboost (72h PoW)</button>
-                <button id="btn-signal-defend">Defend (72h PoW)</button>
-                <button id="btn-export-snapshot" title="Download portable JSON snapshot">Export JSON</button>
-              </div>
-            </details>
-            <div id="vitality-status" class="mono" style="margin-top:4px;">Completed layers stay discoverable via Evergreen PoW votes.</div>
-          </section>
-
-          <section class="card" style="margin-top:10px;">
-            <div class="section-title-row">
-              <h3>Add Feature (Point / Line / Polygon)</h3>
-              ${helpIconHtml("feature-composer")}
-            </div>
-            <div class="row" style="margin-bottom:4px;">
-              <div class="bucket-bar" id="geom-mode-bar" title="Choose geometry type">
-                <button type="button" data-geom="Point" class="active">● Point</button>
-                <button type="button" data-geom="LineString">╱ Line</button>
-                <button type="button" data-geom="Polygon">⬠ Polygon</button>
-              </div>
-              <label id="draft-directed-wrap" style="display:none;align-items:center;gap:4px;font-size:11px;">
-                <input type="checkbox" id="draft-directed" />
-                Directed →
-              </label>
-            </div>
-            <div id="draft-multi-controls" style="display:none;margin-bottom:5px;">
-              <div class="row">
-                <button type="button" id="btn-draft-add-vertex" title="Append current lat/lon as vertex">+ Vertex</button>
-                <button type="button" id="btn-draft-undo" title="Remove last vertex">Undo</button>
-                <button type="button" id="btn-draft-clear" title="Clear all vertices">Clear</button>
-              </div>
-              <div id="draft-vertices-info" class="mono">0 vertices — click map or press + Vertex</div>
-            </div>
-            <div class="row">
-              <input type="text" id="new-text" placeholder="Civic observation (≤ 4 KiB CBOR)…" />
-            </div>
-            <div class="row" style="margin-top:4px;">
-              <input type="number" id="draft-lat" step="0.0001" value="41.9029" title="Latitude" style="width:86px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:3px 6px;font-size:11px;" />
-              <input type="number" id="draft-lon" step="0.0001" value="12.4534" title="Longitude" style="width:86px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:3px 6px;font-size:11px;" />
-              <button type="button" id="btn-pan-to-draft" title="Center map viewport on these coordinates">⌖</button>
-              <button id="btn-add-point" class="primary">Sign &amp; Add</button>
-            </div>
-            <details class="collapsible-section" id="composer-details" open>
-              <summary><span>Category, Provenance, Tags, DAG &amp; Media</span>${helpIconHtml("provenance-dag")}</summary>
-              <div class="row">
-                <select id="new-point-vocab" title="Category" style="flex:1;min-width:0;">
-                  <option value="1" selected>${VOCAB_LABELS[1]}</option>
-                  <option value="2">${VOCAB_LABELS[2]}</option>
-                  <option value="3">${VOCAB_LABELS[3]}</option>
-                  <option value="4">${VOCAB_LABELS[4]}</option>
-                  <option value="5">${VOCAB_LABELS[5]}</option>
-                  <option value="6">${VOCAB_LABELS[6]}</option>
-                </select>
-                <select id="new-point-provenance" title="Provenance Tier" style="flex:1;min-width:0;">
-                  <option value="0">0 · ${PROVENANCE_LABELS[0]}</option>
-                  <option value="1">1 · ${PROVENANCE_LABELS[1]}</option>
-                  <option value="2" selected>2 · ${PROVENANCE_LABELS[2]}</option>
-                  <option value="3">3 · ${PROVENANCE_LABELS[3]}</option>
-                  <option value="4">4 · ${PROVENANCE_LABELS[4]}</option>
-                </select>
-              </div>
-              <div class="row" style="margin-top:4px;">
-                <input type="text" id="new-point-tags" placeholder="Tags (comma-separated, optional)…" style="font-size:11px;" />
-              </div>
-              <div class="row" style="margin-top:2px;">
-                <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
-                  <input type="checkbox" id="new-point-link-parent" />
-                  <span id="new-point-link-label">Reply / link to selected point (DAG parent)</span>
-                </label>
-              </div>
-              <div class="row" style="margin-top:4px;">
-                <input type="file" id="new-point-media" accept="image/*,application/pdf,audio/*,video/*" style="font-size:11px;max-width:100%;" title="Optional photo, PDF, audio, or event video (Light ≤ 512 KiB · Heavy multi-chunk ≤ 32 MiB)" />
-              </div>
-              <div class="row" id="new-point-event-row" style="display:none;margin-top:2px;">
-                <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
-                  <input type="checkbox" id="new-point-is-event" />
-                  Event record (enables Heavy video ≤ 60 s / 32 MiB + CoverFrame)
-                </label>
-              </div>
-              <div class="row" style="margin-top:2px;">
-                <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
-                  <input type="checkbox" id="new-point-pq-exif" />
-                  Attach PQ-encrypted EXIF envelope (ML-KEM-768 + X25519, photos)
-                </label>
-              </div>
-              <div class="row" id="new-point-pq-recipient-row" style="display:none;margin-top:2px;">
-                <input type="text" id="new-point-pq-recipient" placeholder="Optional recipient PQ bundle hex (blank = seal to self)" style="font-size:11px;" />
-              </div>
-            </details>
-            <div id="draft-coord" class="mono" style="margin-top:4px;">41.9029, 12.4534 (click map, edit, or enable GPS)</div>
-            <div id="pow-status" class="mono"></div>
-          </section>
-
-          <section class="card" style="margin-top:10px;">
-            <div class="section-title-row">
-              <h3>Feature Inspector &amp; Media Safety</h3>
-              ${helpIconHtml("inspector")}
-            </div>
-            <div id="inspector" class="muted">Tap a point, line, or polygon on the map (or tap a cluster to expand).</div>
-          </section>
-
-          <section class="card" style="margin-top:10px;">
-            <div class="section-title-row">
-              <h3>Live Freenet P2P Sync &amp; Custody</h3>
-              ${helpIconHtml("freenet-sync")}
-            </div>
-            <div id="freenet-identity-status" class="mono" style="margin-bottom:6px;">Identity: offline preview</div>
-            <div class="row">
-              <button id="btn-freenet-put-layer" class="primary">Publish Layer (PUT)</button>
-              <button id="btn-freenet-register-del">Sync Delegate</button>
-            </div>
-            <details class="collapsible-section" id="freenet-advanced-details" open>
-              <summary>Direct Contract GET, Identity Seed &amp; Workspace Backup</summary>
-              <div class="row">
-                <input type="text" id="freenet-contract-id" placeholder="Freenet ContractInstanceId to GET / Subscribe…" />
-                <button id="btn-freenet-get-contract">GET</button>
-              </div>
-              <div class="row">
-                <input type="text" id="freenet-seed-box" placeholder="64-hex backup seed (Export / Import)" />
-                <button id="btn-freenet-export-seed" title="Export 32-byte Ed25519 seed from user-delegate for backup">Export Seed</button>
-                <button id="btn-freenet-import-seed" title="Import 64-hex Ed25519 seed into user-delegate">Import</button>
-              </div>
-              <div class="row">
-                <button id="btn-freenet-export-ws" title="Export workspace index JSON (for ImmutableRelease or device migration)">Export Workspace</button>
-                <button id="btn-freenet-import-ws" title="Import workspace JSON (restores layer & bucket pointers)">Import Workspace</button>
-                <input type="file" id="freenet-import-ws-file" accept=".json,application/json" style="display:none;" />
-              </div>
-            </details>
-            <div id="freenet-sync-status" class="mono" style="margin-top:4px;">Offline preview — open via Freenet gateway (or ?node=...) for live P2P sync.</div>
-          </section>
-
-          <section class="card" style="margin-top:10px;">
-            <div class="section-title-row">
-              <h3>GPS Privacy (Opt-In)</h3>
-              ${helpIconHtml("gps-privacy")}
-            </div>
-            <div class="row">
-              <label style="display:flex;align-items:center;gap:5px;white-space:nowrap;">
-                <input type="checkbox" id="gps-opt-in" />
-                GPS
-              </label>
-              <select id="gps-mode" style="flex:1;">
-                <option value="district_11km">${GPS_ROUNDING_SPECS.district_11km.label}</option>
-                <option value="neighborhood_1km" selected>${GPS_ROUNDING_SPECS.neighborhood_1km.label}</option>
-                <option value="block_100m">${GPS_ROUNDING_SPECS.block_100m.label}</option>
-                <option value="exact">${GPS_ROUNDING_SPECS.exact.label}</option>
-              </select>
-            </div>
-            <div id="gps-output" class="mono">GPS disabled — no navigator.geolocation requests made.</div>
-          </section>
-        </div>
-
-        <!-- TAB 2: MODFILTER COMPOSER & POW REPORT -->
-        <div id="tab-mod" class="tab-panel hidden">
-          <section class="card">
-            <div class="section-title-row">
-              <h3>ModFilter Composer (Owner)</h3>
-              ${helpIconHtml("mod-filter")}
-            </div>
-            <div class="row">
-              <input type="text" id="mod-target-point" placeholder="Target point_id (e.g. pt-vatican-01)" />
-            </div>
-            <div class="row">
-              <select id="mod-action">
-                <option value="Hide">Hide (hide point)</option>
-                <option value="Unhide">Unhide (restore point)</option>
-                <option value="PermanentIllegalMedia">PermanentIllegalMedia (irreversible)</option>
-              </select>
-            </div>
-            <div class="row">
-              <input type="text" id="mod-media-hash" placeholder="Media blob_hash (only for PermanentIllegalMedia)" />
-            </div>
-            <div class="row">
-              <input type="text" id="mod-reason" placeholder="Reason (e.g. duplicate / verification)" />
-            </div>
-            <div class="row">
-              <button id="btn-mod-apply" class="primary">Append ModFilter Event</button>
-            </div>
-            <div id="mod-status" class="mono">ModFilter log replays chronologically in Time Machine.</div>
-          </section>
-
-          <section class="card" style="margin-top:10px;">
-            <h3>Community Soft Mod Overlay (Redaction / Note)</h3>
-            <div class="row">
-              <input type="text" id="overlay-redact-phrase" placeholder="Phrase to redact (e.g. phone/address)" />
-              <button id="btn-overlay-redact">Redact</button>
-            </div>
-            <div class="row">
-              <input type="text" id="overlay-note-text" placeholder="Context ModNote for selected point…" />
-              <button id="btn-overlay-note">Add Note</button>
-            </div>
-            <div id="overlay-status" class="mono">Opt-in community overlays: zero global creator key.</div>
-          </section>
-
-          <section class="card" style="margin-top:10px;">
-            <div class="section-title-row">
-              <h3>Presidio Epochs &amp; Raid Mode</h3>
-              ${helpIconHtml("presidio-raid")}
-            </div>
-            <div id="presidio-badge" class="pill" style="margin-bottom:6px;">Presidio: —</div>
-            <div class="row">
-              <button id="btn-presidio-advance" class="primary">Advance Presidio Epoch</button>
-              <button id="btn-raid-mode">Raid Mode (+2 bits)</button>
-            </div>
-            <div id="presidio-status" class="mono">Auto-quarantines &amp; freezes unmonitored media uploads.</div>
-          </section>
-
-          <section class="card" style="margin-top:10px;">
-            <h3>Safety Mods Delegation (LayerContract v0.2)</h3>
-            <div class="row">
-              <input type="text" id="safety-mod-pk" placeholder="64-hex Ed25519 pubkey to delegate as Safety Mod" />
-            </div>
-            <div class="row">
-              <button id="btn-delegate-safety-mod" class="primary">Delegate Safety Mod</button>
-            </div>
-            <div id="safety-mod-list" style="display:flex;flex-direction:column;gap:4px;margin:6px 0;"></div>
-            <div id="safety-mod-status" class="mono">Delegated Safety Mods can physically retire illegal media on Freenet.</div>
-          </section>
-
-          <section class="card" style="margin-top:10px;">
-            <div class="section-title-row">
-              <h3>PoW Report (SignalContract)</h3>
-              ${helpIconHtml("pow-report")}
-            </div>
-            <div class="row">
-              <input type="text" id="report-target-point" placeholder="Target point_id to report" />
-            </div>
-            <div class="row">
-              <select id="report-reason">
-                <option value="1">1 — Obvious spam / fabrication</option>
-                <option value="2">2 — Wrong coordinates</option>
-                <option value="9">9 — Illegal content</option>
-              </select>
-            </div>
-            <div class="row">
-              <button id="btn-pow-report" class="primary">Solve PoW &amp; Submit Report</button>
-            </div>
-            <div id="report-status" class="mono">Report PoW floor &gt; point creation floor (BLAKE3 target_q8).</div>
-          </section>
-        </div>
-
-        <!-- TAB 3: 1-CLICK SOFT/HARD FORK, CANARY, SUCCESSION & DIAGNOSTICS -->
-        <div id="tab-gov" class="tab-panel hidden">
-          <section class="card">
-            <div class="section-title-row">
-              <h3>1-Click Fork (Soft / Hard Fork)</h3>
-              ${helpIconHtml("fork")}
-            </div>
-            <div class="row">
-              <input type="text" id="fork-name" placeholder="Fork name (optional)" />
-            </div>
-            <div class="row">
-              <button id="btn-soft-fork">Soft Fork (ModFilter)</button>
-              <button id="btn-hard-fork" class="primary">Hard Fork (capture tips)</button>
-            </div>
-            <div class="row">
-              <button id="btn-publish-fork-notice" title="Announce this published Hard Fork to the parent layer's deterministic JoinContract">Publish ForkNotice (On-Chain)</button>
-            </div>
-            <div id="fork-notices-list" style="display:flex;flex-direction:column;gap:4px;margin:6px 0;"></div>
-            <div id="fork-status" class="mono">Captures up to 32 parent_snapshot_tips and evaluates ForkNotice promotion in WASM.</div>
-          </section>
-
-          <section class="card" style="margin-top:10px;">
-            <div class="section-title-row">
-              <h3>OwnerCanary &amp; Live Succession</h3>
-              ${helpIconHtml("canary-succession")}
-            </div>
-            <div id="canary-badge" class="pill" style="margin-bottom:8px;">Canary: —</div>
-            <div class="row">
-              <button id="btn-canary-refresh" class="primary">Refresh OwnerCanary (+1 seq)</button>
-            </div>
-            <div id="canary-status" class="mono">BLAKE3 freshness anchors prevent pre-signing.</div>
-            <hr style="border-color:var(--panel-border);margin:8px 0;" />
-            <div class="row">
-              <button id="btn-propose-succession" class="primary">Propose Succession (On-Chain)</button>
-            </div>
-            <div id="succession-list" style="display:flex;flex-direction:column;gap:4px;margin:6px 0;"></div>
-            <details class="collapsible-section" id="succession-import-details">
-              <summary>Import Co-Signer WeightedAck CBOR Bundle</summary>
-              <div class="row">
-                <input type="text" id="succession-ack-input" placeholder="Paste WeightedAck CBOR hex from another contributor…" style="font-size:11px;" />
-                <button id="btn-import-weighted-ack">Import Ack</button>
-              </div>
-            </details>
-            <div id="succession-status" class="mono" style="margin-top:4px;">Phase 1: SignalContract AbandonAck · Phase 2: WeightedAck (weight ≥ 32) → LayerContract v0.2 UPDATE.</div>
-          </section>
-
-          <details class="collapsible-section" id="dev-diagnostics-details" style="margin-top:10px;">
-            <summary>Developer Diagnostics &amp; Offline Self-Tests</summary>
-            <div class="row">
-              <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
-                <input type="checkbox" id="denylist-unreachable" />
-                Simulate unreachable overlay (fail-soft)
-              </label>
-            </div>
-            <div class="row">
-              <button id="btn-pq-test">Test PQ EXIF (ML-KEM-768 + X25519)</button>
-            </div>
-            <div id="pq-status" class="mono">Zero CDN · Offline vector basemap z0–z7 active.</div>
-            <div class="row" style="margin-top:6px;">
-              <button id="btn-audit-contested">Simulate Contested Succession (35 norm / 17.5 adv)</button>
-            </div>
-          </details>
-        </div>
-      </aside>
-
-      <footer class="timemachine">
-        <strong style="white-space:nowrap;">Time Machine</strong>
-        ${helpIconHtml("time-machine")}
-        <button id="tm-play" title="Play timeline">▶</button>
-        <input id="tm-slider" type="range" min="${DEMO_NOW_TS - 90 * DAY}" max="${Math.max(DEMO_NOW_TS, liveNowTs())}" step="${DAY}" value="${Math.max(DEMO_NOW_TS, liveNowTs())}" />
-        <label style="white-space:nowrap;display:flex;align-items:center;gap:5px;">
-          <input type="checkbox" id="tm-modfilter" checked />
-          ModFilter
-        </label>
-        <span id="tm-label" class="mono" style="min-width:210px;text-align:right;"></span>
-      </footer>
-    </div>
-  `;
+  app.innerHTML = renderAppShellHtml(DEMO_NOW_TS, liveNowTs());
 
   bindHelpPopovers(app);
   if (window.innerWidth <= 860) {
@@ -579,7 +113,7 @@ async function bootstrap(): Promise<void> {
   const hiddenLayerIds = new Set<string>(loaded.hiddenLayerIds);
   layers.forEach((l) => ensureLayerGovDefaults(l, DEMO_NOW_TS));
   let activeLayerIdx = loaded.activeLayerIdx;
-  let activeBucketFilter: "All" | LdiBucket = "All";
+  let lastLdiSearchCenter: Coord = { ...(layers[activeLayerIdx]?.center ?? { lat: 51.5074, lon: -0.1278 }) };
   let cutoffTs = layers[activeLayerIdx]?.freenetLayerContractId ? liveNowTs() : DEMO_NOW_TS;
   let applyModFilter = true;
   let selectedPoint: CivicPoint | null = null;
@@ -606,7 +140,8 @@ async function bootstrap(): Promise<void> {
   const reports: PowReportRecord[] = [];
 
   const canvas = document.getElementById("map-canvas") as HTMLCanvasElement;
-  const layerSelect = document.getElementById("layer-select") as HTMLSelectElement;
+  const btnSearchThisArea = document.getElementById("btn-search-this-area") as HTMLButtonElement;
+  const pqBundleBox = document.getElementById("pq-bundle-box") as HTMLInputElement;
   const wasmStatus = document.getElementById("wasm-status") as HTMLElement;
   const nodeStatus = document.getElementById("node-status") as HTMLElement;
   const scorePill = document.getElementById("score-pill") as HTMLElement;
@@ -686,9 +221,8 @@ async function bootstrap(): Promise<void> {
   const successionListEl = document.getElementById("succession-list") as HTMLElement;
   const successionStatusEl = document.getElementById("succession-status") as HTMLElement;
   const aboutModal = document.getElementById("about-modal") as HTMLElement;
-  const hiddenLayersModal = document.getElementById("hidden-layers-modal") as HTMLElement;
-  const hiddenLayersList = document.getElementById("hidden-layers-list") as HTMLElement;
   const btnHiddenLayersOpen = document.getElementById("btn-hidden-layers-open") as HTMLButtonElement;
+  let layerExplorer: LayerExplorerController | null = null;
   const newLayerModal = document.getElementById("new-layer-modal") as HTMLElement;
   const nlName = document.getElementById("nl-name") as HTMLInputElement;
   const nlDesc = document.getElementById("nl-desc") as HTMLInputElement;
@@ -840,95 +374,18 @@ async function bootstrap(): Promise<void> {
   }
   updatePersistenceNotice();
 
-  function isValidCivicLayer(x: unknown): x is CivicLayer {
-    if (!x || typeof x !== "object") return false;
-    const o = x as Record<string, unknown>;
-    return (
-      typeof o.layerId === "string" &&
-      typeof o.name === "string" &&
-      (o.weightClass === "Light" || o.weightClass === "Heavy") &&
-      typeof o.ldiTier === "number" &&
-      typeof o.areaKm2 === "number" &&
-      typeof o.pointPowFloorQ8 === "number" &&
-      typeof o.ownerPk === "string" &&
-      Array.isArray(o.points) &&
-      Array.isArray(o.modEvents)
-    );
-  }
-
   const DEFAULT_DEMO_LAYER_IDS = new Set(createInitialLayers().map((l) => l.layerId));
 
-  function buildCompactWorkspacePayload(compactForDelegate = true): {
-    version: 2;
-    activeLayerIdx: number;
-    activeLayerId: string | null;
-    lastSelectedPointId: string | null;
-    hiddenLayerIds: string[];
-    layers: CivicLayer[];
-  } {
-    // Strip `freenet-p2p` points for bucket-backed layers AND skip unmodified static demo layers
-    // in the 128 KiB delegate slot so workspace storage stays tiny (<3 KB even with many layers!).
-    const compactLayers: CivicLayer[] = [];
-    for (const l of layers) {
-      const isDefaultDemo = DEFAULT_DEMO_LAYER_IDS.has(l.layerId);
-      const isUnmodifiedDemo =
-        compactForDelegate &&
-        isDefaultDemo &&
-        !l.freenetLayerContractId &&
-        !l.favorite &&
-        !l.raidPowEpoch &&
-        (l.modEvents?.length ?? 0) <= 1 &&
-        (l.overlayNotes?.length ?? 0) === 0 &&
-        (l.overlayRedactions?.length ?? 0) === 0 &&
-        !l.points.some((p) => p.tags.includes("offline-preview") || p.tags.includes("freenet-p2p"));
-      if (isUnmodifiedDemo) continue;
-
-      const hasLiveBuckets =
-        Boolean(l.freenetBucketContractId) ||
-        (l.freenetBuckets && Object.keys(l.freenetBuckets).length > 0);
-      const { freenetBucketPointCounts: _omitCounts, ...rest } = l;
-      const stripHeaders = (pts: CivicPoint[]): CivicPoint[] =>
-        pts.map(({ headerCborHex: _h, ...p }) => p);
-      if (compactForDelegate && l.freenetLayerContractId) {
-        // Scalability: omit on-chain reconstructible caches (`freenetBuckets` when ShardManifest exists,
-        // `modEvents`/overlays when ModFilter exists, derivable `freenetMediaContracts`, `forkNotices`,
-        // `successions`, `weightedAckBundles`, and `safetyMods`) from the 128 KiB delegate slot so 100+ published layers fit!
-        const pqEntries = rest.pqExifEnvelopes ? Object.entries(rest.pqExifEnvelopes) : [];
-        const compactPqEnvelopes =
-          pqEntries.length > 6 ? Object.fromEntries(pqEntries.slice(-6)) : rest.pqExifEnvelopes;
-        compactLayers.push({
-          ...rest,
-          points: stripHeaders(
-            hasLiveBuckets ? rest.points.filter((p) => !p.tags.includes("freenet-p2p")) : rest.points
-          ),
-          freenetBuckets: rest.freenetShardManifestContractId ? {} : rest.freenetBuckets,
-          freenetTileIndices: rest.freenetShardManifestContractId ? {} : rest.freenetTileIndices,
-          freenetMediaContracts: {},
-          safetyMods: [],
-          forkNotices: [],
-          successions: [],
-          weightedAckBundles: undefined,
-          pqExifEnvelopes: compactPqEnvelopes,
-          modEvents: rest.freenetModFilterContractId ? [] : rest.modEvents,
-          overlayNotes: rest.freenetModFilterContractId ? [] : rest.overlayNotes,
-          overlayRedactions: rest.freenetModFilterContractId ? [] : rest.overlayRedactions,
-        });
-      } else {
-        compactLayers.push(
-          hasLiveBuckets
-            ? { ...rest, points: stripHeaders(rest.points.filter((p) => !p.tags.includes("freenet-p2p"))) }
-            : { ...rest, points: stripHeaders(rest.points) }
-        );
-      }
-    }
-    return {
-      version: 2,
-      activeLayerIdx: Math.max(-1, Math.min(layers.length - 1, activeLayerIdx)),
-      activeLayerId: layers[activeLayerIdx]?.layerId ?? null,
+  function buildWorkspaceForStorage(compactForDelegate = true) {
+    return buildCompactWorkspacePayload({
+      layers,
+      activeLayerIdx,
       lastSelectedPointId: selectedPoint?.pointId ?? null,
-      hiddenLayerIds: Array.from(hiddenLayerIds),
-      layers: compactLayers,
-    };
+      hiddenLayerIds,
+      defaultDemoIds: DEFAULT_DEMO_LAYER_IDS,
+      identityPk: freenetWs?.identityPublicKeyHex ?? null,
+      compactForDelegate,
+    });
   }
 
   async function persistWorkspace(): Promise<void> {
@@ -938,7 +395,7 @@ async function bootstrap(): Promise<void> {
     }
     if (freenetWs?.delegateReady) {
       try {
-        await freenetWs.saveWorkspaceToDelegate(buildCompactWorkspacePayload());
+        await freenetWs.saveWorkspaceToDelegate(buildWorkspaceForStorage(true));
       } catch (err) {
         freenetSyncStatus.textContent = `Delegate persistence warning: ${(err as Error).message}`;
       }
@@ -960,131 +417,15 @@ async function bootstrap(): Promise<void> {
     }, 250);
   }
 
-  /**
-   * Authoritative node reconciliation for a single SpatialBucketContract:
-   * - PRUNES any `freenet-p2p` point belonging to `bucketContractId` that the node evicted (e.g. >360 cap).
-   * - Adds/updates every authoritative point returned by the live Freenet node.
-   */
-  function reconcileBucketPointsOnLayer(
-    layer: CivicLayer,
-    bucketContractId: string,
-    authoritativePoints: CivicPoint[]
-  ): { total: number; added: number; pruned: number } {
-    const incomingById = new Map(authoritativePoints.map((p) => [p.pointId, p]));
-    const existingIds = new Set<string>();
-    let pruned = 0;
-    layer.points = layer.points.filter((p) => {
-      const ownedByThisBucket =
-        p.freenetBucketContractId === bucketContractId ||
-        (!p.freenetBucketContractId &&
-          p.tags.includes("freenet-p2p") &&
-          layer.freenetBucketContractId === bucketContractId);
-      if (ownedByThisBucket && !incomingById.has(p.pointId)) {
-        pruned += 1;
-        return false;
-      }
-      if (incomingById.has(p.pointId)) {
-        existingIds.add(p.pointId);
-      }
-      return true;
-    });
-
-    let added = 0;
-    for (const pt of authoritativePoints) {
-      if (!existingIds.has(pt.pointId)) {
-        layer.points.push(pt);
-        added += 1;
-      }
-    }
-    return { total: authoritativePoints.length, added, pruned };
-  }
-
-  function mergePointsIntoLayer(layer: CivicLayer, incoming: CivicPoint[]): number {
-    const existingIds = new Set(layer.points.map((p) => p.pointId));
-    let added = 0;
-    for (const pt of incoming) {
-      if (!existingIds.has(pt.pointId)) {
-        layer.points.push(pt);
-        existingIds.add(pt.pointId);
-        added += 1;
-      }
-    }
-    return added;
-  }
-
   function getLayerBucketEntries(
     layer: CivicLayer,
     viewportOnly = false
   ): Array<{ shardKey: string; contractId: string; cell?: string; epoch?: number }> {
-    const out: Array<{ shardKey: string; contractId: string; cell?: string; epoch?: number }> = [];
-    const seenIds = new Set<string>();
-    const entries = layer.freenetBuckets ? Object.entries(layer.freenetBuckets) : [];
-    const useViewportFilter = viewportOnly && Boolean(wasm) && entries.length > 8;
-    const bounds = useViewportFilter ? map.getVisibleBounds(0.35) : null;
-
-    for (const [shardKey, b] of entries) {
-      if (!b?.contractId || seenIds.has(b.contractId)) continue;
-      if (useViewportFilter && bounds && wasm && b.cell) {
-        try {
-          const c = wasm.decodePointCellCenter(b.cell);
-          if (
-            c.lat < bounds.minLat ||
-            c.lat > bounds.maxLat ||
-            c.lon < bounds.minLon ||
-            c.lon > bounds.maxLon
-          ) {
-            continue;
-          }
-        } catch {
-          // keep shard if cell decode fails
-        }
-      }
-      seenIds.add(b.contractId);
-      out.push({ shardKey, contractId: b.contractId, cell: b.cell, epoch: b.epoch });
-    }
-    if (out.length === 0 && entries.length > 0) {
-      const [shardKey, b] = entries[0];
-      if (b?.contractId) {
-        seenIds.add(b.contractId);
-        out.push({ shardKey, contractId: b.contractId, cell: b.cell, epoch: b.epoch });
-      }
-    }
-    if (layer.freenetBucketContractId && !seenIds.has(layer.freenetBucketContractId)) {
-      out.push({ shardKey: "primary", contractId: layer.freenetBucketContractId });
-    }
-    return out;
+    return getLayerShardEntries(layer, viewportOnly, wasm, () => map.getVisibleBounds(0.35));
   }
 
   function getLayerBucketIds(layer: CivicLayer): string[] {
     return getLayerBucketEntries(layer, false).map((e) => e.contractId);
-  }
-
-  function mergeLayerSuccessions(
-    layer: CivicLayer,
-    incoming: SuccessionProposalItem[]
-  ): void {
-    const byClaim = new Map<string, SuccessionProposalItem>();
-    for (const ex of layer.successions ?? []) {
-      byClaim.set(ex.claimId, { ...ex, ackPks: [...ex.ackPks] });
-    }
-    for (const s of incoming) {
-      const prev = byClaim.get(s.claimId);
-      if (!prev) {
-        byClaim.set(s.claimId, { ...s, ackPks: [...s.ackPks] });
-      } else {
-        const mergedAcks = Array.from(new Set([...prev.ackPks, ...s.ackPks]));
-        byClaim.set(s.claimId, {
-          ...prev,
-          ...s,
-          source: prev.source === "layer" || s.source === "layer" ? "layer" : "signal",
-          ackPks: mergedAcks,
-          ackCount: Math.max(prev.ackCount, s.ackCount, mergedAcks.length),
-          totalWeight: s.totalWeight ?? prev.totalWeight,
-          prevOwnerPk: s.prevOwnerPk ?? prev.prevOwnerPk,
-        });
-      }
-    }
-    layer.successions = Array.from(byClaim.values());
   }
 
   async function syncAllLayerContractsFromNode(
@@ -1435,12 +776,14 @@ async function bootstrap(): Promise<void> {
           nlStatus.textContent = `Genesis PoW: ${checked} hashes checked…`;
         }
       );
+      res.layer.subscribed = true;
       layers.push(res.layer);
       activeLayerIdx = layers.length - 1;
       await persistWorkspace();
       rebuildLayerDropdown();
       renderInspector(null);
       centerOnActiveLayer();
+      if (res.layer.center) setDraftCoord(res.layer.center);
       refreshLayerView();
       nlName.value = "";
       nlDesc.value = "";
@@ -1462,15 +805,6 @@ async function bootstrap(): Promise<void> {
     });
   }
 
-  const bucketBtns = Array.from(document.querySelectorAll<HTMLButtonElement>("#ldi-bucket-bar button"));
-  for (const b of bucketBtns) {
-    b.addEventListener("click", () => {
-      activeBucketFilter = (b.dataset.bucket as "All" | LdiBucket) ?? "All";
-      bucketBtns.forEach((btn) => btn.classList.toggle("active", btn === b));
-      rebuildLayerDropdown();
-    });
-  }
-
   function ensureActiveLayerVisible(): void {
     const cur = layers[activeLayerIdx];
     if (cur && !hiddenLayerIds.has(cur.layerId)) return;
@@ -1478,56 +812,37 @@ async function bootstrap(): Promise<void> {
     activeLayerIdx = firstVisible; // -1 when all layers are hidden
   }
 
-  function renderHiddenLayersModal(): void {
-    const hiddenEntries = Array.from(hiddenLayerIds).map((id) => {
-      const found = layers.find((l) => l.layerId === id);
-      const isDemo = DEFAULT_DEMO_LAYER_IDS.has(id);
-      return {
-        layerId: id,
-        name: found?.name ?? `Hidden Layer ${id.slice(0, 12)}…`,
-        badge: found?.freenetLayerContractId ? "Freenet" : isDemo ? "Demo" : "Local",
-      };
-    });
-    btnHiddenLayersOpen.textContent = `Hidden (${hiddenEntries.length})`;
-    if (hiddenEntries.length === 0) {
-      hiddenLayersList.innerHTML = `<div class="muted">No locally hidden layers.</div>`;
-      return;
+  function hideLayerByIdLocally(layerId: string): void {
+    const target = layers.find((l) => l.layerId === layerId);
+    hiddenLayerIds.add(layerId);
+    ensureActiveLayerVisible();
+    void persistWorkspace();
+    rebuildLayerDropdown();
+    renderInspector(null);
+    centerOnActiveLayer();
+    refreshLayerView();
+    vitalityStatus.textContent = `Locally hidden "${target?.name ?? layerId.slice(0, 12)}" (stored in Hidden tab).`;
+  }
+
+  function unhideLayerByIdLocally(layerId: string): void {
+    hiddenLayerIds.delete(layerId);
+    const idx = layers.findIndex((l) => l.layerId === layerId);
+    if (idx >= 0) {
+      activeLayerIdx = idx;
+      const restored = layers[idx];
+      if (restored.center) setDraftCoord(restored.center);
+      if (freenetWs?.connected && restored.freenetLayerContractId) {
+        void syncAllLayerContractsFromNode(restored, true).then(() => {
+          rebuildLayerDropdown();
+          refreshLayerView();
+        });
+      }
     }
-    hiddenLayersList.innerHTML = hiddenEntries
-      .map(
-        (h) => `<div class="row" style="padding:6px 8px;border:1px solid var(--panel-border);border-radius:6px;background:rgba(30,41,59,0.55);margin-bottom:0;">
-          <div style="min-width:0;flex:1;">
-            <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${h.name}</div>
-            <div class="mono">${h.badge} · ${h.layerId.slice(0, 12)}…</div>
-          </div>
-          <button data-unhide-layer="${h.layerId}">Unhide</button>
-        </div>`
-      )
-      .join("");
-    hiddenLayersList.querySelectorAll<HTMLButtonElement>("button[data-unhide-layer]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const lid = btn.dataset.unhideLayer;
-        if (!lid) return;
-        hiddenLayerIds.delete(lid);
-        const idx = layers.findIndex((l) => l.layerId === lid);
-        if (idx >= 0) {
-          activeLayerIdx = idx;
-          const restored = layers[idx];
-          if (freenetWs?.connected && restored.freenetLayerContractId) {
-            void syncAllLayerContractsFromNode(restored, true).then(() => {
-              rebuildLayerDropdown();
-              refreshLayerView();
-            });
-          }
-        }
-        void persistWorkspace();
-        rebuildLayerDropdown();
-        renderHiddenLayersModal();
-        centerOnActiveLayer();
-        refreshLayerView();
-        vitalityStatus.textContent = `Restored hidden layer ${lid.slice(0, 12)}….`;
-      });
-    });
+    void persistWorkspace();
+    rebuildLayerDropdown();
+    centerOnActiveLayer();
+    refreshLayerView();
+    vitalityStatus.textContent = `Restored hidden layer ${layerId.slice(0, 12)}….`;
   }
 
   function hideActiveLayerLocally(): void {
@@ -1536,14 +851,7 @@ async function bootstrap(): Promise<void> {
       vitalityStatus.textContent = "No active visible layer to hide.";
       return;
     }
-    hiddenLayerIds.add(cur.layerId);
-    ensureActiveLayerVisible();
-    void persistWorkspace();
-    rebuildLayerDropdown();
-    renderInspector(null);
-    centerOnActiveLayer();
-    refreshLayerView();
-    vitalityStatus.textContent = `Locally hidden "${cur.name}" (stored in Hidden Layers list).`;
+    hideLayerByIdLocally(cur.layerId);
   }
 
   function hideAllDemoLayersLocally(): void {
@@ -1559,57 +867,34 @@ async function bootstrap(): Promise<void> {
     ensureActiveLayerVisible();
     void persistWorkspace();
     rebuildLayerDropdown();
-    renderHiddenLayersModal();
     renderInspector(null);
     centerOnActiveLayer();
     refreshLayerView();
     vitalityStatus.textContent =
       added > 0
-        ? `Locally hid ${added} example layer(s). Use "Hidden (${hiddenLayerIds.size})" anytime to restore.`
-        : `All example layers are already hidden.`;
+        ? `Locally hid ${added} sample layer(s). Use "Hidden (${hiddenLayerIds.size})" anytime to restore.`
+        : `All sample layers are already hidden.`;
   }
 
-  document.getElementById("btn-hide-active-layer")?.addEventListener("click", hideActiveLayerLocally);
-  document.getElementById("btn-hide-all-demos")?.addEventListener("click", hideAllDemoLayersLocally);
-  btnHiddenLayersOpen.addEventListener("click", () => {
-    renderHiddenLayersModal();
-    hiddenLayersModal.style.display = "flex";
-  });
-  document.getElementById("btn-hidden-layers-close")?.addEventListener("click", () => {
-    hiddenLayersModal.style.display = "none";
-  });
-  document.getElementById("btn-modal-hide-demos")?.addEventListener("click", hideAllDemoLayersLocally);
-  document.getElementById("btn-modal-unhide-all")?.addEventListener("click", () => {
+  function restoreAllHiddenLayersLocally(): void {
     const count = hiddenLayerIds.size;
     hiddenLayerIds.clear();
     ensureActiveLayerVisible();
     void persistWorkspace();
     rebuildLayerDropdown();
-    renderHiddenLayersModal();
     centerOnActiveLayer();
     refreshLayerView();
-    hiddenLayersModal.style.display = "none";
     vitalityStatus.textContent = count > 0 ? `Restored ${count} hidden layer(s).` : "No hidden layers to restore.";
+  }
+
+  document.getElementById("btn-hide-active-layer")?.addEventListener("click", hideActiveLayerLocally);
+  document.getElementById("btn-hide-all-demos")?.addEventListener("click", hideAllDemoLayersLocally);
+  btnHiddenLayersOpen.addEventListener("click", () => {
+    layerExplorer?.open("hidden");
   });
 
   function deduplicateLayersInPlace(): void {
-    const activeId = layers[activeLayerIdx]?.layerId ?? null;
-    const seen = new Set<string>();
-    const unique: CivicLayer[] = [];
-    for (const l of layers) {
-      if (seen.has(l.layerId)) continue;
-      seen.add(l.layerId);
-      unique.push(l);
-    }
-    if (unique.length !== layers.length) {
-      layers.splice(0, layers.length, ...unique);
-      if (activeId) {
-        const idx = layers.findIndex((l) => l.layerId === activeId);
-        activeLayerIdx = idx >= 0 ? idx : Math.max(0, Math.min(layers.length - 1, activeLayerIdx));
-      } else {
-        activeLayerIdx = Math.max(0, Math.min(layers.length - 1, activeLayerIdx));
-      }
-    }
+    activeLayerIdx = deduplicateLayersArr(layers, activeLayerIdx);
   }
 
   function syncTimeMachineRangeForLayer(layer: CivicLayer | undefined): void {
@@ -1626,37 +911,10 @@ async function bootstrap(): Promise<void> {
   function rebuildLayerDropdown(): void {
     deduplicateLayersInPlace();
     ensureActiveLayerVisible();
-    layerSelect.innerHTML = "";
-    let visibleCount = 0;
-    const emittedIds = new Set<string>();
-    layers.forEach((l, i) => {
-      if (hiddenLayerIds.has(l.layerId) || emittedIds.has(l.layerId)) return;
-      emittedIds.add(l.layerId);
-      ensureLayerGovDefaults(l, cutoffTs);
-      const buckets = classifyLayerBuckets(l, cutoffTs);
-      if (activeBucketFilter !== "All" && !buckets.includes(activeBucketFilter) && i !== activeLayerIdx) {
-        return;
-      }
-      const opt = document.createElement("option");
-      opt.value = String(i);
-      const star = l.favorite ? "★ " : "";
-      opt.textContent = `${star}${l.name} [${l.weightClass}]`;
-      layerSelect.appendChild(opt);
-      visibleCount += 1;
-    });
-    if (visibleCount === 0) {
-      const opt = document.createElement("option");
-      opt.value = "-1";
-      opt.disabled = true;
-      opt.selected = true;
-      opt.textContent = `All layers hidden — click + New, Discover LDI, or Hidden (${hiddenLayerIds.size})`;
-      layerSelect.appendChild(opt);
-    } else {
-      layerSelect.value = String(activeLayerIdx);
-    }
+    layers.forEach((l) => ensureLayerGovDefaults(l, cutoffTs));
     btnHiddenLayersOpen.textContent = `Hidden (${hiddenLayerIds.size})`;
+    layerExplorer?.refresh();
   }
-  rebuildLayerDropdown();
 
   function renderInspector(pt: CivicPoint | null): void {
     selectedPoint = pt;
@@ -1823,10 +1081,38 @@ async function bootstrap(): Promise<void> {
           ? `<div class="mono" style="color:var(--accent);margin-top:4px;">Lazy-loading full 64 KiB PointHeavyContract from Freenet…</div>`
           : "";
 
+    const heavyAudioAtt = pt.media.find(
+      (m) => m.kind === "Audio" || (m.mimeType ?? "").toLowerCase().startsWith("audio/")
+    );
+    const transcriptsHtml =
+      pt.transcripts && pt.transcripts.length > 0
+        ? `<div class="denylist-box note" style="margin-top:6px;">
+            <strong>AudioTranscripts (${pt.transcripts.length}):</strong>
+            ${pt.transcripts
+              .map(
+                (t) =>
+                  `<div class="mono" style="margin-top:3px;">[${escHtml(t.lang)}] (${escHtml(t.source)} · pk:${escHtml(t.authorPk.slice(0, 8))}): ${escHtml(t.text)}</div>`
+              )
+              .join("")}
+          </div>`
+        : "";
+    const heavyTranscriptFormHtml =
+      isHeavyLive && pt.heavyBodyLoaded !== false && heavyAudioAtt
+        ? `<div style="margin-top:6px;">
+            <div class="row">
+              <input type="text" id="heavy-tr-lang" value="en" maxlength="2" title="2-letter language code (e.g. en, it, fr)" style="width:42px;text-align:center;font-size:11px;" />
+              <input type="text" id="heavy-tr-text" placeholder="Add signed AudioTranscriptRecord (12-bit PoW)…" style="font-size:11px;flex:1;" />
+              <button id="btn-append-transcript">Add Transcript</button>
+            </div>
+            <div id="heavy-tr-status" class="mono"></div>
+          </div>`
+        : "";
+
     inspector.innerHTML = `
       <div><strong>${escHtml(pt.categoryLabel)}</strong> (${PROVENANCE_LABELS[pt.provenance]})${isHeavyLive ? ` <span class="pill ok" style="font-size:10px;padding:1px 6px;">Heavy</span>` : ""}</div>
       <div style="margin:6px 0;">${redacted.text}${redacted.redactedCount > 0 ? ` <span class="pill warn">${redacted.redactedCount} redacted</span>` : ""}</div>
       ${revisionsHtml}
+      ${transcriptsHtml}
       ${notesHtml}
       <div class="mono">ID: ${pt.pointId} · ${dateStr} · ${geomDesc}</div>
       ${tagsHtml}
@@ -1838,6 +1124,7 @@ async function bootstrap(): Promise<void> {
         <button id="btn-point-dispute" title="Sign live SignalRecord::Dispute (12-bit PoW)">⚑ Dispute</button>
       </div>
       ${heavyRevFormHtml}
+      ${heavyTranscriptFormHtml}
       ${reportsHtml}
       <div>${mediaHtml}</div>
     `;
@@ -1896,6 +1183,52 @@ async function bootstrap(): Promise<void> {
         renderInspector(pt);
       } catch (err) {
         if (revStatus) revStatus.textContent = `Revision error: ${(err as Error).message}`;
+      }
+    });
+
+    // Heavy Layer append-only AudioTranscriptRecord handler
+    inspector.querySelector("#btn-append-transcript")?.addEventListener("click", async () => {
+      const trInput = inspector.querySelector("#heavy-tr-text") as HTMLInputElement | null;
+      const trLang = inspector.querySelector("#heavy-tr-lang") as HTMLInputElement | null;
+      const trStatus = inspector.querySelector("#heavy-tr-status") as HTMLElement | null;
+      const trText = (trInput?.value ?? "").trim();
+      const lang = (trLang?.value ?? "en").trim().toLowerCase() || "en";
+      if (!trText) {
+        if (trStatus) trStatus.textContent = "Enter transcript text first.";
+        return;
+      }
+      if (!heavyAudioAtt || !freenetWs?.delegateReady) {
+        if (trStatus) trStatus.textContent = "Connect via Freenet with verified user-delegate first.";
+        return;
+      }
+      try {
+        const res = await freenetWs.publishHeavyAudioTranscript(
+          layer,
+          pt,
+          heavyAudioAtt.blobHash,
+          trText,
+          lang,
+          (m) => {
+            if (trStatus) trStatus.textContent = m;
+          }
+        );
+        pt.transcripts = [
+          ...(pt.transcripts ?? []),
+          {
+            transcriptId: res.transcriptIdHex,
+            audioBlobHash: heavyAudioAtt.blobHash,
+            lang: lang.slice(0, 2),
+            source: "Manual",
+            text: trText,
+            declaredDay: res.declaredDay,
+            authorPk: freenetWs.identityPublicKeyHex ?? pt.authorPk,
+          },
+        ];
+        await persistWorkspace();
+        freenetSyncStatus.textContent = `AudioTranscriptRecord LIVE on PointHeavyContract (${res.contractId.slice(0, 12)}…) · id=${res.transcriptIdHex.slice(0, 12)}…`;
+        renderInspector(pt);
+      } catch (err) {
+        if (trStatus) trStatus.textContent = `Transcript error: ${(err as Error).message}`;
       }
     });
 
@@ -2028,6 +1361,38 @@ async function bootstrap(): Promise<void> {
         if (!hash) return;
         const binding = layer.freenetMediaContracts?.[hash];
         const att = pt.media.find((m) => m.blobHash === hash);
+        const isManifestMedia =
+          Boolean(att?.isMultiChunkManifest) || (att?.sizeBytes ?? 0) > 512 * 1024 || att?.kind === "Video";
+        // Bug B fix: Multi-chunk MediaManifestContract physical retirement erases ALL underlying chunks on-chain!
+        if (freenetWs?.delegateReady && isManifestMedia && /^[0-9a-f]{64}$/i.test(hash)) {
+          presidioStatus.textContent = `Physically retiring multi-chunk MediaManifest chunks on Freenet…`;
+          try {
+            const ret = await freenetWs.retireMediaManifest(
+              layer,
+              hash,
+              "Physically retired by Layer Owner / Safety Mod"
+            );
+            const mKey = `manifest:${hash}`;
+            const old = mediaPreviewCache.get(mKey);
+            if (old?.url) URL.revokeObjectURL(old.url);
+            mediaPreviewCache.set(mKey, {
+              retired: true,
+              reason: `${ret.retiredChunks}/${ret.totalChunks} chunks erased`,
+            });
+            layer.retiredMediaHashes = Array.from(new Set([...(layer.retiredMediaHashes ?? []), hash]));
+            await persistWorkspace();
+            const roleTag = ret.asSafetyMod ? " (via delegated Safety Mod)" : " (as Layer Owner)";
+            const okMsg = `Multi-chunk media ${hash.slice(0, 10)}… PHYSICALLY RETIRED LIVE${roleTag} (${ret.retiredChunks}/${ret.totalChunks} chunks erased on Freenet)!`;
+            presidioStatus.textContent = okMsg;
+            freenetSyncStatus.textContent = okMsg;
+            renderInspector(pt);
+          } catch (err) {
+            const msg = `Multi-chunk retirement error: ${(err as Error).message}`;
+            presidioStatus.textContent = msg;
+            freenetSyncStatus.textContent = msg;
+          }
+          return;
+        }
         const chunkId = att?.freenetChunkContractId ?? binding?.contractId;
         const chunkKey = att?.freenetChunkKeyHex ?? binding?.keyHex;
         if (freenetWs?.delegateReady && chunkId && chunkKey) {
@@ -2169,7 +1534,7 @@ async function bootstrap(): Promise<void> {
 
   const map = new OfflineVectorMap(
     canvas,
-    { centerLat: 41.9029, centerLon: 12.4534, zoom: 14.5 },
+    { centerLat: 51.5074, centerLon: -0.1278, zoom: 11.5 },
     {
       onSelectPoint: (pt) => {
         renderInspector(pt);
@@ -2177,17 +1542,25 @@ async function bootstrap(): Promise<void> {
           setSheetOpen(true);
         }
       },
-      onViewportChange: (_vp, rendered, clusters) => {
+      onViewportChange: (vp, rendered, clusters) => {
         clusterPill.textContent =
           clusters > 0 ? `Clusters: ${clusters} (${rendered} items)` : `Items: ${rendered}`;
-        // Scalability: lazy-sync newly intersecting viewport shards on pan/zoom (debounced 600ms, 0 RPCs if already synced)
+
+        // Contextual "Search this area" button appears when panning >= 25 km away from last LDI search
+        const distFromLastSearch = haversineKm({ lat: vp.centerLat, lon: vp.centerLon }, lastLdiSearchCenter);
+        if (freenetWs?.connected && distFromLastSearch >= 25) {
+          btnSearchThisArea.style.display = "inline-flex";
+        }
+        layerExplorer?.refresh();
+
+        // Scalability (Bug D fix): lazy-sync newly intersecting viewport shards on pan/zoom for BOTH Light & Heavy!
         const active = layers[activeLayerIdx];
-        if (
-          freenetWs?.connected &&
-          active?.freenetLayerContractId &&
-          active.freenetBuckets &&
-          Object.keys(active.freenetBuckets).length > 8
-        ) {
+        const shardCount =
+          (active?.freenetBuckets ? Object.keys(active.freenetBuckets).length : 0) +
+          (active?.weightClass === "Heavy" && active?.freenetTileIndices
+            ? Object.keys(active.freenetTileIndices).length
+            : 0);
+        if (freenetWs?.connected && active?.freenetLayerContractId && shardCount > 8) {
           if (panSyncTimer !== null) window.clearTimeout(panSyncTimer);
           panSyncTimer = window.setTimeout(async () => {
             panSyncTimer = null;
@@ -2199,18 +1572,44 @@ async function bootstrap(): Promise<void> {
             let loadedPts = 0;
             for (const entry of visibleEntries) {
               try {
-                const res = await freenetWs.getAndDecodeContract(
-                  entry.contractId,
-                  active.freenetMediaContracts,
-                  true,
-                  active.pqExifEnvelopes
-                );
-                if (res.decodedBucketPoints !== null) {
-                  reconcileBucketPointsOnLayer(active, entry.contractId, res.decodedBucketPoints);
+                if (active.weightClass === "Heavy" && entry.cell) {
+                  const tile = await freenetWs.discoverTileIndexPoints(
+                    active,
+                    entry.cell,
+                    entry.epoch ?? 0,
+                    active.pointPowFloorQ8
+                  );
+                  active.freenetTileIndices = active.freenetTileIndices ?? {};
+                  active.freenetTileIndices[entry.shardKey] = {
+                    contractId: tile.tileContractId,
+                    keyHex: tile.tileKeyHex,
+                    cell: entry.cell,
+                    epoch: entry.epoch ?? 0,
+                  };
+                  const existingById = new Map(active.points.map((p) => [p.pointId, p]));
+                  for (const pin of tile.points) {
+                    const ex = existingById.get(pin.pointId);
+                    if (!ex) active.points.push(pin);
+                    else if (!ex.heavyBodyLoaded) Object.assign(ex, pin);
+                  }
                   active.freenetBucketPointCounts = active.freenetBucketPointCounts ?? {};
-                  active.freenetBucketPointCounts[entry.shardKey] = res.decodedBucketPoints.length;
-                  syncedBucketIds.add(entry.contractId);
-                  loadedPts += res.decodedBucketPoints.length;
+                  active.freenetBucketPointCounts[entry.shardKey] = tile.points.length;
+                  syncedBucketIds.add(tile.tileContractId);
+                  loadedPts += tile.points.length;
+                } else {
+                  const res = await freenetWs.getAndDecodeContract(
+                    entry.contractId,
+                    active.freenetMediaContracts,
+                    true,
+                    active.pqExifEnvelopes
+                  );
+                  if (res.decodedBucketPoints !== null) {
+                    reconcileBucketPointsOnLayer(active, entry.contractId, res.decodedBucketPoints);
+                    active.freenetBucketPointCounts = active.freenetBucketPointCounts ?? {};
+                    active.freenetBucketPointCounts[entry.shardKey] = res.decodedBucketPoints.length;
+                    syncedBucketIds.add(entry.contractId);
+                    loadedPts += res.decodedBucketPoints.length;
+                  }
                 }
               } catch {
                 // skip unreachable shard
@@ -2267,9 +1666,11 @@ async function bootstrap(): Promise<void> {
     const dateStr = new Date(cutoffTs * 1000).toISOString().slice(0, 10);
     tmLabel.textContent = `${dateStr} · ${snap.visiblePoints.length}/${snap.totalExistingAtCutoff} visible (${snap.hiddenPointIds.size} hidden)`;
 
-    // Update Favorite button & Evergreen / LDI Signal badges
-    btnFavLayer.textContent = layer.favorite ? "★" : "☆";
-    btnFavLayer.classList.toggle("fav-active", Boolean(layer.favorite));
+    // Update Favorite / Subscribed button & Evergreen / LDI Signal badges
+    const isSubOrFav = Boolean(layer.favorite || layer.subscribed);
+    btnFavLayer.textContent = isSubOrFav ? "★" : "☆";
+    btnFavLayer.classList.toggle("fav-active", isSubOrFav);
+    layerExplorer?.refresh();
 
     const buckets = classifyLayerBuckets(layer, cutoffTs);
     const vitality = computeEvergreenVitality(layer);
@@ -2331,14 +1732,20 @@ async function bootstrap(): Promise<void> {
     });
   }
 
-  layerSelect.addEventListener("change", () => {
-    activeLayerIdx = Number(layerSelect.value);
-    syncTimeMachineRangeForLayer(layers[activeLayerIdx]);
+  function switchToLayer(idx: number): void {
+    if (idx < 0 || idx >= layers.length) return;
+    activeLayerIdx = idx;
+    const active = layers[activeLayerIdx];
+    syncTimeMachineRangeForLayer(active);
     void persistWorkspace();
     renderInspector(null);
     centerOnActiveLayer();
+    // Bug E fix: align composer draftCoord to the newly selected layer's center!
+    if (active?.center) {
+      setDraftCoord(active.center);
+    }
+    rebuildLayerDropdown();
     refreshLayerView();
-    const active = layers[activeLayerIdx];
     if (freenetWs?.connected && active?.freenetLayerContractId) {
       void syncAllLayerContractsFromNode(active, true).then((pts) => {
         if (layers[activeLayerIdx]?.layerId === active.layerId) {
@@ -2359,6 +1766,69 @@ async function bootstrap(): Promise<void> {
           }
         }
       });
+    }
+  }
+
+  function toggleLayerSubscription(layerId: string): void {
+    const target = layers.find((l) => l.layerId === layerId);
+    if (!target) return;
+    ensureLayerGovDefaults(target, cutoffTs);
+    const next = !(target.favorite || target.subscribed);
+    target.favorite = next;
+    target.subscribed = next;
+    vitalityStatus.textContent = next
+      ? `Subscribed ★ "${target.name}" (persisted in user-delegate).`
+      : `Unsubscribed from "${target.name}" (ephemeral LDI stays in RAM only).`;
+    void persistWorkspace();
+    rebuildLayerDropdown();
+    refreshLayerView();
+  }
+
+  layerExplorer = createLayerExplorer({
+    getLayers: () => layers,
+    getActiveLayerIdx: () => activeLayerIdx,
+    getHiddenLayerIds: () => hiddenLayerIds,
+    defaultDemoIds: DEFAULT_DEMO_LAYER_IDS,
+    getIdentityPk: () => freenetWs?.identityPublicKeyHex ?? null,
+    getMapCenter: () => {
+      const vp = map.getViewport();
+      return { lat: vp.centerLat, lon: vp.centerLon };
+    },
+    getVisibleBounds: () => map.getVisibleBounds(0.25),
+    getCutoffTs: () => cutoffTs,
+    onSelectLayer: (idx) => switchToLayer(idx),
+    onToggleSubscribe: (lid) => toggleLayerSubscription(lid),
+    onHideLayer: (lid) => hideLayerByIdLocally(lid),
+    onUnhideLayer: (lid) => unhideLayerByIdLocally(lid),
+    onHideAllSamples: () => hideAllDemoLayersLocally(),
+    onRestoreAllHidden: () => restoreAllHiddenLayersLocally(),
+    onDiscoverHere: async () => {
+      if (!freenetWs?.connected) {
+        freenetSyncStatus.textContent = "Connect via live Freenet WebContainer first.";
+        return;
+      }
+      const res = await discoverFromFreenetLdi(false);
+      freenetSyncStatus.textContent = `LDI Discovery OK! +${res.discoveredCount} new network layer(s) in directory.`;
+    },
+  });
+  rebuildLayerDropdown();
+
+  btnSearchThisArea.addEventListener("click", async () => {
+    if (!freenetWs?.connected) return;
+    btnSearchThisArea.disabled = true;
+    btnSearchThisArea.textContent = "Searching LDI…";
+    try {
+      const res = await discoverFromFreenetLdi(false);
+      const vp = map.getViewport();
+      lastLdiSearchCenter = { lat: vp.centerLat, lon: vp.centerLon };
+      btnSearchThisArea.style.display = "none";
+      const areaCount = layerExplorer?.getTabCounts().area ?? 0;
+      freenetSyncStatus.textContent = `Searched this area: ${areaCount} layer(s) in area (+${res.discoveredCount} newly discovered).`;
+    } catch (err) {
+      freenetSyncStatus.textContent = `Area search error: ${(err as Error).message}`;
+    } finally {
+      btnSearchThisArea.disabled = false;
+      btnSearchThisArea.textContent = "🔍 Search this area";
     }
   });
 
@@ -2563,31 +2033,27 @@ async function bootstrap(): Promise<void> {
             const isVideo = resolvedMime.startsWith("video/");
             const isAudio = resolvedMime.startsWith("audio/");
             if (isVideo && !isEvent) {
-              throw new Error("Video attachments require 'Event record' checked (max 60 s / 32 MiB).");
+              throw new Error("Video attachments require 'Event record' checked (max 60 s / 24 MiB).");
             }
-            if (rawBuf.length === 0 || rawBuf.length > 32 * 1024 * 1024) {
-              throw new Error(`Heavy media size ${(rawBuf.length / 1024 / 1024).toFixed(2)} MiB exceeds 32 MiB limit.`);
+            if (rawBuf.length === 0 || rawBuf.length > MAX_HEAVY_MEDIA_BYTES) {
+              throw new Error(`Heavy media size ${(rawBuf.length / 1024 / 1024).toFixed(2)} MiB exceeds 24 MiB limit (64 × 384 KiB chunks).`);
             }
             const kindNum = isVideo ? 2 : isAudio ? 1 : 3;
             const kindLabel: "Video" | "Audio" | "Document" = isVideo ? "Video" : isAudio ? "Audio" : "Document";
             let coverHashHex: string | undefined;
+            let videoDurationMs: number | undefined;
             if (isVideo) {
-              // Generate a lightweight 1×1 PNG CoverFrame (<= 64 KiB) for video policy compliance
-              const coverBytes = new Uint8Array([
-                0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
-                0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
-                0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x08,
-                0xd7, 0x63, 0x60, 0x60, 0x60, 0x00, 0x00, 0x00, 0x04, 0x00, 0x01, 0x5c, 0xcd, 0xff,
-                0x69, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
-              ]);
-              const coverUp = await freenetWs.publishMediaChunk(layer, coverBytes, "image/png");
+              powStatusEl.textContent = "Reading video duration (≤ 60 s) & extracting real first-frame CoverFrame…";
+              const vidMeta = await extractVideoMetadataAndCoverFrame(selectedFile);
+              videoDurationMs = vidMeta.durationMs;
+              const coverUp = await freenetWs.publishMediaChunk(layer, vidMeta.coverBytes, vidMeta.coverMime);
               coverHashHex = coverUp.blobHashHex;
             }
             if (rawBuf.length > 512 * 1024 || isVideo) {
               const mm = await freenetWs.publishMediaManifestAndChunks(layer, rawBuf, resolvedMime, kindNum, {
                 captureDayUtc: uploadDayUtc,
                 coverHashHex,
-                durationMs: isVideo ? 15_000 : undefined,
+                durationMs: videoDurationMs,
                 onProgress: (m) => {
                   powStatusEl.textContent = m;
                 },
@@ -2603,7 +2069,7 @@ async function bootstrap(): Promise<void> {
                 kind: kindNum,
                 capture_day_utc: uploadDayUtc,
                 cover_hash_hex: coverHashHex ?? null,
-                duration_ms: isVideo ? 15_000 : null,
+                duration_ms: videoDurationMs ?? null,
               });
               heavyUiMedia.push({
                 blobHash: mm.blobHashHex,
@@ -2616,7 +2082,7 @@ async function bootstrap(): Promise<void> {
                 freenetManifestContractId: mm.manifestContractId,
                 chunkCount: mm.chunkCount,
                 coverHash: coverHashHex,
-                durationMs: isVideo ? 15_000 : undefined,
+                durationMs: videoDurationMs,
               });
             } else {
               powStatusEl.textContent = `Publishing ${(rawBuf.length / 1024).toFixed(1)} KB ${kindLabel} to MediaChunkContract…`;
@@ -2715,6 +2181,7 @@ async function bootstrap(): Promise<void> {
           heavyBodyLoaded: true,
           revisions: [],
         };
+        layer.subscribed = true;
         mergePointsIntoLayer(layer, [createdHeavy]);
         selectedPoint = createdHeavy;
         freenetContractIdInput.value = pubH.pointHeavyContractId;
@@ -2994,6 +2461,7 @@ async function bootstrap(): Promise<void> {
             created.media[0].pqExifEnvelopeHex = uiMediaAttachments[0].pqExifEnvelopeHex;
           }
         }
+        layer.subscribed = true;
         mergePointsIntoLayer(layer, [created]);
         selectedPoint = created;
         freenetContractIdInput.value = pub.bucketContractId;
@@ -3201,7 +2669,7 @@ async function bootstrap(): Promise<void> {
   document.getElementById("btn-pow-report")?.addEventListener("click", async () => {
     if (!wasm) return;
     const layer = layers[activeLayerIdx];
-    const targetId = reportTargetPoint.value.trim() || layer.points[0]?.pointId || "pt-vatican-01";
+    const targetId = reportTargetPoint.value.trim() || layer.points[0]?.pointId || "pt-london-01";
     const reasonCode = Number(reportReason.value);
     const reasonLabel = reportReason.options[reportReason.selectedIndex]?.text || "Report";
     reportStatus.textContent = "Solving 14-bit BLAKE3 Report PoW…";
@@ -3315,6 +2783,7 @@ async function bootstrap(): Promise<void> {
       res.forkLayer.freenetGenesisCborHex = undefined;
       res.forkLayer.pqExifEnvelopes = {};
     }
+    res.forkLayer.subscribed = true;
     layers.push(res.forkLayer);
     activeLayerIdx = layers.length - 1;
     void persistWorkspace();
@@ -3737,14 +3206,7 @@ async function bootstrap(): Promise<void> {
   btnFavLayer.addEventListener("click", () => {
     const layer = layers[activeLayerIdx];
     if (!layer) return;
-    ensureLayerGovDefaults(layer, cutoffTs);
-    layer.favorite = !layer.favorite;
-    vitalityStatus.textContent = layer.favorite
-      ? "Pinned to local Favorites ★ (use '✓ Still Valid' to send an on-chain Evergreen LDI vote)."
-      : "Removed from local Favorites.";
-    void persistWorkspace();
-    rebuildLayerDropdown();
-    refreshLayerView();
+    toggleLayerSubscription(layer.layerId);
   });
 
   document.getElementById("btn-layer-still-valid")?.addEventListener("click", async () => {
@@ -4073,6 +3535,8 @@ async function bootstrap(): Promise<void> {
     }
     const run = (async (): Promise<{ discoveredCount: number; syncedPoints: number }> => {
     const vp = map.getViewport();
+    lastLdiSearchCenter = { lat: vp.centerLat, lon: vp.centerLon };
+    btnSearchThisArea.style.display = "none";
     const activeCenter = layers[activeLayerIdx]?.center ?? { lat: vp.centerLat, lon: vp.centerLon };
     const rawProbes: Array<{ tier: 0 | 1 | 2 | 3; lat: number; lon: number }> = [
       { tier: 3, lat: activeCenter.lat, lon: activeCenter.lon },
@@ -4242,10 +3706,14 @@ async function bootstrap(): Promise<void> {
             mergedLayers = baseDemos.map((d) => savedById.get(d.layerId) ?? d);
             const demoIds = new Set(baseDemos.map((d) => d.layerId));
             for (const custom of validSaved) {
-              if (!demoIds.has(custom.layerId)) mergedLayers.push(custom);
+              if (!demoIds.has(custom.layerId)) {
+                // Migrate pre-#30 persisted layers as subscribed so nothing is ever lost on upgrade
+                if (custom.subscribed === undefined) custom.subscribed = true;
+                mergedLayers.push(custom);
+              }
             }
           } else {
-            mergedLayers = validSaved;
+            mergedLayers = validSaved.map((c) => ({ ...c, subscribed: c.subscribed ?? true }));
           }
           if (mergedLayers.length > 0) {
             layers.splice(0, layers.length, ...mergedLayers);
@@ -4443,9 +3911,34 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  // Block 1: Full Workspace JSON Export & Import (enables safe migration across -ImmutableRelease containers!)
+  document.getElementById("btn-copy-pq-bundle")?.addEventListener("click", async () => {
+    if (!wasm) {
+      freenetSyncStatus.textContent = "WASM engine still loading.";
+      return;
+    }
+    try {
+      const seedHex = await resolveCurrentPqSeedHex();
+      const pub = wasm.derivePqPublicBundle(seedHex);
+      pqBundleBox.value = pub.bundle_cbor_hex;
+      pqBundleBox.select();
+      let copied = false;
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(pub.bundle_cbor_hex);
+          copied = true;
+        }
+      } catch {
+        // sandboxed iframe may block navigator.clipboard; input box is already populated & selected
+      }
+      freenetSyncStatus.textContent = `PQ Public Bundle ready (ML-KEM-768 ${pub.mlkem768_ek_bytes} B + X25519 · hash=${pub.bundle_hash_hex.slice(0, 12)}…)${copied ? " — copied to clipboard!" : " — select & copy from box."}`;
+    } catch (err) {
+      freenetSyncStatus.textContent = `PQ bundle error: ${(err as Error).message}`;
+    }
+  });
+
+  // Block 1: Full Workspace JSON Export & Import (enables safe migration across devices!)
   document.getElementById("btn-freenet-export-ws")?.addEventListener("click", () => {
-    const payload = buildCompactWorkspacePayload(false);
+    const payload = buildWorkspaceForStorage(false);
     const json = JSON.stringify(payload, null, 2);
     const blob = new Blob([json], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -4556,6 +4049,7 @@ async function bootstrap(): Promise<void> {
       });
       layer.layerId = res.layerIdHex;
       layer.ownerPk = res.creatorPkHex;
+      layer.subscribed = true;
       layer.genesisPointPowFloorQ8 = layer.genesisPointPowFloorQ8 ?? layer.pointPowFloorQ8;
       layer.freenetLayerContractId = res.contractId;
       layer.freenetLayerKeyHex = res.contractKeyHex;
@@ -4769,6 +4263,32 @@ async function bootstrap(): Promise<void> {
             ? wasm.extractExifCaptureDay(res.decodedMediaChunk.data_hex).source
             : "none";
         freenetSyncStatus.textContent = `GET + SUBSCRIBE OK on ${cid.slice(0, 14)}… (${res.stateBytes} B MediaChunkContract · retired=${res.decodedMediaChunk.retired}, bytes=${res.decodedMediaChunk.size_bytes}, exif=${exifSource}).`;
+      } else if (res.decodedTileIndex !== null) {
+        let added = 0;
+        if (layer) {
+          const existingById = new Map(layer.points.map((p) => [p.pointId, p]));
+          for (const pin of res.decodedTileIndex.points) {
+            if (pin.layerId === layer.layerId && !existingById.has(pin.pointId)) {
+              layer.points.push(pin);
+              added += 1;
+            }
+          }
+          if (added > 0) refreshLayerView();
+        }
+        freenetSyncStatus.textContent = `GET + SUBSCRIBE OK on ${cid.slice(0, 14)}… (${res.stateBytes} B TileIndexContract · ${res.decodedTileIndex.points.length} pin(s), +${added} merged).`;
+      } else if (res.decodedPointHeavy !== null) {
+        const pt = res.decodedPointHeavy.point;
+        if (pt && layer && pt.layerId === layer.layerId) {
+          const ex = layer.points.find((p) => p.pointId === pt.pointId);
+          if (ex) Object.assign(ex, pt);
+          else layer.points.push(pt);
+          refreshLayerView();
+          map.setSelectedPoint(pt.pointId);
+          renderInspector(pt);
+        }
+        freenetSyncStatus.textContent = `GET + SUBSCRIBE OK on ${cid.slice(0, 14)}… (${res.stateBytes} B PointHeavyContract · point=${pt?.pointId.slice(0, 12) ?? "empty"}… · revisions=${res.decodedPointHeavy.revisionCount} · transcripts=${res.decodedPointHeavy.transcriptCount}).`;
+      } else if (res.decodedMediaManifest !== null) {
+        freenetSyncStatus.textContent = `GET + SUBSCRIBE OK on ${cid.slice(0, 14)}… (${res.stateBytes} B MediaManifestContract · blob=${res.decodedMediaManifest.blobHashHex.slice(0, 12)}… · ${res.decodedMediaManifest.chunkCount} chunks · ${(res.decodedMediaManifest.totalSizeBytes / 1024).toFixed(1)} KB).`;
       } else {
         freenetSyncStatus.textContent = `GET + SUBSCRIBE OK on ${cid.slice(0, 14)}… (${res.stateBytes} B CBOR state).`;
       }
