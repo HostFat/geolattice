@@ -63,6 +63,21 @@ describe("Scalable Layer Explorer & Delegate Split (#30)", () => {
     expect(shouldPersistLayerInDelegate(layers[demos.length], myPk, demoIds, true)).toBe(false);
     expect(shouldPersistLayerInDelegate(layers[demos.length + 3], myPk, demoIds, true)).toBe(true);
     expect(shouldPersistLayerInDelegate(layers[demos.length + 12], myPk, demoIds, true)).toBe(true);
+
+    // Explicitly unstarring a "Mine" (owned) layer must remove it from Subscribed ★ and delegate!
+    layers[demos.length + 12].subscribed = false;
+    layers[demos.length + 12].favorite = false;
+    expect(shouldPersistLayerInDelegate(layers[demos.length + 12], myPk, demoIds, true)).toBe(false);
+    const afterUnstar = buildCompactWorkspacePayload({
+      layers,
+      activeLayerIdx: 0,
+      lastSelectedPointId: null,
+      hiddenLayerIds: new Set(),
+      defaultDemoIds: demoIds,
+      identityPk: myPk,
+      compactForDelegate: true,
+    });
+    expect(afterUnstar.layers.length).toBe(2);
   });
 
   it("filters, sorts, and paginates 250+ layers cleanly across tabs", () => {

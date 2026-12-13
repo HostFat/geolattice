@@ -308,7 +308,9 @@ export function createLayerExplorer(opts: {
 
     // Update topbar picker button label & nearby badge
     if (activeLayer && !hiddenSet.has(activeLayer.layerId)) {
-      const star = activeLayer.favorite || activeLayer.subscribed ? "★ " : "";
+      const star = isLayerSubscribedOrOwned(activeLayer, opts.getIdentityPk(), opts.defaultDemoIds)
+        ? "★ "
+        : "";
       const tag = activeLayer.weightClass === "Heavy" ? " [H]" : "";
       btnLabel.textContent = `${star}${activeLayer.name}${tag}`;
       btnOpen.title = `${activeLayer.name} (${activeLayer.weightClass}) — Click to browse or switch layers`;

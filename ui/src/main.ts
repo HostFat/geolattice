@@ -49,6 +49,7 @@ import {
   buildCompactWorkspacePayload,
   deduplicateLayersInPlace as deduplicateLayersArr,
   getLayerShardEntries,
+  isLayerSubscribedOrOwned,
   isValidCivicLayer,
   mergeLayerSuccessions,
   mergePointsIntoLayer,
@@ -1717,7 +1718,11 @@ async function bootstrap(): Promise<void> {
     tmLabel.textContent = `${dateStr} · ${snap.visiblePoints.length}/${snap.totalExistingAtCutoff} visible (${snap.hiddenPointIds.size} hidden)`;
 
     // Update Favorite / Subscribed button & Evergreen / LDI Signal badges
-    const isSubOrFav = Boolean(layer.favorite || layer.subscribed);
+    const isSubOrFav = isLayerSubscribedOrOwned(
+      layer,
+      freenetWs?.identityPublicKeyHex ?? null,
+      DEFAULT_DEMO_LAYER_IDS
+    );
     btnFavLayer.textContent = isSubOrFav ? "★" : "☆";
     btnFavLayer.classList.toggle("fav-active", isSubOrFav);
     layerExplorer?.refresh();
@@ -1823,12 +1828,17 @@ async function bootstrap(): Promise<void> {
     const target = layers.find((l) => l.layerId === layerId);
     if (!target) return;
     ensureLayerGovDefaults(target, cutoffTs);
-    const next = !(target.favorite || target.subscribed);
+    const currentlySub = isLayerSubscribedOrOwned(
+      target,
+      freenetWs?.identityPublicKeyHex ?? null,
+      DEFAULT_DEMO_LAYER_IDS
+    );
+    const next = !currentlySub;
     target.favorite = next;
     target.subscribed = next;
     vitalityStatus.textContent = next
       ? `Subscribed ★ "${target.name}" (persisted in user-delegate).`
-      : `Unsubscribed from "${target.name}" (ephemeral LDI stays in RAM only).`;
+      : `Removed ★ from "${target.name}" (still accessible via Network / Mine).`;
     void persistWorkspace();
     rebuildLayerDropdown();
     refreshLayerView();

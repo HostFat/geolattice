@@ -39,11 +39,12 @@ export function isLayerSubscribedOrOwned(
   identityPk: string | null,
   defaultDemoIds: Set<string>
 ): boolean {
-  if (layer.subscribed || layer.favorite) return true;
+  if (layer.subscribed === false && !layer.favorite) return false;
+  if (layer.subscribed === true || layer.favorite === true) return true;
   if (identityPk && layer.ownerPk === identityPk) return true;
   if (defaultDemoIds.has(layer.layerId)) return false;
   if (layer.discoveredFromLdi) return false;
-  // User-created local/forked/published layers are always owned/subscribed
+  // User-created local/forked/published layers default to subscribed unless explicitly unstarred
   return true;
 }
 
@@ -68,6 +69,10 @@ export function shouldPersistLayerInDelegate(
     return !isUnmodifiedDemo;
   }
   if (!compactForDelegate) return true;
+  // Explicitly unsubscribed on-chain layers don't need to occupy the 128 KiB delegate slot (still discoverable via LDI)
+  if (layer.subscribed === false && !layer.favorite && layer.freenetLayerContractId) {
+    return false;
+  }
   // Ephemeral LDI layers never bloat the 128 KiB delegate slot unless subscribed/owned!
   if (
     layer.discoveredFromLdi &&
