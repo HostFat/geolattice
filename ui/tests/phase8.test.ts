@@ -434,4 +434,52 @@ describe("Phase 8 — ModFilter, 1-Click Fork, OwnerCanary, PoW Report & Fail-So
       })
     ).toThrow();
   });
+
+  it("validates Phase 2 Succession WeightedAck eligibility (>=4 headers across >=2 days) and assembles SuccessionSnapshot delta", async () => {
+    const wasmBytes = await readFile(resolve(process.cwd(), "public/geolattice_common.wasm"));
+    const wasm = await GeoLatticeWasm.fromBytes(wasmBytes);
+
+    const layerIdHex = "aa".repeat(32);
+    const ownerPkHex = "11".repeat(32);
+    const candPkHex = "22".repeat(32);
+    const claim = wasm.computeSuccessionClaimId({
+      layerIdHex,
+      depth: 1,
+      prevOwnerPkHex: ownerPkHex,
+      lastCanarySeq: 1,
+      lastCanaryTs: 1_800_000_000,
+      candidatePkHex: candPkHex,
+    });
+
+    // Fail-closed: 0 headers must be rejected cleanly with clear diagnostic message
+    expect(() =>
+      wasm.prepareWeightedAck({
+        claimIdHex: claim.claim_id_hex,
+        layerIdHex,
+        observedCanarySeq: 1,
+        lastCanaryTs: 1_800_000_000,
+        ackerPkHex: candPkHex,
+        evidenceHeadersCborHex: [],
+        declaredDay: 20800,
+        minPointPowQ8: 8 * 256,
+      })
+    ).toThrow(/Need >= 4 valid PointHeaders/);
+
+    // Empty WeightedAck list -> quorum_met=false, total_weight=0, state_hex=null
+    const emptySnap = wasm.assembleSuccessionSnapshot({
+      layerIdHex,
+      depth: 1,
+      prevOwnerPkHex: ownerPkHex,
+      lastCanarySeq: 1,
+      lastCanaryTs: 1_800_000_000,
+      newOwnerPkHex: candPkHex,
+      weightedAcksCborHex: [],
+      minPointPowQ8: 8 * 256,
+      qSuccessionMin: 32,
+    });
+    expect(emptySnap.claim_id_hex).toBe(claim.claim_id_hex);
+    expect(emptySnap.quorum_met).toBe(false);
+    expect(emptySnap.total_weight).toBe(0);
+    expect(emptySnap.state_hex).toBeNull();
+  });
 });

@@ -557,6 +557,7 @@ export class GeoLatticeWasm {
         capture_day_utc?: number | null;
         exif_encrypted_hash_hex?: string | null;
       }>;
+      header_cbor_hex?: string;
     }>;
     revision_count: number;
   } {
@@ -1578,6 +1579,98 @@ export class GeoLatticeWasm {
     return this.rpc({
       op: "finalize_layer_succession_update",
       snapshot_cbor_hex: input.snapshotCborHex,
+      min_point_pow_q8: input.minPointPowQ8,
+      q_succession_min: input.qSuccessionMin,
+    });
+  }
+
+  prepareWeightedAck(input: {
+    claimIdHex: string;
+    layerIdHex: string;
+    observedCanarySeq: number;
+    lastCanaryTs: number;
+    ackerPkHex: string;
+    evidenceHeadersCborHex: string[];
+    declaredDay: number;
+    minPointPowQ8: number;
+  }): {
+    signing_bytes_hex: string;
+    base_weight: number;
+    header_count: number;
+    distinct_days: number;
+    selected_headers_cbor_hex: string[];
+  } {
+    return this.rpc({
+      op: "prepare_weighted_ack",
+      claim_id_hex: input.claimIdHex,
+      layer_id_hex: input.layerIdHex,
+      observed_canary_seq: input.observedCanarySeq,
+      last_canary_ts: input.lastCanaryTs,
+      acker_pk_hex: input.ackerPkHex,
+      evidence_headers_cbor_hex: input.evidenceHeadersCborHex,
+      declared_day: input.declaredDay,
+      min_point_pow_q8: input.minPointPowQ8,
+    });
+  }
+
+  assembleWeightedAck(input: {
+    claimIdHex: string;
+    layerIdHex: string;
+    observedCanarySeq: number;
+    lastCanaryTs: number;
+    ackerPkHex: string;
+    evidenceHeadersCborHex: string[];
+    declaredDay: number;
+    minPointPowQ8: number;
+    sigHex: string;
+  }): {
+    ack_cbor_hex: string;
+    acker_pk_hex: string;
+    claim_id_hex: string;
+    base_weight: number;
+  } {
+    return this.rpc({
+      op: "assemble_weighted_ack",
+      claim_id_hex: input.claimIdHex,
+      layer_id_hex: input.layerIdHex,
+      observed_canary_seq: input.observedCanarySeq,
+      last_canary_ts: input.lastCanaryTs,
+      acker_pk_hex: input.ackerPkHex,
+      evidence_headers_cbor_hex: input.evidenceHeadersCborHex,
+      declared_day: input.declaredDay,
+      min_point_pow_q8: input.minPointPowQ8,
+      sig_hex: input.sigHex,
+    });
+  }
+
+  assembleSuccessionSnapshot(input: {
+    layerIdHex: string;
+    depth: number;
+    prevOwnerPkHex: string;
+    lastCanarySeq: number;
+    lastCanaryTs: number;
+    newOwnerPkHex: string;
+    weightedAcksCborHex: string[];
+    minPointPowQ8: number;
+    qSuccessionMin: number;
+  }): {
+    claim_id_hex: string;
+    ack_count: number;
+    total_weight: number;
+    q_succession_min: number;
+    quorum_met: boolean;
+    snapshot_cbor_hex: string;
+    state_hex: string | null;
+  } {
+    return this.rpc({
+      op: "assemble_succession_snapshot",
+      layer_id_hex: input.layerIdHex,
+      depth: input.depth,
+      prev_owner_pk_hex: input.prevOwnerPkHex,
+      last_canary_seq: input.lastCanarySeq,
+      last_canary_ts: input.lastCanaryTs,
+      new_owner_pk_hex: input.newOwnerPkHex,
+      weighted_acks_cbor_hex: input.weightedAcksCborHex,
       min_point_pow_q8: input.minPointPowQ8,
       q_succession_min: input.qSuccessionMin,
     });

@@ -47,8 +47,8 @@ use geolattice_common::types::{
     ForkNoticeRecord, Geometry, JoinMemberEntry, JoinMode, LayerGenesis, MediaKind, MediaRef,
     ModAction, ModFilterEvent, OverflowEpochPointer, PointBody, PointHeader, PointImmutable,
     PowRatchetUpdate, ProvenanceTier, RankClaim, SanitizedExif, SignalKind, SignalRecord,
-    SignedOwnerCanary, SplitRecord, SuccessionSnapshot, WeightClass, MAX_LIGHT_POINT_BYTES,
-    MAX_SUCCESSION_DEPTH,
+    SignedOwnerCanary, SplitRecord, SuccessionSnapshot, WeightClass, WeightedAck,
+    MAX_LIGHT_POINT_BYTES, MAX_SUCCESSION_DEPTH,
 };
 use serde::{Deserialize, Serialize};
 
@@ -676,6 +676,41 @@ pub enum RpcRequest {
     /// Verify a full-quorum offline-verifiable `SuccessionSnapshot` CBOR and emit a `LayerState` delta for `LayerContract v0.2`.
     FinalizeLayerSuccessionUpdate {
         snapshot_cbor_hex: String,
+        min_point_pow_q8: u16,
+        q_succession_min: u32,
+    },
+    /// Step 1 of delegate-signed `WeightedAck` for `SuccessionSnapshot`: filters contributor's eligible `PointHeader`s and returns signing bytes.
+    PrepareWeightedAck {
+        claim_id_hex: String,
+        layer_id_hex: String,
+        observed_canary_seq: u64,
+        last_canary_ts: u64,
+        acker_pk_hex: String,
+        evidence_headers_cbor_hex: Vec<String>,
+        declared_day: u32,
+        min_point_pow_q8: u16,
+    },
+    /// Step 2 of delegate-signed `WeightedAck`: attaches signature, verifies offline, and emits canonical `WeightedAck` CBOR.
+    AssembleWeightedAck {
+        claim_id_hex: String,
+        layer_id_hex: String,
+        observed_canary_seq: u64,
+        last_canary_ts: u64,
+        acker_pk_hex: String,
+        evidence_headers_cbor_hex: Vec<String>,
+        declared_day: u32,
+        min_point_pow_q8: u16,
+        sig_hex: String,
+    },
+    /// Assemble & verify a `SuccessionSnapshot` from collected `WeightedAck` CBORs and emit a `LayerState` delta for `LayerContract v0.2` if quorum is met.
+    AssembleSuccessionSnapshot {
+        layer_id_hex: String,
+        depth: u8,
+        prev_owner_pk_hex: String,
+        last_canary_seq: u64,
+        last_canary_ts: u64,
+        new_owner_pk_hex: String,
+        weighted_acks_cbor_hex: Vec<String>,
         min_point_pow_q8: u16,
         q_succession_min: u32,
     },
@@ -2000,6 +2035,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                         })
                     })
                     .collect();
+                let header_cbor_hex = encode_hex(&cbor_encode_canonical(&pt.header)?);
                 pts.push(serde_json::json!({
                     "point_id_hex": pid.to_hex(),
                     "layer_id_hex": pt.header.layer_id.to_hex(),
@@ -2014,6 +2050,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                     "tags": pt.body.secondary_tags,
                     "dag_parents": pt.header.dag_parents.iter().map(|h| h.to_hex()).collect::<Vec<_>>(),
                     "media": media_json,
+                    "header_cbor_hex": header_cbor_hex,
                 }));
             }
             Ok(serde_json::json!({
@@ -4177,6 +4214,199 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 "ack_count": ack_count,
                 "total_weight": total_weight,
                 "state_hex": encode_hex(&state_cbor),
+            }))
+        }
+        RpcRequest::PrepareWeightedAck {
+            claim_id_hex,
+            layer_id_hex,
+            observed_canary_seq,
+            last_canary_ts,
+            acker_pk_hex,
+            evidence_headers_cbor_hex,
+            declared_day,
+            min_point_pow_q8,
+        } => {
+            let claim_id = parse_hash32(&claim_id_hex)?;
+            let layer_id = parse_hash32(&layer_id_hex)?;
+            let acker_pk = parse_pubkey(&acker_pk_hex)?;
+            let mut eligible: Vec<PointHeader> = Vec::new();
+            let mut seen_hashes = BTreeSet::new();
+            let mut seen_days = BTreeSet::new();
+            for h_hex in &evidence_headers_cbor_hex {
+                let raw = decode_hex(h_hex).map_err(|e| e.to_string())?;
+                let h: PointHeader = cbor_decode_strict(&raw)
+                    .map_err(|e| format!("invalid PointHeader CBOR: {e}"))?;
+                if h.layer_id != layer_id || h.author_pk != acker_pk || h.created_ts > last_canary_ts {
+                    continue;
+                }
+                if h.verify_offline(min_point_pow_q8).is_err() {
+                    continue;
+                }
+                if seen_hashes.insert(h.header_hash()) {
+                    seen_days.insert(h.created_ts / 86_400);
+                    eligible.push(h);
+                    if eligible.len() >= 16 {
+                        break;
+                    }
+                }
+            }
+            if eligible.len() < 4 || seen_days.len() < 2 {
+                return Err(format!(
+                    "Need >= 4 valid PointHeaders across >= 2 distinct UTC days before last_canary_ts (found {} header(s) across {} day(s))",
+                    eligible.len(),
+                    seen_days.len()
+                ));
+            }
+            let ack = WeightedAck {
+                claim_id,
+                layer_id,
+                observed_canary_seq,
+                acker_pk,
+                evidence_headers: eligible.clone(),
+                declared_day,
+                pow: PowProof {
+                    algo: POW_ALGO_BLAKE3,
+                    nonce: 0,
+                },
+                sig_algo: SIG_ALGO_ED25519,
+                sig: Sig64::ZERO,
+            };
+            let selected_hex: Vec<String> = eligible
+                .iter()
+                .map(|h| cbor_encode_canonical(h).map(|b| encode_hex(&b)))
+                .collect::<Result<_, _>>()?;
+            Ok(serde_json::json!({
+                "signing_bytes_hex": encode_hex(&ack.signing_bytes()),
+                "base_weight": ack.base_weight(),
+                "header_count": eligible.len(),
+                "distinct_days": seen_days.len(),
+                "selected_headers_cbor_hex": selected_hex,
+            }))
+        }
+        RpcRequest::AssembleWeightedAck {
+            claim_id_hex,
+            layer_id_hex,
+            observed_canary_seq,
+            last_canary_ts,
+            acker_pk_hex,
+            evidence_headers_cbor_hex,
+            declared_day,
+            min_point_pow_q8,
+            sig_hex,
+        } => {
+            let claim_id = parse_hash32(&claim_id_hex)?;
+            let layer_id = parse_hash32(&layer_id_hex)?;
+            let acker_pk = parse_pubkey(&acker_pk_hex)?;
+            let sig = parse_sig64(&sig_hex)?;
+            let mut headers: Vec<PointHeader> = Vec::with_capacity(evidence_headers_cbor_hex.len());
+            for h_hex in &evidence_headers_cbor_hex {
+                let raw = decode_hex(h_hex).map_err(|e| e.to_string())?;
+                let h: PointHeader = cbor_decode_strict(&raw)
+                    .map_err(|e| format!("invalid PointHeader CBOR: {e}"))?;
+                headers.push(h);
+            }
+            let ack = WeightedAck {
+                claim_id,
+                layer_id,
+                observed_canary_seq,
+                acker_pk,
+                evidence_headers: headers,
+                declared_day,
+                pow: PowProof {
+                    algo: POW_ALGO_BLAKE3,
+                    nonce: 0,
+                },
+                sig_algo: SIG_ALGO_ED25519,
+                sig,
+            };
+            let w = ack
+                .verify_offline(&layer_id, last_canary_ts, min_point_pow_q8)
+                .map_err(|e| e.to_string())?;
+            let ack_cbor = cbor_encode_canonical(&ack)?;
+            Ok(serde_json::json!({
+                "ack_cbor_hex": encode_hex(&ack_cbor),
+                "acker_pk_hex": acker_pk.to_hex(),
+                "claim_id_hex": claim_id.to_hex(),
+                "base_weight": w,
+            }))
+        }
+        RpcRequest::AssembleSuccessionSnapshot {
+            layer_id_hex,
+            depth,
+            prev_owner_pk_hex,
+            last_canary_seq,
+            last_canary_ts,
+            new_owner_pk_hex,
+            weighted_acks_cbor_hex,
+            min_point_pow_q8,
+            q_succession_min,
+        } => {
+            if depth == 0 || depth > MAX_SUCCESSION_DEPTH {
+                return Err(format!("succession depth {depth} out of 1..={MAX_SUCCESSION_DEPTH}"));
+            }
+            let layer_id = parse_hash32(&layer_id_hex)?;
+            let prev_owner_pk = parse_pubkey(&prev_owner_pk_hex)?;
+            let new_owner_pk = parse_pubkey(&new_owner_pk_hex)?;
+            let mut snap = SuccessionSnapshot {
+                layer_id,
+                depth,
+                prev_owner_pk,
+                last_canary_seq,
+                last_canary_ts,
+                new_owner_pk,
+                acks: BTreeMap::new(),
+            };
+            let cid = snap.claim_id();
+            let mut total_weight = 0u32;
+            for ack_hex in &weighted_acks_cbor_hex {
+                let raw = decode_hex(ack_hex).map_err(|e| e.to_string())?;
+                let ack: WeightedAck = cbor_decode_strict(&raw)
+                    .map_err(|e| format!("invalid WeightedAck CBOR: {e}"))?;
+                if ack.claim_id != cid || ack.observed_canary_seq != last_canary_seq {
+                    return Err("WeightedAck claim_id or observed_canary_seq mismatch".into());
+                }
+                let w = ack
+                    .verify_offline(&layer_id, last_canary_ts, min_point_pow_q8)
+                    .map_err(|e| e.to_string())?;
+                if !snap.acks.contains_key(&ack.acker_pk) {
+                    total_weight = total_weight.saturating_add(w);
+                    snap.acks.insert(ack.acker_pk, ack);
+                }
+            }
+            let snap_cbor = cbor_encode_canonical(&snap)?;
+            let quorum_met = total_weight >= q_succession_min;
+            let state_hex = if quorum_met {
+                snap.verify_offline(&layer_id, min_point_pow_q8, q_succession_min)
+                    .map_err(|e| e.to_string())?;
+                #[derive(Serialize)]
+                struct LayerStateSuccessionDeltaWire {
+                    canaries: BTreeMap<PubKey, SignedOwnerCanary>,
+                    co_mod_certs: BTreeMap<Hash32, ()>,
+                    co_mod_revocations: BTreeMap<Hash32, ()>,
+                    pow_ratchets: BTreeMap<u32, ()>,
+                    successions: BTreeMap<Hash32, SuccessionSnapshot>,
+                }
+                let mut successions = BTreeMap::new();
+                successions.insert(cid, snap.clone());
+                let state_cbor = cbor_encode_canonical(&LayerStateSuccessionDeltaWire {
+                    canaries: BTreeMap::new(),
+                    co_mod_certs: BTreeMap::new(),
+                    co_mod_revocations: BTreeMap::new(),
+                    pow_ratchets: BTreeMap::new(),
+                    successions,
+                })?;
+                Some(encode_hex(&state_cbor))
+            } else {
+                None
+            };
+            Ok(serde_json::json!({
+                "claim_id_hex": cid.to_hex(),
+                "ack_count": snap.acks.len(),
+                "total_weight": total_weight,
+                "q_succession_min": q_succession_min,
+                "quorum_met": quorum_met,
+                "snapshot_cbor_hex": encode_hex(&snap_cbor),
+                "state_hex": state_hex,
             }))
         }
         RpcRequest::DerivePqPublicBundle { seed_hex } => {

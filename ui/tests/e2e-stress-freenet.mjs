@@ -163,11 +163,13 @@ async function main() {
     await root.locator("#btn-reset-demo").click();
     await page.waitForTimeout(400);
 
-    // Create & publish a unique stress layer centered on London
+    // Create & publish a unique stress layer centered on isolated ocean cell (0.0, 0.0)
     const layerName = `Stress 10-Shard ${Date.now()}`;
     await root.locator("#btn-new-layer-open").click();
     await root.locator("#nl-name").fill(layerName);
     await root.locator("#nl-area").fill("25");
+    await root.locator("#nl-lat").fill("0.0000");
+    await root.locator("#nl-lon").fill("0.0000");
     await root.locator("#btn-new-layer-create").click();
     await root.locator("#new-layer-modal").waitFor({ state: "hidden", timeout: 15_000 });
 

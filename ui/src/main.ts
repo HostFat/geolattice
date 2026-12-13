@@ -60,6 +60,7 @@ import {
   VOCAB_LABELS,
 } from "./types/model";
 import { GeoLatticeWasm } from "./wasm/bridge";
+import { bindHelpPopovers, helpIconHtml } from "./ui/helpPopovers";
 
 const DAY = 86_400;
 const liveNowTs = (): number => Math.floor(Date.now() / 1000);
@@ -74,22 +75,12 @@ async function bootstrap(): Promise<void> {
 
       <div class="left-overlay">
         <div class="topbar">
-          <span class="brand">GeoLattice</span>
-          <div class="bucket-bar hide-mobile" id="ldi-bucket-bar" title="LDI Multi-Bucket Discovery">
-            <button data-bucket="All" class="active">All</button>
-            <button data-bucket="Active">Active</button>
-            <button data-bucket="Evergreen">Evergreen</button>
-            <button data-bucket="New">New</button>
-          </div>
+          <span id="brand-title" class="brand">GeoLattice</span>
           <select id="layer-select" style="width:auto;min-width:190px;max-width:100%;"></select>
-          <button id="btn-fav-layer" title="Pin to Favorites & send opt-in Evergreen ping">☆</button>
+          <button id="btn-fav-layer" title="Pin to local Favorites">☆</button>
           <button id="btn-new-layer-open" class="primary">+ New</button>
           <button id="btn-panel-toggle" class="mobile-only">☰ Panel</button>
-          <span id="wasm-status" class="pill warn hide-mobile">WASM: loading…</span>
           <span id="node-status" class="pill hide-mobile">Node: checking…</span>
-          <span id="score-pill" class="pill hide-mobile">S: —</span>
-          <span id="pow-pill" class="pill hide-mobile">PoW: —</span>
-          <span id="cluster-pill" class="pill hide-mobile">Points: —</span>
           <button id="btn-about-open" class="pill hide-mobile" style="cursor:pointer;">About</button>
         </div>
 
@@ -113,10 +104,11 @@ async function bootstrap(): Promise<void> {
             <input type="text" id="nl-desc" placeholder="Short description (optional)" />
           </div>
           <div class="row">
-            <select id="nl-weight">
-              <option value="Light" selected>Weight class: Light (inline SpatialBucket)</option>
-              <option value="Heavy">Weight class: Heavy (TileIndex + Event Media/Video)</option>
+            <select id="nl-weight" style="flex:1;">
+              <option value="Light" selected>Weight class: Light (SpatialBucket ≤ 4 KiB · media ≤ 512 KiB)</option>
+              <option value="Heavy">Weight class: Heavy (uses Light bucket ≤ 512 KiB — TileIndex/32 MiB next)</option>
             </select>
+            ${helpIconHtml("new-layer-weight")}
           </div>
           <div class="row">
             <select id="nl-tier">
@@ -132,7 +124,10 @@ async function bootstrap(): Promise<void> {
             <span id="nl-target-preview" class="pill">Genesis: —</span>
           </div>
           <div class="row">
-            <span id="nl-center-preview" class="mono">Center: current map viewport</span>
+            <label class="mono" style="white-space:nowrap;">Center:</label>
+            <input type="number" id="nl-lat" step="0.0001" value="51.5074" title="Center latitude" style="width:92px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:3px 6px;font-size:11px;" />
+            <input type="number" id="nl-lon" step="0.0001" value="-0.1278" title="Center longitude" style="width:92px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:3px 6px;font-size:11px;" />
+            <span id="nl-center-preview" class="mono" style="font-size:10px;">(viewport)</span>
           </div>
           <div class="row" style="margin-top:8px;">
             <button id="btn-reset-demo" title="Reset back to the 7 initial international demo layers">Reset demo</button>
@@ -145,7 +140,7 @@ async function bootstrap(): Promise<void> {
       <div id="about-modal" class="modal-backdrop">
         <div class="card modal-card" style="max-width:520px;">
           <div class="row">
-            <h3 style="margin:0;">GeoLattice v1.0 — Zero Global Creator Power</h3>
+            <h3 id="about-title" style="margin:0;">GeoLattice — Zero Global Creator Power</h3>
             <button id="btn-about-close">Close ✕</button>
           </div>
           <p class="muted" style="margin:6px 0;">
@@ -158,7 +153,7 @@ async function bootstrap(): Promise<void> {
           <div class="mono" style="line-height:1.6;">
             License: LGPL-3.0-or-later<br/>
             Basemap: Natural Earth 50m (Public Domain / CC0, packed offline)<br/>
-            WASM components: 15 isolated contracts + user-delegate v0.4.0<br/>
+            WASM components: 10 active Freenet contracts + user-delegate v0.4.0<br/>
             Migration: Use <strong>Export Seed</strong> + <strong>Export Workspace</strong> before moving to an immutable burn-key release.
           </div>
         </div>
@@ -185,7 +180,7 @@ async function bootstrap(): Promise<void> {
         <div class="sheet-header">
           <div>
             <div class="sheet-handle"></div>
-            <strong style="font-size:12px;">GeoLattice Inspector</strong>
+            <strong style="font-size:12px;">GeoLattice Panel</strong>
           </div>
           <div style="display:flex;gap:6px;">
             <button id="btn-about-mobile" class="pill">About</button>
@@ -195,62 +190,56 @@ async function bootstrap(): Promise<void> {
         <div class="tabs">
           <button id="tab-btn-explore" class="active" data-tab="explore">Explore</button>
           <button id="tab-btn-mod" data-tab="mod">Mod / Safety</button>
-          <button id="tab-btn-gov" data-tab="gov">Fork / Canary</button>
+          <button id="tab-btn-gov" data-tab="gov">Fork / Gov</button>
         </div>
 
-        <!-- TAB 1: EXPLORE -->
+        <!-- TAB 1: EXPLORE & DRAW -->
         <div id="tab-explore" class="tab-panel">
           <section class="card">
-            <h3>Evergreen Vitality &amp; LDI Signal</h3>
+            <div class="section-title-row">
+              <h3>Layer &amp; Discovery (LDI)</h3>
+              ${helpIconHtml("ldi-discovery")}
+            </div>
+            <div class="row" style="margin-bottom:4px;">
+              <div class="bucket-bar" id="ldi-bucket-bar" title="Filter layer dropdown by discovery bucket">
+                <button data-bucket="All" class="active">All</button>
+                <button data-bucket="Active">Active</button>
+                <button data-bucket="Evergreen">Evergreen</button>
+                <button data-bucket="New">New</button>
+              </div>
+            </div>
             <div id="layer-buckets-row" class="badge-list" style="margin-top:0;margin-bottom:6px;"></div>
             <div class="row">
-              <button id="btn-layer-still-valid" class="primary">✓ Still Valid (PoW)</button>
-              <button id="btn-export-snapshot" title="Download portable JSON snapshot">Export Backup</button>
-            </div>
-            <div class="row">
-              <button id="btn-signal-deboost">Deboost (72h PoW)</button>
-              <button id="btn-signal-defend">Defend (72h PoW)</button>
+              <button id="btn-freenet-discover-ldi" title="Discover layers & shards near the current map center, active layer, and Global tier">Discover Here (LDI)</button>
+              <button id="btn-layer-still-valid" class="primary">✓ Still Valid</button>
             </div>
             <div class="row">
               <button id="btn-hide-active-layer" title="Hide the active layer locally (demos or Freenet layers)">Hide Layer</button>
               <button id="btn-hide-all-demos" title="Hide all 7 built-in example layers in one click">Hide Demos</button>
               <button id="btn-hidden-layers-open" title="Manage locally hidden layers">Hidden (0)</button>
             </div>
-            <div id="vitality-status" class="mono">Completed layers stay discoverable via Evergreen PoW votes &amp; Favorites.</div>
+            <div class="tech-strip">
+              <span id="wasm-status" class="pill warn">WASM: loading…</span>
+              <span id="score-pill" class="pill">S: —</span>
+              <span id="pow-pill" class="pill">PoW: —</span>
+              <span id="cluster-pill" class="pill">Items: —</span>
+            </div>
+            <details class="collapsible-section" id="layer-signals-details" open>
+              <summary>Community Signals &amp; Snapshot Export</summary>
+              <div class="row">
+                <button id="btn-signal-deboost">Deboost (72h PoW)</button>
+                <button id="btn-signal-defend">Defend (72h PoW)</button>
+                <button id="btn-export-snapshot" title="Download portable JSON snapshot">Export JSON</button>
+              </div>
+            </details>
+            <div id="vitality-status" class="mono" style="margin-top:4px;">Completed layers stay discoverable via Evergreen PoW votes.</div>
           </section>
 
           <section class="card" style="margin-top:10px;">
-            <h3>Browser GPS (Opt-In + Privacy Rounding)</h3>
-            <div class="row">
-              <label style="display:flex;align-items:center;gap:6px;">
-                <input type="checkbox" id="gps-opt-in" />
-                Enable GPS (disabled by default)
-              </label>
+            <div class="section-title-row">
+              <h3>Add Feature (Point / Line / Polygon)</h3>
+              ${helpIconHtml("feature-composer")}
             </div>
-            <div class="row">
-              <select id="gps-mode">
-                <option value="district_11km">${GPS_ROUNDING_SPECS.district_11km.label}</option>
-                <option value="neighborhood_1km" selected>${GPS_ROUNDING_SPECS.neighborhood_1km.label}</option>
-                <option value="block_100m">${GPS_ROUNDING_SPECS.block_100m.label}</option>
-                <option value="exact">${GPS_ROUNDING_SPECS.exact.label}</option>
-              </select>
-            </div>
-            <div id="gps-output" class="mono">GPS disabled — no navigator.geolocation requests made.</div>
-          </section>
-
-          <section class="card" style="margin-top:10px;">
-            <h3>Point Inspector &amp; Per-Layer Media Safety</h3>
-            <div class="row">
-              <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
-                <input type="checkbox" id="denylist-unreachable" />
-                Simulate unreachable overlay (fail-soft)
-              </label>
-            </div>
-            <div id="inspector" class="muted">Tap a point on the map (or tap a cluster to expand it).</div>
-          </section>
-
-          <section class="card" style="margin-top:10px;">
-            <h3>New Feature (Point / Line / Polygon · BLAKE3 PoW)</h3>
             <div class="row" style="margin-bottom:4px;">
               <div class="bucket-bar" id="geom-mode-bar" title="Choose geometry type">
                 <button type="button" data-geom="Point" class="active">● Point</button>
@@ -274,90 +263,122 @@ async function bootstrap(): Promise<void> {
               <input type="text" id="new-text" placeholder="Civic observation (≤ 4 KiB CBOR)…" />
             </div>
             <div class="row" style="margin-top:4px;">
-              <select id="new-point-vocab" title="Category" style="flex:1;min-width:0;">
-                <option value="1" selected>${VOCAB_LABELS[1]}</option>
-                <option value="2">${VOCAB_LABELS[2]}</option>
-                <option value="3">${VOCAB_LABELS[3]}</option>
-                <option value="4">${VOCAB_LABELS[4]}</option>
-                <option value="5">${VOCAB_LABELS[5]}</option>
-                <option value="6">${VOCAB_LABELS[6]}</option>
-              </select>
-              <select id="new-point-provenance" title="Provenance Tier" style="flex:1;min-width:0;">
-                <option value="0">0 · ${PROVENANCE_LABELS[0]}</option>
-                <option value="1">1 · ${PROVENANCE_LABELS[1]}</option>
-                <option value="2" selected>2 · ${PROVENANCE_LABELS[2]}</option>
-                <option value="3">3 · ${PROVENANCE_LABELS[3]}</option>
-                <option value="4">4 · ${PROVENANCE_LABELS[4]}</option>
-              </select>
-            </div>
-            <div class="row" style="margin-top:4px;">
-              <input type="text" id="new-point-tags" placeholder="Tags (comma-separated, optional)…" style="font-size:11px;" />
-            </div>
-            <div class="row" style="margin-top:2px;">
-              <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
-                <input type="checkbox" id="new-point-link-parent" />
-                <span id="new-point-link-label">Reply / link to selected point (DAG parent)</span>
-              </label>
-            </div>
-            <div class="row" style="margin-top:4px;">
-              <input type="number" id="draft-lat" step="0.0001" value="41.9029" title="Latitude" style="width:92px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:3px 6px;font-size:11px;" />
-              <input type="number" id="draft-lon" step="0.0001" value="12.4534" title="Longitude" style="width:92px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:3px 6px;font-size:11px;" />
+              <input type="number" id="draft-lat" step="0.0001" value="41.9029" title="Latitude" style="width:86px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:3px 6px;font-size:11px;" />
+              <input type="number" id="draft-lon" step="0.0001" value="12.4534" title="Longitude" style="width:86px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:3px 6px;font-size:11px;" />
+              <button type="button" id="btn-pan-to-draft" title="Center map viewport on these coordinates">⌖</button>
               <button id="btn-add-point" class="primary">Sign &amp; Add</button>
             </div>
-            <div class="row" style="margin-top:4px;">
-              <input type="file" id="new-point-media" accept="image/*,application/pdf,audio/*" style="font-size:11px;max-width:100%;" title="Optional photo, PDF, or audio (≤ 512 KiB, stored in MediaChunkContract v0.2)" />
-            </div>
-            <div class="row" style="margin-top:2px;">
-              <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
-                <input type="checkbox" id="new-point-pq-exif" />
-                Attach PQ-encrypted EXIF envelope (ML-KEM-768 + X25519, photos)
-              </label>
-            </div>
-            <div class="row" id="new-point-pq-recipient-row" style="display:none;margin-top:2px;">
-              <input type="text" id="new-point-pq-recipient" placeholder="Optional recipient PQ bundle hex (blank = seal to self)" style="font-size:11px;" />
-            </div>
-            <div id="draft-coord" class="mono">41.9029, 12.4534 (click map, edit, or enable GPS)</div>
+            <details class="collapsible-section" id="composer-details" open>
+              <summary><span>Category, Provenance, Tags, DAG &amp; Media</span>${helpIconHtml("provenance-dag")}</summary>
+              <div class="row">
+                <select id="new-point-vocab" title="Category" style="flex:1;min-width:0;">
+                  <option value="1" selected>${VOCAB_LABELS[1]}</option>
+                  <option value="2">${VOCAB_LABELS[2]}</option>
+                  <option value="3">${VOCAB_LABELS[3]}</option>
+                  <option value="4">${VOCAB_LABELS[4]}</option>
+                  <option value="5">${VOCAB_LABELS[5]}</option>
+                  <option value="6">${VOCAB_LABELS[6]}</option>
+                </select>
+                <select id="new-point-provenance" title="Provenance Tier" style="flex:1;min-width:0;">
+                  <option value="0">0 · ${PROVENANCE_LABELS[0]}</option>
+                  <option value="1">1 · ${PROVENANCE_LABELS[1]}</option>
+                  <option value="2" selected>2 · ${PROVENANCE_LABELS[2]}</option>
+                  <option value="3">3 · ${PROVENANCE_LABELS[3]}</option>
+                  <option value="4">4 · ${PROVENANCE_LABELS[4]}</option>
+                </select>
+              </div>
+              <div class="row" style="margin-top:4px;">
+                <input type="text" id="new-point-tags" placeholder="Tags (comma-separated, optional)…" style="font-size:11px;" />
+              </div>
+              <div class="row" style="margin-top:2px;">
+                <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
+                  <input type="checkbox" id="new-point-link-parent" />
+                  <span id="new-point-link-label">Reply / link to selected point (DAG parent)</span>
+                </label>
+              </div>
+              <div class="row" style="margin-top:4px;">
+                <input type="file" id="new-point-media" accept="image/*,application/pdf,audio/*" style="font-size:11px;max-width:100%;" title="Optional photo, PDF, or audio (≤ 512 KiB, stored in MediaChunkContract v0.2)" />
+              </div>
+              <div class="row" style="margin-top:2px;">
+                <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
+                  <input type="checkbox" id="new-point-pq-exif" />
+                  Attach PQ-encrypted EXIF envelope (ML-KEM-768 + X25519, photos)
+                </label>
+              </div>
+              <div class="row" id="new-point-pq-recipient-row" style="display:none;margin-top:2px;">
+                <input type="text" id="new-point-pq-recipient" placeholder="Optional recipient PQ bundle hex (blank = seal to self)" style="font-size:11px;" />
+              </div>
+            </details>
+            <div id="draft-coord" class="mono" style="margin-top:4px;">41.9029, 12.4534 (click map, edit, or enable GPS)</div>
             <div id="pow-status" class="mono"></div>
           </section>
 
           <section class="card" style="margin-top:10px;">
-            <h3>Live Freenet P2P Sync (WebSocket + Delegate)</h3>
-            <div id="freenet-identity-status" class="mono" style="margin-bottom:6px;">Identity: offline preview</div>
-            <div class="row">
-              <button id="btn-freenet-put-layer" class="primary">Publish Layer (PUT)</button>
-              <button id="btn-freenet-discover-ldi" title="Discover layers & shards published by any user on Freenet LDI">Discover LDI</button>
-              <button id="btn-freenet-register-del">Sync Delegate</button>
+            <div class="section-title-row">
+              <h3>Feature Inspector &amp; Media Safety</h3>
+              ${helpIconHtml("inspector")}
             </div>
-            <div class="row">
-              <input type="text" id="freenet-contract-id" placeholder="Freenet ContractInstanceId to GET / Subscribe…" />
-              <button id="btn-freenet-get-contract">GET</button>
-            </div>
-            <div class="row">
-              <input type="text" id="freenet-seed-box" placeholder="64-hex backup seed (Export / Import)" />
-              <button id="btn-freenet-export-seed" title="Export 32-byte Ed25519 seed from user-delegate for backup">Export Seed</button>
-              <button id="btn-freenet-import-seed" title="Import 64-hex Ed25519 seed into user-delegate">Import</button>
-            </div>
-            <div class="row">
-              <button id="btn-freenet-export-ws" title="Export workspace index JSON (for ImmutableRelease or device migration)">Export Workspace</button>
-              <button id="btn-freenet-import-ws" title="Import workspace JSON (restores layer & bucket pointers)">Import Workspace</button>
-              <input type="file" id="freenet-import-ws-file" accept=".json,application/json" style="display:none;" />
-            </div>
-            <div id="freenet-sync-status" class="mono">Offline preview — open via Freenet gateway (or ?node=...) for live P2P sync.</div>
+            <div id="inspector" class="muted">Tap a point, line, or polygon on the map (or tap a cluster to expand).</div>
           </section>
 
           <section class="card" style="margin-top:10px;">
-            <h3>Offline Crypto Diagnostics</h3>
-            <div class="row">
-              <button id="btn-pq-test">Test PQ EXIF (ML-KEM-768 + X25519)</button>
+            <div class="section-title-row">
+              <h3>Live Freenet P2P Sync &amp; Custody</h3>
+              ${helpIconHtml("freenet-sync")}
             </div>
-            <div id="pq-status" class="mono">Zero CDN · Offline vector basemap z0–z7 active.</div>
+            <div id="freenet-identity-status" class="mono" style="margin-bottom:6px;">Identity: offline preview</div>
+            <div class="row">
+              <button id="btn-freenet-put-layer" class="primary">Publish Layer (PUT)</button>
+              <button id="btn-freenet-register-del">Sync Delegate</button>
+            </div>
+            <details class="collapsible-section" id="freenet-advanced-details" open>
+              <summary>Direct Contract GET, Identity Seed &amp; Workspace Backup</summary>
+              <div class="row">
+                <input type="text" id="freenet-contract-id" placeholder="Freenet ContractInstanceId to GET / Subscribe…" />
+                <button id="btn-freenet-get-contract">GET</button>
+              </div>
+              <div class="row">
+                <input type="text" id="freenet-seed-box" placeholder="64-hex backup seed (Export / Import)" />
+                <button id="btn-freenet-export-seed" title="Export 32-byte Ed25519 seed from user-delegate for backup">Export Seed</button>
+                <button id="btn-freenet-import-seed" title="Import 64-hex Ed25519 seed into user-delegate">Import</button>
+              </div>
+              <div class="row">
+                <button id="btn-freenet-export-ws" title="Export workspace index JSON (for ImmutableRelease or device migration)">Export Workspace</button>
+                <button id="btn-freenet-import-ws" title="Import workspace JSON (restores layer & bucket pointers)">Import Workspace</button>
+                <input type="file" id="freenet-import-ws-file" accept=".json,application/json" style="display:none;" />
+              </div>
+            </details>
+            <div id="freenet-sync-status" class="mono" style="margin-top:4px;">Offline preview — open via Freenet gateway (or ?node=...) for live P2P sync.</div>
+          </section>
+
+          <section class="card" style="margin-top:10px;">
+            <div class="section-title-row">
+              <h3>GPS Privacy (Opt-In)</h3>
+              ${helpIconHtml("gps-privacy")}
+            </div>
+            <div class="row">
+              <label style="display:flex;align-items:center;gap:5px;white-space:nowrap;">
+                <input type="checkbox" id="gps-opt-in" />
+                GPS
+              </label>
+              <select id="gps-mode" style="flex:1;">
+                <option value="district_11km">${GPS_ROUNDING_SPECS.district_11km.label}</option>
+                <option value="neighborhood_1km" selected>${GPS_ROUNDING_SPECS.neighborhood_1km.label}</option>
+                <option value="block_100m">${GPS_ROUNDING_SPECS.block_100m.label}</option>
+                <option value="exact">${GPS_ROUNDING_SPECS.exact.label}</option>
+              </select>
+            </div>
+            <div id="gps-output" class="mono">GPS disabled — no navigator.geolocation requests made.</div>
           </section>
         </div>
 
         <!-- TAB 2: MODFILTER COMPOSER & POW REPORT -->
         <div id="tab-mod" class="tab-panel hidden">
           <section class="card">
-            <h3>ModFilter Composer</h3>
+            <div class="section-title-row">
+              <h3>ModFilter Composer (Owner)</h3>
+              ${helpIconHtml("mod-filter")}
+            </div>
             <div class="row">
               <input type="text" id="mod-target-point" placeholder="Target point_id (e.g. pt-vatican-01)" />
             </div>
@@ -394,7 +415,10 @@ async function bootstrap(): Promise<void> {
           </section>
 
           <section class="card" style="margin-top:10px;">
-            <h3>Layer Presidio Epochs &amp; Raid Mode (Owner / Safety Mod)</h3>
+            <div class="section-title-row">
+              <h3>Presidio Epochs &amp; Raid Mode</h3>
+              ${helpIconHtml("presidio-raid")}
+            </div>
             <div id="presidio-badge" class="pill" style="margin-bottom:6px;">Presidio: —</div>
             <div class="row">
               <button id="btn-presidio-advance" class="primary">Advance Presidio Epoch</button>
@@ -416,7 +440,10 @@ async function bootstrap(): Promise<void> {
           </section>
 
           <section class="card" style="margin-top:10px;">
-            <h3>PoW Report (SignalRecord::Report)</h3>
+            <div class="section-title-row">
+              <h3>PoW Report (SignalContract)</h3>
+              ${helpIconHtml("pow-report")}
+            </div>
             <div class="row">
               <input type="text" id="report-target-point" placeholder="Target point_id to report" />
             </div>
@@ -434,10 +461,13 @@ async function bootstrap(): Promise<void> {
           </section>
         </div>
 
-        <!-- TAB 3: 1-CLICK SOFT/HARD FORK & OWNER CANARY -->
+        <!-- TAB 3: 1-CLICK SOFT/HARD FORK, CANARY, SUCCESSION & DIAGNOSTICS -->
         <div id="tab-gov" class="tab-panel hidden">
           <section class="card">
-            <h3>1-Click Fork (Soft / Hard Fork)</h3>
+            <div class="section-title-row">
+              <h3>1-Click Fork (Soft / Hard Fork)</h3>
+              ${helpIconHtml("fork")}
+            </div>
             <div class="row">
               <input type="text" id="fork-name" placeholder="Fork name (optional)" />
             </div>
@@ -453,7 +483,10 @@ async function bootstrap(): Promise<void> {
           </section>
 
           <section class="card" style="margin-top:10px;">
-            <h3>OwnerCanary &amp; Live Succession</h3>
+            <div class="section-title-row">
+              <h3>OwnerCanary &amp; Live Succession</h3>
+              ${helpIconHtml("canary-succession")}
+            </div>
             <div id="canary-badge" class="pill" style="margin-bottom:8px;">Canary: —</div>
             <div class="row">
               <button id="btn-canary-refresh" class="primary">Refresh OwnerCanary (+1 seq)</button>
@@ -464,16 +497,38 @@ async function bootstrap(): Promise<void> {
               <button id="btn-propose-succession" class="primary">Propose Succession (On-Chain)</button>
             </div>
             <div id="succession-list" style="display:flex;flex-direction:column;gap:4px;margin:6px 0;"></div>
+            <details class="collapsible-section" id="succession-import-details">
+              <summary>Import Co-Signer WeightedAck CBOR Bundle</summary>
+              <div class="row">
+                <input type="text" id="succession-ack-input" placeholder="Paste WeightedAck CBOR hex from another contributor…" style="font-size:11px;" />
+                <button id="btn-import-weighted-ack">Import Ack</button>
+              </div>
+            </details>
+            <div id="succession-status" class="mono" style="margin-top:4px;">Phase 1: SignalContract AbandonAck · Phase 2: WeightedAck (weight ≥ 32) → LayerContract v0.2 UPDATE.</div>
+          </section>
+
+          <details class="collapsible-section" id="dev-diagnostics-details" style="margin-top:10px;">
+            <summary>Developer Diagnostics &amp; Offline Self-Tests</summary>
             <div class="row">
+              <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
+                <input type="checkbox" id="denylist-unreachable" />
+                Simulate unreachable overlay (fail-soft)
+              </label>
+            </div>
+            <div class="row">
+              <button id="btn-pq-test">Test PQ EXIF (ML-KEM-768 + X25519)</button>
+            </div>
+            <div id="pq-status" class="mono">Zero CDN · Offline vector basemap z0–z7 active.</div>
+            <div class="row" style="margin-top:6px;">
               <button id="btn-audit-contested">Simulate Contested Succession (35 norm / 17.5 adv)</button>
             </div>
-            <div id="succession-status" class="mono">Evaluates normative Q_succession_min + advisory α_succession.</div>
-          </section>
+          </details>
         </div>
       </aside>
 
       <footer class="timemachine">
         <strong style="white-space:nowrap;">Time Machine</strong>
+        ${helpIconHtml("time-machine")}
         <button id="tm-play" title="Play timeline">▶</button>
         <input id="tm-slider" type="range" min="${DEMO_NOW_TS - 90 * DAY}" max="${Math.max(DEMO_NOW_TS, liveNowTs())}" step="${DAY}" value="${Math.max(DEMO_NOW_TS, liveNowTs())}" />
         <label style="white-space:nowrap;display:flex;align-items:center;gap:5px;">
@@ -485,13 +540,41 @@ async function bootstrap(): Promise<void> {
     </div>
   `;
 
+  bindHelpPopovers(app);
+  if (window.innerWidth <= 860) {
+    for (const id of ["layer-signals-details", "composer-details", "freenet-advanced-details"]) {
+      const el = document.getElementById(id) as HTMLDetailsElement | null;
+      if (el) el.open = false;
+    }
+  }
+
+  // Stamp exact WebContainer build number (`version.txt`) into topbar brand & About modal
+  const brandTitleEl = document.getElementById("brand-title") as HTMLElement | null;
+  const aboutTitleEl = document.getElementById("about-title") as HTMLElement | null;
+  const applyBuildLabel = (ver: string): void => {
+    const clean = ver.trim().replace(/^#/, "");
+    const suffix = clean ? `#${clean}` : "#dev";
+    if (brandTitleEl) brandTitleEl.textContent = `GeoLattice ${suffix}`;
+    if (aboutTitleEl) aboutTitleEl.textContent = `GeoLattice ${suffix} — Zero Global Creator Power`;
+  };
+  applyBuildLabel("dev");
+  void fetch("./version.txt", { cache: "no-store" })
+    .then((r) => (r.ok ? r.text() : ""))
+    .then((txt) => {
+      const num = txt.trim();
+      if (/^\d+$/.test(num)) applyBuildLabel(num);
+    })
+    .catch(() => {
+      // keep #dev in offline local preview
+    });
+
   const loaded = loadPersistedWorkspace(createInitialLayers);
   const layers: CivicLayer[] = loaded.layers;
   const hiddenLayerIds = new Set<string>(loaded.hiddenLayerIds);
   layers.forEach((l) => ensureLayerGovDefaults(l, DEMO_NOW_TS));
   let activeLayerIdx = loaded.activeLayerIdx;
   let activeBucketFilter: "All" | LdiBucket = "All";
-  let cutoffTs = Math.max(DEMO_NOW_TS, liveNowTs());
+  let cutoffTs = layers[activeLayerIdx]?.freenetLayerContractId ? liveNowTs() : DEMO_NOW_TS;
   let applyModFilter = true;
   let selectedPoint: CivicPoint | null = null;
   const initialCenter = layers[activeLayerIdx]?.center ?? { lat: 51.5074, lon: -0.1278 };
@@ -503,6 +586,7 @@ async function bootstrap(): Promise<void> {
   let gpsState = createInitialGpsState();
   let wasm: GeoLatticeWasm | null = null;
   let freenetWs: FreenetWsClient | null = null;
+  let ldiDiscoveryInFlight: Promise<{ discoveredCount: number; syncedPoints: number }> | null = null;
   const storageWritable = isLocalStorageWritable();
   const offlineSeedHex = getOrCreateOfflineSeedHex();
   const mediaPreviewCache = new Map<string, { url?: string; retired?: boolean; reason?: string; error?: string }>();
@@ -603,6 +687,8 @@ async function bootstrap(): Promise<void> {
   const nlTier = document.getElementById("nl-tier") as HTMLSelectElement;
   const nlArea = document.getElementById("nl-area") as HTMLInputElement;
   const nlTargetPreview = document.getElementById("nl-target-preview") as HTMLElement;
+  const nlLat = document.getElementById("nl-lat") as HTMLInputElement;
+  const nlLon = document.getElementById("nl-lon") as HTMLInputElement;
   const nlCenterPreview = document.getElementById("nl-center-preview") as HTMLElement;
   const nlStatus = document.getElementById("nl-status") as HTMLElement;
 
@@ -721,6 +807,14 @@ async function bootstrap(): Promise<void> {
     draftVertices.pop();
     updateDraftGeometryUi();
   });
+  document.getElementById("btn-pan-to-draft")?.addEventListener("click", () => {
+    const lat = Number(draftLatEl.value);
+    const lon = Number(draftLonEl.value);
+    if (Number.isFinite(lat) && Number.isFinite(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
+      setDraftCoord({ lat, lon });
+      mapInstance?.setViewport({ centerLat: lat, centerLon: lon, zoom: 11 });
+    }
+  });
   document.getElementById("btn-draft-clear")?.addEventListener("click", () => {
     draftVertices = [];
     updateDraftGeometryUi();
@@ -784,21 +878,26 @@ async function bootstrap(): Promise<void> {
         Boolean(l.freenetBucketContractId) ||
         (l.freenetBuckets && Object.keys(l.freenetBuckets).length > 0);
       const { freenetBucketPointCounts: _omitCounts, ...rest } = l;
+      const stripHeaders = (pts: CivicPoint[]): CivicPoint[] =>
+        pts.map(({ headerCborHex: _h, ...p }) => p);
       if (compactForDelegate && l.freenetLayerContractId) {
         // Scalability: omit on-chain reconstructible caches (`freenetBuckets` when ShardManifest exists,
         // `modEvents`/overlays when ModFilter exists, derivable `freenetMediaContracts`, `forkNotices`,
-        // `successions`, and `safetyMods`) from the 128 KiB delegate slot so 100+ published layers fit!
+        // `successions`, `weightedAckBundles`, and `safetyMods`) from the 128 KiB delegate slot so 100+ published layers fit!
         const pqEntries = rest.pqExifEnvelopes ? Object.entries(rest.pqExifEnvelopes) : [];
         const compactPqEnvelopes =
           pqEntries.length > 6 ? Object.fromEntries(pqEntries.slice(-6)) : rest.pqExifEnvelopes;
         compactLayers.push({
           ...rest,
-          points: hasLiveBuckets ? rest.points.filter((p) => !p.tags.includes("freenet-p2p")) : rest.points,
+          points: stripHeaders(
+            hasLiveBuckets ? rest.points.filter((p) => !p.tags.includes("freenet-p2p")) : rest.points
+          ),
           freenetBuckets: rest.freenetShardManifestContractId ? {} : rest.freenetBuckets,
           freenetMediaContracts: {},
           safetyMods: [],
           forkNotices: [],
           successions: [],
+          weightedAckBundles: undefined,
           pqExifEnvelopes: compactPqEnvelopes,
           modEvents: rest.freenetModFilterContractId ? [] : rest.modEvents,
           overlayNotes: rest.freenetModFilterContractId ? [] : rest.overlayNotes,
@@ -807,8 +906,8 @@ async function bootstrap(): Promise<void> {
       } else {
         compactLayers.push(
           hasLiveBuckets
-            ? { ...rest, points: rest.points.filter((p) => !p.tags.includes("freenet-p2p")) }
-            : rest
+            ? { ...rest, points: stripHeaders(rest.points.filter((p) => !p.tags.includes("freenet-p2p"))) }
+            : { ...rest, points: stripHeaders(rest.points) }
         );
       }
     }
@@ -1234,7 +1333,9 @@ async function bootstrap(): Promise<void> {
 
   document.getElementById("btn-new-layer-open")?.addEventListener("click", () => {
     const vp = map.getViewport();
-    nlCenterPreview.textContent = `Center: ${vp.centerLat.toFixed(4)}, ${vp.centerLon.toFixed(4)} (current viewport)`;
+    nlLat.value = vp.centerLat.toFixed(4);
+    nlLon.value = vp.centerLon.toFixed(4);
+    nlCenterPreview.textContent = `(viewport)`;
     updateNewLayerTargetPreview();
     updatePersistenceNotice();
     newLayerModal.style.display = "flex";
@@ -1263,6 +1364,12 @@ async function bootstrap(): Promise<void> {
   document.getElementById("btn-new-layer-create")?.addEventListener("click", async () => {
     if (!wasm) return;
     const vp = map.getViewport();
+    const parsedLat = Number(nlLat.value);
+    const parsedLon = Number(nlLon.value);
+    const layerCenter: Coord = {
+      lat: Number.isFinite(parsedLat) && parsedLat >= -90 && parsedLat <= 90 ? parsedLat : vp.centerLat,
+      lon: Number.isFinite(parsedLon) && parsedLon >= -180 && parsedLon <= 180 ? parsedLon : vp.centerLon,
+    };
     nlStatus.textContent = "Solving BLAKE3 genesis PoW…";
     try {
       const res = await createNewLayer(
@@ -1272,7 +1379,7 @@ async function bootstrap(): Promise<void> {
           weightClass: nlWeight.value as "Light" | "Heavy",
           ldiTier: Number(nlTier.value) as 0 | 1 | 2 | 3,
           areaKm2: Number(nlArea.value) || 25,
-          center: { lat: vp.centerLat, lon: vp.centerLon },
+          center: layerCenter,
           nowTs: cutoffTs,
         },
         wasm,
@@ -1437,12 +1544,46 @@ async function bootstrap(): Promise<void> {
     vitalityStatus.textContent = count > 0 ? `Restored ${count} hidden layer(s).` : "No hidden layers to restore.";
   });
 
+  function deduplicateLayersInPlace(): void {
+    const activeId = layers[activeLayerIdx]?.layerId ?? null;
+    const seen = new Set<string>();
+    const unique: CivicLayer[] = [];
+    for (const l of layers) {
+      if (seen.has(l.layerId)) continue;
+      seen.add(l.layerId);
+      unique.push(l);
+    }
+    if (unique.length !== layers.length) {
+      layers.splice(0, layers.length, ...unique);
+      if (activeId) {
+        const idx = layers.findIndex((l) => l.layerId === activeId);
+        activeLayerIdx = idx >= 0 ? idx : Math.max(0, Math.min(layers.length - 1, activeLayerIdx));
+      } else {
+        activeLayerIdx = Math.max(0, Math.min(layers.length - 1, activeLayerIdx));
+      }
+    }
+  }
+
+  function syncTimeMachineRangeForLayer(layer: CivicLayer | undefined): void {
+    const isLive = Boolean(layer?.freenetLayerContractId);
+    const maxTs = isLive ? liveNowTs() : DEMO_NOW_TS;
+    const minTs = maxTs - 90 * DAY;
+    tmSlider.min = String(minTs);
+    tmSlider.max = String(maxTs);
+    cutoffTs = maxTs;
+    tmSlider.value = String(cutoffTs);
+  }
+  syncTimeMachineRangeForLayer(layers[activeLayerIdx]);
+
   function rebuildLayerDropdown(): void {
+    deduplicateLayersInPlace();
     ensureActiveLayerVisible();
     layerSelect.innerHTML = "";
     let visibleCount = 0;
+    const emittedIds = new Set<string>();
     layers.forEach((l, i) => {
-      if (hiddenLayerIds.has(l.layerId)) return;
+      if (hiddenLayerIds.has(l.layerId) || emittedIds.has(l.layerId)) return;
+      emittedIds.add(l.layerId);
       ensureLayerGovDefaults(l, cutoffTs);
       const buckets = classifyLayerBuckets(l, cutoffTs);
       if (activeBucketFilter !== "All" && !buckets.includes(activeBucketFilter) && i !== activeLayerIdx) {
@@ -1612,15 +1753,6 @@ async function bootstrap(): Promise<void> {
       <div>${mediaHtml}</div>
     `;
 
-    inspector.querySelector("#btn-point-still-valid")?.addEventListener("click", () => {
-      if (!wasm) return;
-      const res = solveVitalityPingPow(wasm, layer, "PointStillValid", cutoffTs, pt.pointId);
-      void persistWorkspace();
-      vitalityStatus.textContent = `PointStillValid PoW OK (${res.elapsedMs.toFixed(1)} ms, nonce=${res.nonce}) · Evergreen=${res.vitalityScore}`;
-      renderInspector(pt);
-      refreshLayerView();
-    });
-
     const handlePointSignal = async (kind: "Countersign" | "Dispute"): Promise<void> => {
       if (freenetWs?.delegateReady && layer.freenetLayerContractId) {
         vitalityStatus.textContent = `Solving 12-bit ${kind} PoW & publishing to SignalContract…`;
@@ -1635,8 +1767,12 @@ async function bootstrap(): Promise<void> {
           });
           layer.freenetSignalContractId = live.signalContractId;
           layer.freenetSignalKeyHex = live.signalKeyHex;
-          if (kind === "Countersign") pt.countersigns += 1;
-          else pt.disputes += 1;
+          if (kind === "Countersign") {
+            pt.countersigns += 1;
+            pt.stillValidCount = (pt.stillValidCount ?? 0) + 1;
+          } else {
+            pt.disputes += 1;
+          }
           await persistWorkspace();
           const msg = `${kind} LIVE on Freenet SignalContract (${live.signalContractId.slice(0, 12)}…) · nonce=${live.powNonce}`;
           vitalityStatus.textContent = msg;
@@ -1648,13 +1784,29 @@ async function bootstrap(): Promise<void> {
         }
         return;
       }
-      if (kind === "Countersign") pt.countersigns += 1;
-      else pt.disputes += 1;
+      if (kind === "Countersign") {
+        pt.countersigns += 1;
+        pt.stillValidCount = (pt.stillValidCount ?? 0) + 1;
+      } else {
+        pt.disputes += 1;
+      }
       schedulePersistWorkspace();
       vitalityStatus.textContent = `${kind} recorded locally on ${pt.pointId.slice(0, 12)}….`;
       renderInspector(pt);
       refreshLayerView();
     };
+    inspector.querySelector("#btn-point-still-valid")?.addEventListener("click", () => {
+      if (freenetWs?.delegateReady && layer.freenetLayerContractId) {
+        void handlePointSignal("Countersign");
+        return;
+      }
+      if (!wasm) return;
+      const res = solveVitalityPingPow(wasm, layer, "PointStillValid", cutoffTs, pt.pointId);
+      void persistWorkspace();
+      vitalityStatus.textContent = `PointStillValid local PoW OK (${res.elapsedMs.toFixed(1)} ms, nonce=${res.nonce}) · Evergreen=${res.vitalityScore}`;
+      renderInspector(pt);
+      refreshLayerView();
+    });
     inspector.querySelector("#btn-point-countersign")?.addEventListener("click", () => void handlePointSignal("Countersign"));
     inspector.querySelector("#btn-point-dispute")?.addEventListener("click", () => void handlePointSignal("Dispute"));
 
@@ -1980,29 +2132,20 @@ async function bootstrap(): Promise<void> {
 
   function centerOnActiveLayer(): void {
     const layer = layers[activeLayerIdx];
-    if (!layer) {
+    if (!layer || !layer.center) {
       map.setViewport({ centerLat: 20.0, centerLon: 0.0, zoom: 2.2 });
       return;
     }
-    if (layer.center) {
-      map.setViewport({
-        centerLat: layer.center.lat,
-        centerLon: layer.center.lon,
-        zoom: layer.defaultZoom ?? 10.5,
-      });
-      return;
-    }
-    if (layer.layerId.startsWith("1a") || layer.parentLayerId?.startsWith("1a")) {
-      map.setViewport({ centerLat: 41.895, centerLon: 12.482, zoom: 11.2 });
-    } else if (layer.layerId.startsWith("2b")) {
-      map.setViewport({ centerLat: 39.2, centerLon: 15.2, zoom: 5.4 });
-    } else {
-      map.setViewport({ centerLat: 46.1, centerLon: 9.6, zoom: 6.4 });
-    }
+    map.setViewport({
+      centerLat: layer.center.lat,
+      centerLon: layer.center.lon,
+      zoom: layer.defaultZoom ?? 10.5,
+    });
   }
 
   layerSelect.addEventListener("change", () => {
     activeLayerIdx = Number(layerSelect.value);
+    syncTimeMachineRangeForLayer(layers[activeLayerIdx]);
     void persistWorkspace();
     renderInspector(null);
     centerOnActiveLayer();
@@ -2015,6 +2158,7 @@ async function bootstrap(): Promise<void> {
           refreshLayerView();
           if (!selectedPoint && active.points.length > 0) {
             const preferred =
+              [...active.points].reverse().find((p) => p.tags.includes("freenet-p2p") && p.media.some((m) => m.kind === "Image")) ??
               [...active.points].reverse().find((p) => p.tags.includes("freenet-p2p") && p.media.length > 0) ??
               [...active.points].reverse().find((p) => p.tags.includes("freenet-p2p"));
             if (preferred) {
@@ -2818,16 +2962,27 @@ async function bootstrap(): Promise<void> {
       return;
     }
     const myPk = freenetWs?.identityPublicKeyHex?.toLowerCase();
+    const bundles = Object.values(layer.weightedAckBundles ?? {});
     successionListEl.innerHTML = proposals
       .map((s, idx) => {
         const youAcked = myPk ? s.ackPks.some((p) => p.toLowerCase() === myPk) : false;
+        const claimBundles = bundles.filter((b) => b.claimId === s.claimId);
+        const collectedWeight = claimBundles.reduce((acc, b) => acc + b.weight, 0);
         const badge =
           s.source === "layer"
             ? `Finalized (w=${s.totalWeight ?? 0})`
-            : `acks=${s.ackCount}${youAcked ? " (you acked)" : ""}`;
+            : `acks=${s.ackCount}${youAcked ? " (you acked)" : ""}${collectedWeight > 0 ? ` · WeightedAcks=${collectedWeight}/32` : ""}`;
         return `<div class="row" data-succession-claim="${s.claimId}" style="padding:4px 6px;border:1px solid var(--panel-border);border-radius:6px;margin-bottom:0;flex-wrap:wrap;gap:4px;">
           <span class="mono" style="color:${s.source === "layer" ? "var(--emerald)" : "var(--amber)"};">claim:${s.claimId.slice(0, 10)}… · cand:pk:${s.candidatePk.slice(0, 8)} · d=${s.depth} · ${badge}</span>
-          <button ${idx === 0 ? 'id="btn-ack-succession" ' : ""}data-ack-claim="${s.claimId}" style="padding:2px 6px;font-size:11px;">Co-sign AbandonAck</button>
+          <div style="display:flex;gap:4px;flex-wrap:wrap;">
+            <button ${idx === 0 ? 'id="btn-ack-succession" ' : ""}data-ack-claim="${s.claimId}" style="padding:2px 6px;font-size:11px;">Co-sign AbandonAck</button>
+            ${
+              s.source !== "layer"
+                ? `<button data-sign-weighted-ack="${s.claimId}" style="padding:2px 6px;font-size:11px;" title="Sign a contributor WeightedAck using >= 4 of your PointHeaders across >= 2 days">Sign WeightedAck</button>
+                   <button data-finalize-succession="${s.claimId}" style="padding:2px 6px;font-size:11px;" title="Submit full-quorum SuccessionSnapshot (weight >= 32) to LayerContract v0.2">Finalize Succession</button>`
+                : ""
+            }
+          </div>
         </div>`;
       })
       .join("");
@@ -2900,7 +3055,136 @@ async function bootstrap(): Promise<void> {
           successionStatusEl.textContent = `Local AbandonAck added to claim ${claimId.slice(0, 10)}… (acks=${target.ackCount}).`;
         });
       });
+
+    successionListEl
+      .querySelectorAll<HTMLButtonElement>("button[data-sign-weighted-ack]")
+      .forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const claimId = btn.dataset.signWeightedAck;
+          if (!claimId) return;
+          if (!freenetWs?.delegateReady || !freenetWs.identityPublicKeyHex || !layer.freenetLayerContractId) {
+            successionStatusEl.textContent = "Connect to Freenet with an active published layer to sign a WeightedAck.";
+            return;
+          }
+          const myPkHex = freenetWs.identityPublicKeyHex.toLowerCase();
+          const headers = layer.points
+            .filter((p) => p.authorPk.toLowerCase() === myPkHex && p.headerCborHex)
+            .map((p) => p.headerCborHex!);
+          successionStatusEl.textContent = `Checking ${headers.length} synced PointHeader(s) & signing WeightedAck in user-delegate…`;
+          try {
+            const nowTs = liveNowTs();
+            const res = await freenetWs.signWeightedAckForSuccession(layer, {
+              claimIdHex: claimId,
+              observedCanarySeq: Math.max(1, layer.ownerCanarySeq ?? 1),
+              lastCanaryTs: Math.max(0, Math.floor(layer.ownerCanaryTs || 0)),
+              evidenceHeadersCborHex: headers,
+              declaredDay: Math.floor(nowTs / 86_400),
+            });
+            layer.weightedAckBundles = layer.weightedAckBundles ?? {};
+            layer.weightedAckBundles[`${res.claimIdHex}:${res.ackerPkHex}`] = {
+              claimId: res.claimIdHex,
+              ackerPk: res.ackerPkHex,
+              weight: res.baseWeight,
+              ackCborHex: res.ackCborHex,
+            };
+            const ackInput = document.getElementById("succession-ack-input") as HTMLInputElement | null;
+            if (ackInput) ackInput.value = res.ackCborHex;
+            renderSuccessionList(layer);
+            successionStatusEl.textContent = `WeightedAck signed! weight=${res.baseWeight} (${res.headerCount} headers across ${res.distinctDays} days) · CBOR placed in Import box for sharing.`;
+          } catch (err) {
+            successionStatusEl.textContent = `WeightedAck not eligible yet: ${(err as Error).message}`;
+          }
+        });
+      });
+
+    successionListEl
+      .querySelectorAll<HTMLButtonElement>("button[data-finalize-succession]")
+      .forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const claimId = btn.dataset.finalizeSuccession;
+          if (!claimId) return;
+          const target = (layer.successions ?? []).find((x) => x.claimId === claimId);
+          if (!target) return;
+          if (!freenetWs?.delegateReady || !layer.freenetLayerContractId || !layer.freenetLayerKeyHex) {
+            successionStatusEl.textContent = "Connect to Freenet with an active published layer to finalize SuccessionSnapshot.";
+            return;
+          }
+          const claimAcks = Object.values(layer.weightedAckBundles ?? {})
+            .filter((b) => b.claimId === claimId)
+            .map((b) => b.ackCborHex);
+          if (claimAcks.length === 0) {
+            successionStatusEl.textContent =
+              "No WeightedAcks collected for this claim yet. Contributors must click 'Sign WeightedAck' (≥ 4 PointHeaders across ≥ 2 days) and share/import their CBOR until total weight ≥ 32.";
+            return;
+          }
+          successionStatusEl.textContent = `Verifying ${claimAcks.length} WeightedAck(s) & submitting SuccessionSnapshot UPDATE to LayerContract v0.2…`;
+          try {
+            const res = await freenetWs.publishSuccessionSnapshotUpdate(layer, {
+              depth: target.depth,
+              newOwnerPkHex: target.candidatePk,
+              lastCanarySeq: Math.max(1, layer.ownerCanarySeq ?? 1),
+              lastCanaryTs: Math.max(0, Math.floor(layer.ownerCanaryTs || 0)),
+              weightedAcksCborHex: claimAcks,
+              qSuccessionMin: 32,
+            });
+            target.source = "layer";
+            target.totalWeight = res.totalWeight;
+            layer.ownerPk = target.candidatePk;
+            await persistWorkspace();
+            renderSuccessionList(layer);
+            refreshLayerView();
+            const msg = `Succession FINALIZED LIVE on LayerContract v0.2 (${res.contractId.slice(0, 12)}…) · new owner pk:${target.candidatePk.slice(0, 12)}… · weight=${res.totalWeight}/${res.qSuccessionMin}`;
+            successionStatusEl.textContent = msg;
+            freenetSyncStatus.textContent = msg;
+          } catch (err) {
+            successionStatusEl.textContent = `Finalize Succession: ${(err as Error).message}`;
+          }
+        });
+      });
   }
+
+  document.getElementById("btn-import-weighted-ack")?.addEventListener("click", () => {
+    if (!wasm) return;
+    const layer = layers[activeLayerIdx];
+    if (!layer) return;
+    const ackInput = document.getElementById("succession-ack-input") as HTMLInputElement | null;
+    const rawHex = (ackInput?.value ?? "").trim().toLowerCase();
+    if (!/^[0-9a-f]{64,}$/.test(rawHex)) {
+      successionStatusEl.textContent = "Paste a valid WeightedAck CBOR hex bundle first.";
+      return;
+    }
+    const proposal = (layer.successions ?? [])[0];
+    if (!proposal) {
+      successionStatusEl.textContent = "No active succession proposal on this layer yet.";
+      return;
+    }
+    try {
+      const check = wasm.assembleSuccessionSnapshot({
+        layerIdHex: layer.layerId,
+        depth: proposal.depth,
+        prevOwnerPkHex: layer.ownerPk,
+        lastCanarySeq: Math.max(1, layer.ownerCanarySeq ?? 1),
+        lastCanaryTs: Math.max(0, Math.floor(layer.ownerCanaryTs || 0)),
+        newOwnerPkHex: proposal.candidatePk,
+        weightedAcksCborHex: [rawHex],
+        minPointPowQ8: layer.genesisPointPowFloorQ8 ?? layer.pointPowFloorQ8,
+        qSuccessionMin: 32,
+      });
+      layer.weightedAckBundles = layer.weightedAckBundles ?? {};
+      const key = `${check.claim_id_hex}:${wasm.blake3Hex(rawHex).slice(0, 16)}`;
+      layer.weightedAckBundles[key] = {
+        claimId: check.claim_id_hex,
+        ackerPk: key,
+        weight: check.total_weight,
+        ackCborHex: rawHex,
+      };
+      if (ackInput) ackInput.value = "";
+      renderSuccessionList(layer);
+      successionStatusEl.textContent = `Imported verified WeightedAck (+${check.total_weight} weight) for claim ${check.claim_id_hex.slice(0, 12)}….`;
+    } catch (err) {
+      successionStatusEl.textContent = `WeightedAck rejected: ${(err as Error).message}`;
+    }
+  });
 
   document.getElementById("btn-propose-succession")?.addEventListener("click", async () => {
     if (!wasm) return;
@@ -3028,12 +3312,9 @@ async function bootstrap(): Promise<void> {
     if (!layer) return;
     ensureLayerGovDefaults(layer, cutoffTs);
     layer.favorite = !layer.favorite;
-    if (layer.favorite && wasm) {
-      const res = solveVitalityPingPow(wasm, layer, "FavoritePing", cutoffTs);
-      vitalityStatus.textContent = `Pinned ★ + opt-in FavoritePing PoW OK (${res.elapsedMs.toFixed(1)} ms) · Evergreen=${res.vitalityScore}`;
-    } else {
-      vitalityStatus.textContent = layer.favorite ? "Pinned to local Favorites ★." : "Removed from Favorites.";
-    }
+    vitalityStatus.textContent = layer.favorite
+      ? "Pinned to local Favorites ★ (use '✓ Still Valid' to send an on-chain Evergreen LDI vote)."
+      : "Removed from local Favorites.";
     void persistWorkspace();
     rebuildLayerDropdown();
     refreshLayerView();
@@ -3359,6 +3640,11 @@ async function bootstrap(): Promise<void> {
     syncedPoints: number;
   }> {
     if (!freenetWs?.connected) return { discoveredCount: 0, syncedPoints: 0 };
+    if (ldiDiscoveryInFlight) {
+      // Concurrency lock: wait for in-flight discovery instead of pushing duplicate layer entries!
+      return ldiDiscoveryInFlight;
+    }
+    const run = (async (): Promise<{ discoveredCount: number; syncedPoints: number }> => {
     const vp = map.getViewport();
     const activeCenter = layers[activeLayerIdx]?.center ?? { lat: vp.centerLat, lon: vp.centerLon };
     const rawProbes: Array<{ tier: 0 | 1 | 2 | 3; lat: number; lon: number }> = [
@@ -3456,6 +3742,7 @@ async function bootstrap(): Promise<void> {
     if (selectFirstDiscovered && firstNewIdx !== null) {
       activeLayerIdx = firstNewIdx;
       const active = layers[activeLayerIdx];
+      syncTimeMachineRangeForLayer(active);
       syncedPoints += await syncAllLayerContractsFromNode(active, true, true);
       centerOnActiveLayer();
       const ptWithMedia =
@@ -3466,14 +3753,25 @@ async function bootstrap(): Promise<void> {
         renderInspector(ptWithMedia);
       }
     } else if (selectFirstDiscovered && layers[activeLayerIdx]?.freenetLayerContractId) {
+      syncTimeMachineRangeForLayer(layers[activeLayerIdx]);
       syncedPoints += await syncAllLayerContractsFromNode(layers[activeLayerIdx], true, true);
     }
 
+    deduplicateLayersInPlace();
     if (discoveredCount > 0 || syncedPoints > 0) {
       rebuildLayerDropdown();
       refreshLayerView();
     }
     return { discoveredCount, syncedPoints };
+    })();
+    ldiDiscoveryInFlight = run;
+    try {
+      return await run;
+    } finally {
+      if (ldiDiscoveryInFlight === run) {
+        ldiDiscoveryInFlight = null;
+      }
+    }
   }
 
   async function initAndRestoreDelegate(): Promise<void> {
@@ -3534,6 +3832,8 @@ async function bootstrap(): Promise<void> {
               activeLayerIdx = Math.max(0, Math.min(layers.length - 1, saved.activeLayerIdx ?? 0));
             }
             ensureActiveLayerVisible();
+            deduplicateLayersInPlace();
+            syncTimeMachineRangeForLayer(layers[activeLayerIdx]);
             rebuildLayerDropdown();
             centerOnActiveLayer();
             // Scalability: lazy-sync ONLY the active visible layer on boot (O(1) startup regardless of workspace size!)
@@ -3550,6 +3850,7 @@ async function bootstrap(): Promise<void> {
               ? (saved.lastSelectedPointId
                   ? active.points.find((p) => p.pointId === saved.lastSelectedPointId)
                   : undefined) ??
+                [...active.points].reverse().find((p) => p.tags.includes("freenet-p2p") && p.media.some((m) => m.kind === "Image")) ??
                 [...active.points].reverse().find((p) => p.tags.includes("freenet-p2p") && p.media.length > 0) ??
                 [...active.points].reverse().find((p) => p.tags.includes("freenet-p2p"))
               : undefined;
@@ -3931,6 +4232,7 @@ async function bootstrap(): Promise<void> {
       }
 
       freenetContractIdInput.value = res.contractId;
+      syncTimeMachineRangeForLayer(layer);
       await persistWorkspace();
       refreshLayerView();
       freenetSyncStatus.textContent = `Published LIVE on Freenet! ContractId=${res.contractId} · layerId=${res.layerIdHex.slice(0, 12)}… · PoW=${res.creationPowBits.toFixed(2)} bits · Canary seq=${res.initialCanarySeq}${ldiNote}${metaNote}${forkNoticeNote} · persisted in delegate.`;

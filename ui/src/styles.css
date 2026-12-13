@@ -351,6 +351,158 @@ button.fav-active {
 }
 
 /* =========================================================================
+   Contextual (i) Help Popovers & Collapsible Sections (Desktop + Mobile)
+   ========================================================================= */
+.section-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.section-title-row h3 {
+  margin: 0;
+}
+
+.help-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  min-height: 18px !important;
+  padding: 0 !important;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(15, 23, 42, 0.9);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  font-style: italic;
+  font-family: Georgia, serif;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.help-btn:hover,
+.help-btn.active {
+  background: #0369a1;
+  color: #f8fafc;
+  border-color: var(--accent);
+}
+
+.help-popover {
+  margin: 4px 0 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  background: rgba(7, 13, 25, 0.97);
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.42;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+.help-popover.help-popover-floating {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: 64px;
+  max-width: 420px;
+  z-index: 60;
+}
+
+.help-popover-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.help-popover-head strong {
+  font-size: 12px;
+  color: #bae6fd;
+  flex: 1;
+}
+
+.help-popover-close {
+  width: 22px;
+  height: 22px;
+  min-height: 22px !important;
+  padding: 0 !important;
+  font-size: 11px;
+  border-radius: 5px;
+}
+
+.help-popover p {
+  margin: 0 0 4px;
+  color: #e2e8f0;
+}
+
+.help-popover-tip {
+  font-size: 11px;
+  color: var(--muted);
+  border-top: 1px solid var(--panel-border);
+  padding-top: 4px;
+  margin-top: 4px;
+}
+
+details.collapsible-section {
+  margin-top: 8px;
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.55);
+  padding: 6px 8px;
+}
+
+details.collapsible-section > summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #cbd5e1;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  user-select: none;
+}
+
+details.collapsible-section > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.collapsible-section > summary::before {
+  content: "▸";
+  color: var(--accent);
+  margin-right: 4px;
+  font-size: 11px;
+}
+
+details.collapsible-section[open] > summary::before {
+  content: "▾";
+}
+
+details.collapsible-section[open] > summary {
+  margin-bottom: 6px;
+}
+
+.tech-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.tech-strip .pill {
+  font-size: 10px;
+  padding: 2px 6px;
+}
+
+/* =========================================================================
    Mobile-First Responsive Layout (< 860px: smartphones & narrow viewports)
    ========================================================================= */
 @media (max-width: 860px) {

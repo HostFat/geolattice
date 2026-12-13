@@ -158,11 +158,24 @@ async function main() {
     let { hasIframe, root } = await getRoot();
     console.log(`[live-freenet-e2e] Sandboxed iframe mode: ${hasIframe}`);
 
-    // 1. Wait for WASM + Live WS + user-delegate v0.4
+    // 1. Wait for WASM + Live WS + user-delegate v0.4 + build number brand (`GeoLattice #<N>`) + `(i)` help popover
     await root
       .locator("#freenet-sync-status")
       .filter({ hasText: /user-delegate v0\.4 verified/i })
       .waitFor({ timeout: 35_000 });
+    await root
+      .locator("#brand-title")
+      .filter({ hasText: /^GeoLattice #\d+$/ })
+      .waitFor({ timeout: 10_000 });
+    const brandTxt = await root.locator("#brand-title").textContent();
+    console.log(`[live-freenet-e2e] Auto build brand verified: "${brandTxt}"`);
+
+    // Verify contextual `(i)` help popover opens & closes cleanly
+    await root.locator('button.help-btn[data-help-topic="ldi-discovery"]').click();
+    await root.locator('[data-help-popover="ldi-discovery"]').waitFor({ timeout: 5_000 });
+    await root.locator('[data-help-popover="ldi-discovery"] .help-popover-close').click();
+    console.log(`[live-freenet-e2e] Contextual (i) help popover open/close OK.`);
+
     const idTxtA = await root.locator("#freenet-identity-status").textContent();
     const pkA = idTxtA?.match(/pk:([0-9a-f]{16})/i)?.[1];
     if (!pkA) throw new Error(`Missing real pk_A: ${idTxtA}`);
@@ -185,16 +198,18 @@ async function main() {
       throw new Error(`Expected London first and Vatican last, got: ${JSON.stringify(optionTexts)}`);
     }
 
-    // 2. Identity A creates & publishes a unique Res2 layer at London -> LayerContract + LDI + LAYER_META!
-    const uniqueLayerName = `London Civic v21 ${Date.now()}`;
+    // 2. Identity A creates & publishes a unique Res2 layer in ISOLATED OCEAN CELL (0.0, 0.0) -> keeps London LDI clean!
+    const uniqueLayerName = `NullIsland Civic v25 ${Date.now()}`;
     await root.locator("#btn-new-layer-open").click();
     await root.locator("#nl-name").fill(uniqueLayerName);
-    await root.locator("#nl-desc").fill("Verified multi-user civic map with EXIF-stripped photo proofs");
+    await root.locator("#nl-desc").fill("Isolated oceanic E2E test layer (0.0, 0.0) with EXIF/PDF/Audio/Geometry proofs");
     await root.locator("#nl-area").fill("25");
+    await root.locator("#nl-lat").fill("0.0000");
+    await root.locator("#nl-lon").fill("0.0000");
     await root.locator("#btn-new-layer-create").click();
     await root.locator("#new-layer-modal").waitFor({ state: "hidden", timeout: 15_000 });
 
-    console.log(`[live-freenet-e2e] User A publishing "${uniqueLayerName}" (Layer + LDI + LAYER_META)...`);
+    console.log(`[live-freenet-e2e] User A publishing "${uniqueLayerName}" @ (0.0, 0.0) (Layer + LDI + LAYER_META)...`);
     await root.locator("#btn-freenet-put-layer").click();
     await root
       .locator("#freenet-sync-status")
@@ -206,6 +221,13 @@ async function main() {
     if (!putTxt?.includes("Canary seq=1") || !putTxt?.includes("LDI=") || !putTxt?.includes("Meta=")) {
       throw new Error(`Expected Canary seq=1, LDI=..., and Meta=... in PUT status: ${putTxt}`);
     }
+    // Verify Time Machine on live Freenet layer shows REAL UTC year (NOT 2027-01-15 demo cutoff!)
+    const realUtcToday = new Date().toISOString().slice(0, 10);
+    const tmLiveTxt = await root.locator("#tm-label").textContent();
+    if (!tmLiveTxt?.startsWith(realUtcToday)) {
+      throw new Error(`Expected Time Machine on live layer to anchor to real UTC date ${realUtcToday}, got: ${tmLiveTxt}`);
+    }
+    console.log(`[live-freenet-e2e] Real UTC Time Machine date verified on live layer: ${tmLiveTxt}`);
 
     // 3. Pre-PoW MAX_LIGHT_POINT_BYTES guard rejects oversized text BEFORE uploading MediaChunk
     await root.locator("#new-text").fill("Z".repeat(4500));
@@ -221,12 +243,11 @@ async function main() {
       .waitFor({ timeout: 10_000 });
     console.log(`[live-freenet-e2e] Pre-PoW MAX_LIGHT_POINT_BYTES guard OK.`);
 
-    // 4. User A uploads Point A with EXIF DateTimeOriginal + GPS secret + OPT-IN PQ EXIF (ML-KEM-768 + X25519)
-    //    -> verify EXIF extracted, public MediaChunkContract STILL has exif=none, AND Decrypt PQ EXIF opens envelope!
+    // 4. User A uploads Point A @ (0.0100, 0.0100) with EXIF DateTimeOriginal + GPS secret + OPT-IN PQ EXIF (ML-KEM-768 + X25519)
     const photoProofText = `EXIF Stripped Proof ${Date.now()}`;
-    await root.locator("#draft-lat").fill("51.5074");
+    await root.locator("#draft-lat").fill("0.0100");
     await root.locator("#draft-lat").dispatchEvent("change");
-    await root.locator("#draft-lon").fill("-0.1278");
+    await root.locator("#draft-lon").fill("0.0100");
     await root.locator("#draft-lon").dispatchEvent("change");
     await root.locator("#new-text").fill(photoProofText);
     await root.locator("#new-point-media").setInputFiles({
@@ -277,30 +298,54 @@ async function main() {
       .waitFor({ timeout: 20_000 });
     console.log(`[live-freenet-e2e] PRIVACY PROOF ON FREENET NODE: ${await root.locator("#freenet-sync-status").textContent()}`);
 
-    // 5. Point B at (51.4000, -0.2500) (~14 km away) -> distinct Shard B
-    await root.locator("#draft-lat").fill("51.4000");
+    // 5. Point B at (-0.1200, -0.1200) (~19 km away) with a LIVE PDF document attachment -> distinct Shard B
+    await root.locator("#draft-lat").fill("-0.1200");
     await root.locator("#draft-lat").dispatchEvent("change");
-    await root.locator("#draft-lon").fill("-0.2500");
+    await root.locator("#draft-lon").fill("-0.1200");
     await root.locator("#draft-lon").dispatchEvent("change");
-    await root.locator("#new-text").fill(`Shard B Proof ${Date.now()}`);
+    await root.locator("#new-text").fill(`Shard B PDF Proof ${Date.now()}`);
+    await root.locator("#new-point-media").setInputFiles({
+      name: "civic-resolution.pdf",
+      mimeType: "application/pdf",
+      buffer: Buffer.from("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"),
+    });
     await root.locator("#btn-add-point").click();
     await root
       .locator("#pow-status")
-      .filter({ hasText: /Published LIVE/ })
+      .filter({ hasText: /Published LIVE Point.*Document/ })
       .waitFor({ timeout: 45_000 });
+    await root.locator("a[data-live-media-doc]").waitFor({ timeout: 20_000 });
     const bucketBId = await root.locator("#freenet-contract-id").inputValue();
     if (!bucketBId || bucketBId === bucketAId) {
       throw new Error(`Expected distinct geographic shard! A=${bucketAId} B=${bucketBId}`);
     }
-    console.log(`[live-freenet-e2e] Multi-bucket sharding OK (A=${bucketAId.slice(0, 10)}… != B=${bucketBId.slice(0, 10)}…).`);
+    console.log(`[live-freenet-e2e] Multi-bucket sharding + LIVE PDF Document MediaChunk OK (A=${bucketAId.slice(0, 10)}… != B=${bucketBId.slice(0, 10)}…).`);
 
-    // 5b. Interactive Geometry Composer LIVE test: Directed LineString (3 vertices, Cycleway, Provenance 3, custom tags, DAG parent -> Point B) + Polygon (3 vertices, Hazard)!
+    // 5b. Interactive Geometry Composer LIVE test:
+    //     - Direct canvas click + Undo + Directed LineString (3 vertices, Cycleway, Provenance 3, custom tags, DAG parent -> Point B)
+    //     - Polygon (3 vertices, Hazard) WITH LIVE Audio attachment (<audio controls>)!
     await root.locator('#geom-mode-bar button[data-geom="LineString"]').click();
     await root.locator("#draft-directed").check();
+    // Test direct map <canvas> click adds a vertex and Undo removes it cleanly!
+    const canvasEl = root.locator("#map-canvas");
+    const box = await canvasEl.boundingBox();
+    if (!box) throw new Error("Missing #map-canvas bounding box");
+    await page.mouse.click(box.x + box.width * 0.3, box.y + box.height * 0.5);
+    await root
+      .locator("#draft-vertices-info")
+      .filter({ hasText: /^1 vertex\(es\)/ })
+      .waitFor({ timeout: 5_000 });
+    await root.locator("#btn-draft-undo").click();
+    await root
+      .locator("#draft-vertices-info")
+      .filter({ hasText: /^0 vertex\(es\)/ })
+      .waitFor({ timeout: 5_000 });
+    console.log(`[live-freenet-e2e] Direct map canvas click vertex + Undo verified!`);
+
     for (const [vLat, vLon] of [
-      ["51.5020", "-0.1350"],
-      ["51.5060", "-0.1280"],
-      ["51.5100", "-0.1210"],
+      ["0.0040", "0.0040"],
+      ["0.0080", "0.0080"],
+      ["0.0120", "0.0120"],
     ]) {
       await root.locator("#draft-lat").fill(vLat);
       await root.locator("#draft-lat").dispatchEvent("change");
@@ -312,7 +357,7 @@ async function main() {
     await root.locator("#new-point-provenance").selectOption("3");
     await root.locator("#new-point-tags").fill("bike-lane, protected");
     await root.locator("#new-point-link-parent").check();
-    await root.locator("#new-text").fill(`Live Directed Cycleway v24 ${Date.now()}`);
+    await root.locator("#new-text").fill(`Live Directed Cycleway v25 ${Date.now()}`);
     await root.locator("#btn-add-point").click();
     await root
       .locator("#pow-status")
@@ -332,9 +377,9 @@ async function main() {
 
     await root.locator('#geom-mode-bar button[data-geom="Polygon"]').click();
     for (const [vLat, vLon] of [
-      ["51.4950", "-0.1400"],
-      ["51.4950", "-0.1300"],
-      ["51.5000", "-0.1350"],
+      ["-0.0400", "0.0400"],
+      ["-0.0400", "0.0500"],
+      ["-0.0300", "0.0450"],
     ]) {
       await root.locator("#draft-lat").fill(vLat);
       await root.locator("#draft-lat").dispatchEvent("change");
@@ -344,24 +389,44 @@ async function main() {
     }
     await root.locator("#new-point-vocab").selectOption("4");
     await root.locator("#new-point-provenance").selectOption("1");
-    await root.locator("#new-text").fill(`Live Hazard Polygon v24 ${Date.now()}`);
+    await root.locator("#new-text").fill(`Live Hazard Polygon Audio v25 ${Date.now()}`);
+    // Minimal valid 44-byte silent WAV audio attachment -> verifies Audio MediaChunkContract + <audio controls>!
+    const wavHeader = Buffer.alloc(46);
+    wavHeader.write("RIFF", 0);
+    wavHeader.writeUInt32LE(38, 4);
+    wavHeader.write("WAVEfmt ", 8);
+    wavHeader.writeUInt32LE(16, 16);
+    wavHeader.writeUInt16LE(1, 20);
+    wavHeader.writeUInt16LE(1, 22);
+    wavHeader.writeUInt32LE(8000, 24);
+    wavHeader.writeUInt32LE(8000, 28);
+    wavHeader.writeUInt16LE(1, 32);
+    wavHeader.writeUInt16LE(8, 34);
+    wavHeader.write("data", 36);
+    wavHeader.writeUInt32LE(2, 40);
+    await root.locator("#new-point-media").setInputFiles({
+      name: "field-note.wav",
+      mimeType: "audio/wav",
+      buffer: wavHeader,
+    });
     await root.locator("#btn-add-point").click();
     await root
       .locator("#pow-status")
-      .filter({ hasText: /Published LIVE Polygon/ })
+      .filter({ hasText: /Published LIVE Polygon.*Audio/ })
       .waitFor({ timeout: 45_000 });
+    await root.locator("audio[data-live-media-audio]").waitFor({ timeout: 20_000 });
     const polyInsp = await root.locator("#inspector").textContent();
     if (!polyInsp?.includes("Polygon (3 pts)") || !polyInsp?.includes("Hazard / Closure")) {
       throw new Error(`Unexpected Polygon Inspector content: ${polyInsp}`);
     }
-    console.log(`[live-freenet-e2e] LIVE Polygon + Category OK: ${await root.locator("#pow-status").textContent()}`);
+    console.log(`[live-freenet-e2e] LIVE Polygon + Audio <audio controls> MediaChunk OK: ${await root.locator("#pow-status").textContent()}`);
 
     // Reset composer mode back to Point for subsequent checks
     await root.locator('#geom-mode-bar button[data-geom="Point"]').click();
     await root.locator("#new-point-vocab").selectOption("1");
     await root.locator("#new-point-provenance").selectOption("2");
 
-    // 6. Live VitalityPing + PowSignal Defend + OwnerCanary UPDATE + LIVE RAID MODE UPDATE + ModFilter!
+    // 6. Live VitalityPing + PowSignal Defend & Deboost + OwnerCanary UPDATE + LIVE RAID MODE UPDATE + ModFilter!
     await root.locator("#btn-layer-still-valid").click();
     await root
       .locator("#vitality-status")
@@ -372,6 +437,12 @@ async function main() {
       .locator("#vitality-status")
       .filter({ hasText: "72h Defend LIVE on Freenet PowSignal" })
       .waitFor({ timeout: 40_000 });
+    await root.locator("#btn-signal-deboost").click();
+    await root
+      .locator("#vitality-status")
+      .filter({ hasText: "72h Deboost LIVE on Freenet PowSignal" })
+      .waitFor({ timeout: 40_000 });
+    console.log(`[live-freenet-e2e] Live PowSignal Defend + Deboost both verified!`);
 
     await root.locator("#tab-btn-gov").click();
     await root.locator("#btn-canary-refresh").click();
@@ -494,13 +565,27 @@ async function main() {
     await root.locator("#btn-reset-demo").click();
     await page.waitForTimeout(500);
 
-    // User B clicks "Discover LDI"
+    // User B pans to isolated cell (0.0, 0.0) via ⌖ button and clicks "Discover Here (LDI)" TWICE to verify zero duplicates!
+    await root.locator("#draft-lat").fill("0.0000");
+    await root.locator("#draft-lat").dispatchEvent("change");
+    await root.locator("#draft-lon").fill("0.0000");
+    await root.locator("#draft-lon").dispatchEvent("change");
+    await root.locator("#btn-pan-to-draft").click();
+    await root.locator("#btn-freenet-discover-ldi").click();
     await root.locator("#btn-freenet-discover-ldi").click();
     await root
       .locator("#freenet-sync-status")
       .filter({ hasText: /LDI Discovery OK! \+[1-9]/ })
       .waitFor({ timeout: 35_000 });
     console.log(`[live-freenet-e2e] User B LDI Discovery OK: ${await root.locator("#freenet-sync-status").textContent()}`);
+
+    // Verify ZERO duplicate options in #layer-select after concurrent Discover LDI click!
+    const allOptsAfterDiscover = await root.locator("#layer-select option").allTextContents();
+    const matchesForUnique = allOptsAfterDiscover.filter((t) => t.includes(uniqueLayerName));
+    if (matchesForUnique.length !== 1) {
+      throw new Error(`Expected exactly 1 entry for "${uniqueLayerName}" (zero duplicates!), found ${matchesForUnique.length}: ${JSON.stringify(allOptsAfterDiscover)}`);
+    }
+    console.log(`[live-freenet-e2e] Zero-duplicate LDI concurrency lock verified (${allOptsAfterDiscover.length} unique layers).`);
 
     // Assert User B discovered User A's layer WITH its REAL HUMAN-READABLE TITLE (from LAYER_META in ModFilter)!
     const discoveredValueB = await root
@@ -565,6 +650,14 @@ async function main() {
       .filter({ hasText: /acks=2 \(you acked\)/ })
       .waitFor({ timeout: 10_000 });
     console.log(`[live-freenet-e2e] User B co-signed Succession AbandonAck LIVE on Freenet (acks=2): ${await root.locator("#succession-status").textContent()}`);
+
+    // Phase 2 Succession UI check: Sign WeightedAck rejects cleanly when contributor has < 4 headers across < 2 days
+    await root.locator(`button[data-sign-weighted-ack="${successionClaimId}"]`).click();
+    await root
+      .locator("#succession-status")
+      .filter({ hasText: /Need >= 4 valid PointHeaders/ })
+      .waitFor({ timeout: 10_000 });
+    console.log(`[live-freenet-e2e] Phase 2 Succession WeightedAck fail-closed eligibility check OK.`);
     await root.locator("#tab-btn-explore").click();
 
     // Assert User B is REFUSED from overwriting User A's layer with Publish Layer (PUT)!
@@ -597,10 +690,10 @@ async function main() {
       .waitFor({ timeout: 25_000 });
     console.log(`[live-freenet-e2e] User B published LIVE Countersign & Dispute on SignalContract!`);
 
-    // User B COLLABORATES by publishing a new 19-bit Raid-Mode point signed by pk_B into User A's layer!
-    await root.locator("#draft-lat").fill("51.5150");
+    // User B COLLABORATES by publishing a new 19-bit Raid-Mode point signed by pk_B into User A's layer @ (0.0150, 0.0150)!
+    await root.locator("#draft-lat").fill("0.0150");
     await root.locator("#draft-lat").dispatchEvent("change");
-    await root.locator("#draft-lon").fill("-0.1200");
+    await root.locator("#draft-lon").fill("0.0150");
     await root.locator("#draft-lon").dispatchEvent("change");
     await root.locator("#new-text").fill(`User B Collaborative Point ${Date.now()}`);
     await root.locator("#btn-add-point").click();

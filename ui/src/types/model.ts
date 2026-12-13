@@ -105,6 +105,8 @@ export interface CivicPoint {
   media: CivicMediaAttachment[];
   /** Live SpatialBucket ContractInstanceId that owns this point (for authoritative node pruning). */
   freenetBucketContractId?: string;
+  /** Canonical PointHeader CBOR hex (from live SpatialBucket decode, used for WeightedAck succession proofs). */
+  headerCborHex?: string;
 }
 
 export type ModAction = "Hide" | "Unhide" | "PermanentIllegalMedia";
@@ -238,6 +240,8 @@ export interface CivicLayer {
   forkNotices?: ForkNoticeItem[];
   /** Live Succession proposals synced from SignalContract (AbandonAck) + finalized LayerContract v0.2 snapshots. */
   successions?: SuccessionProposalItem[];
+  /** Collected WeightedAck CBOR bundles keyed by `${claimId}:${ackerPk}` for Phase 2 SuccessionSnapshot finalization. */
+  weightedAckBundles?: Record<string, { claimId: string; ackerPk: string; weight: number; ackCborHex: string }>;
   /** Compact local/delegate cache of sealed PQ EXIF envelopes keyed by envelope_hash_hex. */
   pqExifEnvelopes?: Record<string, string>;
 }

@@ -173,6 +173,7 @@ export interface DecodedBucketPoint {
   tags: string[];
   dag_parents: string[];
   media?: DecodedBucketMedia[];
+  header_cbor_hex?: string;
 }
 
 export function decodedBucketPointToCivic(
@@ -219,6 +220,7 @@ export function decodedBucketPointToCivic(
     disputes: 0,
     media,
     freenetBucketContractId: bucketContractId,
+    headerCborHex: p.header_cbor_hex,
   };
 }
 
@@ -1406,6 +1408,115 @@ export class FreenetWsClient {
       signalContractId: String(resp.contract_id ?? put.contract_id),
       signalKeyHex: put.contract_key_hex,
       powNonce,
+    };
+  }
+
+  /** Phase 2 Succession: Sign a contributor `WeightedAck` inside `user-delegate` backed by >= 4 real PointHeaders across >= 2 UTC days. */
+  async signWeightedAckForSuccession(
+    layer: CivicLayer,
+    input: {
+      claimIdHex: string;
+      observedCanarySeq: number;
+      lastCanaryTs: number;
+      evidenceHeadersCborHex: string[];
+      declaredDay: number;
+    }
+  ): Promise<{
+    ackCborHex: string;
+    ackerPkHex: string;
+    claimIdHex: string;
+    baseWeight: number;
+    headerCount: number;
+    distinctDays: number;
+  }> {
+    if (!this.delegateReady || !this.identityPublicKeyHex) {
+      throw new Error("user-delegate not initialized");
+    }
+    const ackerPkHex = this.identityPublicKeyHex;
+    const minPointPowQ8 = layer.genesisPointPowFloorQ8 ?? layer.pointPowFloorQ8;
+    const prep = this.wasm.prepareWeightedAck({
+      claimIdHex: input.claimIdHex,
+      layerIdHex: layer.layerId,
+      observedCanarySeq: input.observedCanarySeq,
+      lastCanaryTs: input.lastCanaryTs,
+      ackerPkHex,
+      evidenceHeadersCborHex: input.evidenceHeadersCborHex,
+      declaredDay: input.declaredDay,
+      minPointPowQ8,
+    });
+    const sig = await this.signWithDelegate(prep.signing_bytes_hex);
+    const assembled = this.wasm.assembleWeightedAck({
+      claimIdHex: input.claimIdHex,
+      layerIdHex: layer.layerId,
+      observedCanarySeq: input.observedCanarySeq,
+      lastCanaryTs: input.lastCanaryTs,
+      ackerPkHex,
+      evidenceHeadersCborHex: prep.selected_headers_cbor_hex,
+      declaredDay: input.declaredDay,
+      minPointPowQ8,
+      sigHex: sig.signatureHex,
+    });
+    return {
+      ackCborHex: assembled.ack_cbor_hex,
+      ackerPkHex: assembled.acker_pk_hex,
+      claimIdHex: assembled.claim_id_hex,
+      baseWeight: assembled.base_weight,
+      headerCount: prep.header_count,
+      distinctDays: prep.distinct_days,
+    };
+  }
+
+  /** Phase 2 Succession: Assemble & submit a verified full-quorum `SuccessionSnapshot` via `UPDATE` to `LayerContract v0.2`! */
+  async publishSuccessionSnapshotUpdate(
+    layer: CivicLayer,
+    input: {
+      depth: number;
+      newOwnerPkHex: string;
+      lastCanarySeq: number;
+      lastCanaryTs: number;
+      weightedAcksCborHex: string[];
+      qSuccessionMin?: number;
+    }
+  ): Promise<{
+    claimIdHex: string;
+    totalWeight: number;
+    qSuccessionMin: number;
+    ackCount: number;
+    contractId: string;
+  }> {
+    if (!layer.freenetLayerContractId || !layer.freenetLayerKeyHex) {
+      throw new Error("Layer is not published on Freenet yet");
+    }
+    const minPointPowQ8 = layer.genesisPointPowFloorQ8 ?? layer.pointPowFloorQ8;
+    const qSuccessionMin = input.qSuccessionMin ?? 32;
+    const snap = this.wasm.assembleSuccessionSnapshot({
+      layerIdHex: layer.layerId,
+      depth: input.depth,
+      prevOwnerPkHex: layer.ownerPk,
+      lastCanarySeq: input.lastCanarySeq,
+      lastCanaryTs: input.lastCanaryTs,
+      newOwnerPkHex: input.newOwnerPkHex,
+      weightedAcksCborHex: input.weightedAcksCborHex,
+      minPointPowQ8,
+      qSuccessionMin,
+    });
+    if (!snap.quorum_met || !snap.state_hex) {
+      throw new Error(
+        `Normative quorum not reached yet: total_weight=${snap.total_weight} / ${snap.q_succession_min} across ${snap.ack_count} WeightedAck(s). Collect more contributor WeightedAcks first.`
+      );
+    }
+    const upd = this.wasm.freenetEncodeUpdateContract(layer.freenetLayerKeyHex, snap.state_hex);
+    await this.sendFrameSerialized(
+      upd.frame_hex,
+      (m) => m.kind === "update_response" && m.contract_id === layer.freenetLayerContractId,
+      `update:succession:${layer.freenetLayerContractId.slice(0, 8)}`
+    );
+    return {
+      claimIdHex: snap.claim_id_hex,
+      totalWeight: snap.total_weight,
+      qSuccessionMin: snap.q_succession_min,
+      ackCount: snap.ack_count,
+      contractId: layer.freenetLayerContractId,
     };
   }
 
