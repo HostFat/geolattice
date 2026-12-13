@@ -249,4 +249,105 @@ export class GeoLatticeWasm {
       target_q8: input.targetQ8,
     });
   }
+
+  freenetEncodePutContract(input: {
+    wasmHex: string;
+    paramsHex: string;
+    stateHex: string;
+    subscribe: boolean;
+  }): { contract_id: string; contract_key_hex: string; frame_hex: string; frame_bytes: number } {
+    return this.rpc({
+      op: "freenet_encode_put_contract",
+      wasm_hex: input.wasmHex,
+      params_hex: input.paramsHex,
+      state_hex: input.stateHex,
+      subscribe: input.subscribe,
+    });
+  }
+
+  freenetEncodeGetContract(contractId: string, subscribe = true): {
+    contract_id: string;
+    frame_hex: string;
+  } {
+    return this.rpc({
+      op: "freenet_encode_get_contract",
+      contract_id: contractId,
+      subscribe,
+    });
+  }
+
+  freenetEncodeUpdateContract(contractKeyHex: string, stateHex: string): {
+    contract_id: string;
+    frame_hex: string;
+  } {
+    return this.rpc({
+      op: "freenet_encode_update_contract",
+      contract_key_hex: contractKeyHex,
+      state_hex: stateHex,
+    });
+  }
+
+  freenetEncodeRegisterDelegate(wasmHex: string, paramsHex = ""): {
+    delegate_key_hex: string;
+    delegate_id_hex: string;
+    frame_hex: string;
+    frame_bytes: number;
+  } {
+    return this.rpc({
+      op: "freenet_encode_register_delegate",
+      wasm_hex: wasmHex,
+      params_hex: paramsHex,
+    });
+  }
+
+  freenetEncodeDelegateCmd(input: {
+    delegateKeyHex: string;
+    cmdOp: "create_key" | "get_public_key" | "list_keys" | "sign_payload" | "create_pq_key";
+    alias?: string;
+    seedHex?: string;
+    payloadHex?: string;
+  }): { frame_hex: string } {
+    return this.rpc({
+      op: "freenet_encode_delegate_cmd",
+      delegate_key: input.delegateKeyHex,
+      cmd_op: input.cmdOp,
+      alias: input.alias,
+      seed_hex: input.seedHex,
+      payload_hex: input.payloadHex,
+    });
+  }
+
+  freenetDecodeHostResponse(frameHex: string): Record<string, unknown> {
+    return this.rpc({
+      op: "freenet_decode_host_response",
+      frame_hex: frameHex,
+    });
+  }
+
+  encodeLayerContractState(input: {
+    creatorSeedHex: string;
+    areaKm2E2: number;
+    tier: number;
+    weightClass: "Light" | "Heavy";
+    vocabIdHex: string;
+    pointPowFloorQ8: number;
+    minCreationPowQ8: number;
+    canarySeq: number;
+    canaryTs: number;
+    canaryCadenceDays: number;
+  }): { layer_id_hex: string; creator_pk_hex: string; params_hex: string; state_hex: string } {
+    return this.rpc({
+      op: "encode_layer_contract_state",
+      creator_seed_hex: input.creatorSeedHex,
+      area_km2_e2: Math.round(input.areaKm2E2),
+      tier: input.tier,
+      weight_class: input.weightClass,
+      vocab_id_hex: input.vocabIdHex,
+      point_pow_floor_q8: input.pointPowFloorQ8,
+      min_creation_pow_q8: input.minCreationPowQ8,
+      canary_seq: input.canarySeq,
+      canary_ts: input.canaryTs,
+      canary_cadence_days: input.canaryCadenceDays,
+    });
+  }
 }

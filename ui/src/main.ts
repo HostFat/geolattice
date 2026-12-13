@@ -1,4 +1,5 @@
 import "./styles.css";
+import { FreenetWsClient, getOrCreateLocalSeedHex } from "./freenet/freenetWs";
 import { probeFreenetNode, resolveConfiguredNodeUrl } from "./freenet/nodeClient";
 import {
   createInitialGpsState,
@@ -143,7 +144,7 @@ async function bootstrap(): Promise<void> {
           <div class="mono" style="line-height:1.6;">
             License: LGPL-3.0-or-later<br/>
             Basemap: Natural Earth 50m (Public Domain / CC0, packed offline)<br/>
-            Source: GeoLattice repository (reproducible WASM hashes in migrations/registry.toml)<br/>
+            Source: github.com/HostFat/geolattice (reproducible WASM hashes in migrations/registry.toml)<br/>
             WASM components: 15 isolated contracts + user-delegate v0.3.0
           </div>
         </div>
@@ -222,6 +223,19 @@ async function bootstrap(): Promise<void> {
               <button id="btn-add-point" class="primary">Sign &amp; Add</button>
             </div>
             <div id="pow-status" class="mono"></div>
+          </section>
+
+          <section class="card" style="margin-top:10px;">
+            <h3>Live Freenet P2P Sync (WebSocket + Delegate)</h3>
+            <div class="row">
+              <button id="btn-freenet-put-layer" class="primary">Publish Layer (PUT)</button>
+              <button id="btn-freenet-register-del">Register Delegate</button>
+            </div>
+            <div class="row">
+              <input type="text" id="freenet-contract-id" placeholder="Freenet ContractInstanceId to GET / Subscribe…" />
+              <button id="btn-freenet-get-contract">GET</button>
+            </div>
+            <div id="freenet-sync-status" class="mono">Offline preview — open via Freenet gateway (or ?node=...) for live P2P sync.</div>
           </section>
 
           <section class="card" style="margin-top:10px;">
@@ -355,6 +369,8 @@ async function bootstrap(): Promise<void> {
   let draftCoord: Coord = { lat: 41.9028, lon: 12.4964 };
   let gpsState = createInitialGpsState();
   let wasm: GeoLatticeWasm | null = null;
+  let freenetWs: FreenetWsClient | null = null;
+  const localSeedHex = getOrCreateLocalSeedHex();
   let playTimer: number | null = null;
   let canarySeq = 1;
   const approvedDownloads = new Set<string>();
@@ -417,6 +433,8 @@ async function bootstrap(): Promise<void> {
   const overlayStatus = document.getElementById("overlay-status") as HTMLElement;
   const presidioBadge = document.getElementById("presidio-badge") as HTMLElement;
   const presidioStatus = document.getElementById("presidio-status") as HTMLElement;
+  const freenetContractIdInput = document.getElementById("freenet-contract-id") as HTMLInputElement;
+  const freenetSyncStatus = document.getElementById("freenet-sync-status") as HTMLElement;
 
   function setSheetOpen(open: boolean): void {
     sidebar.classList.toggle("open", open);
@@ -837,7 +855,7 @@ async function bootstrap(): Promise<void> {
       layerIdHex: layer.layerId,
       vocabIdHex: "aa".repeat(32),
       vocabCode: 1,
-      authorSeedHex: "42".repeat(32),
+      authorSeedHex: localSeedHex,
       latE7: e7.lat_e7,
       lonE7: e7.lon_e7,
       createdTs: cutoffTs,
@@ -1098,6 +1116,75 @@ async function bootstrap(): Promise<void> {
     nodeProbe.mode === "live_node" ? `Node: LIVE (${nodeProbe.nodeHttpUrl})` : "Node: Offline preview";
   nodeStatus.className = nodeProbe.mode === "live_node" ? "pill ok" : "pill";
   nodeStatus.title = nodeProbe.detail;
+
+  if (nodeProbe.mode === "live_node" && nodeProbe.wsUrl && wasm) {
+    freenetWs = new FreenetWsClient(nodeProbe.wsUrl, wasm, (cid, bytes) => {
+      freenetSyncStatus.textContent = `Live P2P UpdateNotification on ${cid.slice(0, 14)}… (${bytes} B)`;
+    });
+    freenetSyncStatus.textContent = `Connecting native WebSocket to ${nodeProbe.wsUrl}…`;
+    try {
+      await freenetWs.connect(4000);
+      freenetSyncStatus.textContent = `Live Freenet WebSocket connected (${nodeProbe.nodeHttpUrl}). Ready for PUT/GET/Delegate.`;
+      try {
+        const reg = await freenetWs.registerUserDelegate();
+        nodeStatus.textContent = `Node: LIVE + Delegate OK`;
+        freenetSyncStatus.textContent = `Live WS + user-delegate v0.3 registered (${reg.delegateIdHex.slice(0, 12)}…) · BLAKE3 verified.`;
+      } catch (delErr) {
+        freenetSyncStatus.textContent = `Live WS connected (delegate skipped: ${(delErr as Error).message})`;
+      }
+    } catch (wsErr) {
+      freenetSyncStatus.textContent = `Node reachable, WS handshake deferred: ${(wsErr as Error).message}`;
+    }
+  }
+
+  document.getElementById("btn-freenet-register-del")?.addEventListener("click", async () => {
+    if (!freenetWs) {
+      freenetSyncStatus.textContent = "Connect via live Freenet node (?node=http://127.0.0.1:7509 or WebContainer) first.";
+      return;
+    }
+    freenetSyncStatus.textContent = "Registering user-delegate v0.3.0…";
+    try {
+      const reg = await freenetWs.registerUserDelegate();
+      freenetSyncStatus.textContent = `user-delegate v0.3 registered (${reg.delegateIdHex.slice(0, 14)}…) · BLAKE3 verified.`;
+    } catch (err) {
+      freenetSyncStatus.textContent = `Delegate error: ${(err as Error).message}`;
+    }
+  });
+
+  document.getElementById("btn-freenet-put-layer")?.addEventListener("click", async () => {
+    if (!freenetWs) {
+      freenetSyncStatus.textContent = "Connect via live Freenet node first.";
+      return;
+    }
+    const layer = layers[activeLayerIdx];
+    freenetSyncStatus.textContent = "Solving PoW & publishing LayerContract v0.2 (PUT + SUBSCRIBE)…";
+    try {
+      const res = await freenetWs.publishLayerContract(layer, localSeedHex, cutoffTs);
+      freenetContractIdInput.value = res.contractId;
+      freenetSyncStatus.textContent = `Published LIVE on Freenet! ContractId=${res.contractId}`;
+    } catch (err) {
+      freenetSyncStatus.textContent = `PUT error: ${(err as Error).message}`;
+    }
+  });
+
+  document.getElementById("btn-freenet-get-contract")?.addEventListener("click", async () => {
+    if (!freenetWs) {
+      freenetSyncStatus.textContent = "Connect via live Freenet node first.";
+      return;
+    }
+    const cid = freenetContractIdInput.value.trim();
+    if (!cid) {
+      freenetSyncStatus.textContent = "Enter a ContractInstanceId first.";
+      return;
+    }
+    freenetSyncStatus.textContent = `Fetching & subscribing to ${cid.slice(0, 14)}…`;
+    try {
+      const res = await freenetWs.getAndSubscribeContract(cid);
+      freenetSyncStatus.textContent = `GET + SUBSCRIBE OK on ${cid.slice(0, 14)}… (${res.stateBytes} B CBOR state).`;
+    } catch (err) {
+      freenetSyncStatus.textContent = `GET error: ${(err as Error).message}`;
+    }
+  });
 
   centerOnActiveLayer();
   refreshLayerView();

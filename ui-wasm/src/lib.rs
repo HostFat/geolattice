@@ -3,10 +3,23 @@
 //! EXIF sanitization, hybrid PQ `ML-KEM-768 + X25519 + XChaCha20-Poly1305`,
 //! and canonical CBOR point/fork helpers) over a minimal C-ABI JSON RPC.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::str::FromStr;
+
+use freenet_stdlib::client_api::{
+    ClientError, ClientRequest, ContractRequest, ContractResponse, DelegateRequest, HostResponse,
+};
+use freenet_stdlib::prelude::{
+    ContractCode, ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion,
+    Delegate, DelegateCode, DelegateContainer, DelegateKey, DelegateWasmAPIVersion,
+    InboundDelegateMsg, OutboundDelegateMsg, Parameters, State, UpdateData, WrappedContract,
+    WrappedState,
+};
 use geolattice_common::canonical::{
-    cbor_encode_canonical, decode_hex, encode_hex, Hash32, Sig64,
+    cbor_decode_strict, cbor_encode_canonical, decode_hex, encode_hex, Hash32, PubKey, Sig64,
 };
 use geolattice_common::crypto::{public_key_from_seed, sign_ed25519, SIG_ALGO_ED25519};
+use geolattice_common::delegate_protocol::{DelegateCommand, DelegateReply};
 use geolattice_common::media::{sanitize_exif, FullExifMetadata};
 use geolattice_common::pow::{
     layer_creation_target_q8, solve_pow, verify_pow, LdiTier, PowCurveConfig, PowProof,
@@ -19,7 +32,8 @@ use geolattice_common::ranking::{
     QuorumVerdict, RankingConstants,
 };
 use geolattice_common::types::{
-    Coord, Geometry, PointBody, PointHeader, PointImmutable, ProvenanceTier,
+    Coord, Geometry, LayerGenesis, PointBody, PointHeader, PointImmutable, ProvenanceTier,
+    SignedOwnerCanary, WeightClass,
 };
 use serde::{Deserialize, Serialize};
 
@@ -92,6 +106,57 @@ pub enum RpcRequest {
         secondary_tags: Vec<String>,
         dag_parents_hex: Vec<String>,
         target_q8: u16,
+    },
+    /// Encode a native `freenet-stdlib` `ClientRequest::ContractOp(ContractRequest::Put)` frame.
+    FreenetEncodePutContract {
+        wasm_hex: String,
+        params_hex: String,
+        state_hex: String,
+        subscribe: bool,
+    },
+    /// Encode a native `ContractRequest::Get` frame.
+    FreenetEncodeGetContract {
+        contract_id: String,
+        subscribe: bool,
+    },
+    /// Encode a native `ContractRequest::Update` frame.
+    FreenetEncodeUpdateContract {
+        contract_key_hex: String,
+        state_hex: String,
+    },
+    /// Encode a native `ContractRequest::Subscribe` frame.
+    FreenetEncodeSubscribeContract {
+        contract_id: String,
+    },
+    /// Encode a native `DelegateRequest::RegisterDelegate` frame for `user-delegate v0.3`.
+    FreenetEncodeRegisterDelegate {
+        wasm_hex: String,
+        params_hex: String,
+    },
+    /// Encode a `DelegateCommand` CBOR inside `DelegateRequest::ApplicationMessages`.
+    FreenetEncodeDelegateCmd {
+        delegate_key: String,
+        cmd_op: String,
+        alias: Option<String>,
+        seed_hex: Option<String>,
+        payload_hex: Option<String>,
+    },
+    /// Decode a binary WebSocket frame (`Result<HostResponse, ClientError>`) from Freenet.
+    FreenetDecodeHostResponse {
+        frame_hex: String,
+    },
+    /// Build canonical CBOR `(params_hex, initial_state_hex, layer_id_hex)` for `LayerContract v0.2`.
+    EncodeLayerContractState {
+        creator_seed_hex: String,
+        area_km2_e2: u64,
+        tier: u8,
+        weight_class: String,
+        vocab_id_hex: String,
+        point_pow_floor_q8: u16,
+        min_creation_pow_q8: u16,
+        canary_seq: u64,
+        canary_ts: u64,
+        canary_cadence_days: u16,
     },
 }
 
@@ -403,6 +468,349 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 "pow_nonce": pt.header.pow.nonce,
                 "cbor_bytes": cbor.len(),
                 "cbor_hex": encode_hex(&cbor),
+            }))
+        }
+        RpcRequest::FreenetEncodePutContract {
+            wasm_hex,
+            params_hex,
+            state_hex,
+            subscribe,
+        } => {
+            let wasm = decode_hex(&wasm_hex).map_err(|e| e.to_string())?;
+            let params = decode_hex(&params_hex).map_err(|e| e.to_string())?;
+            let state = decode_hex(&state_hex).map_err(|e| e.to_string())?;
+            let container = ContractContainer::from(ContractWasmAPIVersion::V1(WrappedContract::new(
+                std::sync::Arc::new(ContractCode::from(wasm)),
+                Parameters::from(params),
+            )));
+            let key: ContractKey = container.key();
+            let contract_id = key.id().to_string();
+            let contract_key_bytes = bincode::serialize(&key).map_err(|e| e.to_string())?;
+            let req = ClientRequest::ContractOp(ContractRequest::Put {
+                contract: container,
+                state: WrappedState::new(state),
+                related_contracts: Default::default(),
+                subscribe,
+                blocking_subscribe: false,
+            });
+            let frame = bincode::serialize(&req).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "contract_id": contract_id,
+                "contract_key_hex": encode_hex(&contract_key_bytes),
+                "frame_hex": encode_hex(&frame),
+                "frame_bytes": frame.len(),
+            }))
+        }
+        RpcRequest::FreenetEncodeGetContract {
+            contract_id,
+            subscribe,
+        } => {
+            let cid = ContractInstanceId::from_str(&contract_id).map_err(|e| e.to_string())?;
+            let req = ClientRequest::ContractOp(ContractRequest::Get {
+                key: cid,
+                return_contract_code: false,
+                subscribe,
+                blocking_subscribe: false,
+            });
+            let frame = bincode::serialize(&req).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "contract_id": contract_id,
+                "frame_hex": encode_hex(&frame),
+            }))
+        }
+        RpcRequest::FreenetEncodeUpdateContract {
+            contract_key_hex,
+            state_hex,
+        } => {
+            let key_bytes = decode_hex(&contract_key_hex).map_err(|e| e.to_string())?;
+            let key: ContractKey = bincode::deserialize(&key_bytes).map_err(|e| e.to_string())?;
+            let contract_id = key.id().to_string();
+            let state = decode_hex(&state_hex).map_err(|e| e.to_string())?;
+            let req = ClientRequest::ContractOp(ContractRequest::Update {
+                key,
+                data: UpdateData::State(State::from(state)),
+            });
+            let frame = bincode::serialize(&req).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "contract_id": contract_id,
+                "frame_hex": encode_hex(&frame),
+            }))
+        }
+        RpcRequest::FreenetEncodeSubscribeContract { contract_id } => {
+            let cid = ContractInstanceId::from_str(&contract_id).map_err(|e| e.to_string())?;
+            let req = ClientRequest::ContractOp(ContractRequest::Subscribe {
+                key: cid,
+                summary: None,
+            });
+            let frame = bincode::serialize(&req).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "contract_id": contract_id,
+                "frame_hex": encode_hex(&frame),
+            }))
+        }
+        RpcRequest::FreenetEncodeRegisterDelegate {
+            wasm_hex,
+            params_hex,
+        } => {
+            let wasm = decode_hex(&wasm_hex).map_err(|e| e.to_string())?;
+            let params = decode_hex(&params_hex).map_err(|e| e.to_string())?;
+            let delegate = DelegateContainer::Wasm(DelegateWasmAPIVersion::V1(Delegate::from((
+                &DelegateCode::from(wasm),
+                &Parameters::from(params),
+            ))));
+            let key_bytes = bincode::serialize(delegate.key()).map_err(|e| e.to_string())?;
+            let key_id_hex = encode_hex(delegate.key().bytes());
+            let req = ClientRequest::DelegateOp(DelegateRequest::RegisterDelegate {
+                delegate,
+                cipher: [0u8; 32],
+                nonce: [0u8; 24],
+            });
+            let frame = bincode::serialize(&req).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "delegate_key_hex": encode_hex(&key_bytes),
+                "delegate_id_hex": key_id_hex,
+                "frame_hex": encode_hex(&frame),
+                "frame_bytes": frame.len(),
+            }))
+        }
+        RpcRequest::FreenetEncodeDelegateCmd {
+            delegate_key,
+            cmd_op,
+            alias,
+            seed_hex,
+            payload_hex,
+        } => {
+            let dk_bytes = decode_hex(&delegate_key).map_err(|e| e.to_string())?;
+            let dkey: DelegateKey = bincode::deserialize(&dk_bytes)
+                .map_err(|e| format!("invalid delegate key bincode: {e}"))?;
+            let cmd = match cmd_op.as_str() {
+                "create_key" => {
+                    let seed_bytes = decode_hex(seed_hex.as_deref().unwrap_or(""))
+                        .map_err(|e| e.to_string())?;
+                    let seed: [u8; 32] = seed_bytes
+                        .try_into()
+                        .map_err(|_| "seed_hex must be 32 bytes".to_string())?;
+                    DelegateCommand::CreateKey {
+                        alias: alias.unwrap_or_else(|| "default".into()),
+                        seed_entropy: seed,
+                    }
+                }
+                "get_public_key" => DelegateCommand::GetPublicKey {
+                    alias: alias.unwrap_or_else(|| "default".into()),
+                },
+                "list_keys" => DelegateCommand::ListKeys,
+                "sign_payload" => {
+                    let payload = decode_hex(payload_hex.as_deref().unwrap_or(""))
+                        .map_err(|e| e.to_string())?;
+                    DelegateCommand::SignPayload {
+                        alias: alias.unwrap_or_else(|| "default".into()),
+                        payload,
+                    }
+                }
+                "create_pq_key" => {
+                    let seed_bytes = decode_hex(seed_hex.as_deref().unwrap_or(""))
+                        .map_err(|e| e.to_string())?;
+                    let seed: [u8; 32] = seed_bytes
+                        .try_into()
+                        .map_err(|_| "seed_hex must be 32 bytes".to_string())?;
+                    DelegateCommand::CreatePqKey {
+                        alias: alias.unwrap_or_else(|| "default".into()),
+                        seed_entropy: seed,
+                    }
+                }
+                other => return Err(format!("unsupported delegate cmd_op: {other}")),
+            };
+            let cmd_cbor = cbor_encode_canonical(&cmd)?;
+            let req = ClientRequest::DelegateOp(DelegateRequest::ApplicationMessages {
+                key: dkey,
+                params: Parameters::from(Vec::new()),
+                inbound: vec![InboundDelegateMsg::ApplicationMessage(
+                    freenet_stdlib::prelude::ApplicationMessage::new(cmd_cbor),
+                )],
+            });
+            let frame = bincode::serialize(&req).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "frame_hex": encode_hex(&frame),
+            }))
+        }
+        RpcRequest::FreenetDecodeHostResponse { frame_hex } => {
+            let bytes = decode_hex(&frame_hex).map_err(|e| e.to_string())?;
+            let decoded: Result<HostResponse, ClientError> =
+                bincode::deserialize(&bytes).map_err(|e| format!("bincode decode failed: {e}"))?;
+            match decoded {
+                Err(err) => Ok(serde_json::json!({
+                    "kind": "error",
+                    "message": err.to_string(),
+                })),
+                Ok(HostResponse::Ok) => Ok(serde_json::json!({ "kind": "ok" })),
+                Ok(HostResponse::ContractResponse(cr)) => match cr {
+                    ContractResponse::PutResponse { key } => Ok(serde_json::json!({
+                        "kind": "put_response",
+                        "contract_id": key.id().to_string(),
+                    })),
+                    ContractResponse::UpdateResponse { key, .. } => Ok(serde_json::json!({
+                        "kind": "update_response",
+                        "contract_id": key.id().to_string(),
+                    })),
+                    ContractResponse::GetResponse { key, state, .. } => Ok(serde_json::json!({
+                        "kind": "get_response",
+                        "contract_id": key.id().to_string(),
+                        "state_hex": encode_hex(state.as_ref()),
+                        "state_bytes": state.as_ref().len(),
+                    })),
+                    ContractResponse::UpdateNotification { key, update } => {
+                        let raw = match update {
+                            UpdateData::State(s) => s.into_bytes(),
+                            UpdateData::Delta(d) => d.into_bytes(),
+                            UpdateData::StateAndDelta { state, .. } => state.into_bytes(),
+                            _ => Vec::new(),
+                        };
+                        Ok(serde_json::json!({
+                            "kind": "update_notification",
+                            "contract_id": key.id().to_string(),
+                            "state_hex": encode_hex(&raw),
+                            "state_bytes": raw.len(),
+                        }))
+                    }
+                    ContractResponse::SubscribeResponse { key, subscribed } => Ok(serde_json::json!({
+                        "kind": "subscribe_response",
+                        "contract_id": key.id().to_string(),
+                        "subscribed": subscribed,
+                    })),
+                    other => Ok(serde_json::json!({
+                        "kind": "contract_other",
+                        "detail": format!("{other:?}"),
+                    })),
+                },
+                Ok(HostResponse::DelegateResponse { key, values }) => {
+                    let mut replies = Vec::new();
+                    for msg in values {
+                        if let OutboundDelegateMsg::ApplicationMessage(app_msg) = msg {
+                            if let Ok(rep) = cbor_decode_strict::<DelegateReply>(&app_msg.payload) {
+                                replies.push(serde_json::to_value(&rep).unwrap_or_default());
+                            } else {
+                                replies.push(serde_json::json!({
+                                    "raw_hex": encode_hex(&app_msg.payload),
+                                }));
+                            }
+                        }
+                    }
+                    Ok(serde_json::json!({
+                        "kind": "delegate_response",
+                        "delegate_key_hex": encode_hex(key.bytes()),
+                        "replies": replies,
+                    }))
+                }
+                Ok(other) => Ok(serde_json::json!({
+                    "kind": "other",
+                    "detail": format!("{other:?}"),
+                })),
+            }
+        }
+        RpcRequest::EncodeLayerContractState {
+            creator_seed_hex,
+            area_km2_e2,
+            tier,
+            weight_class,
+            vocab_id_hex,
+            point_pow_floor_q8,
+            min_creation_pow_q8,
+            canary_seq,
+            canary_ts,
+            canary_cadence_days,
+        } => {
+            let seed_bytes = decode_hex(&creator_seed_hex).map_err(|e| e.to_string())?;
+            let seed: [u8; 32] = seed_bytes
+                .try_into()
+                .map_err(|_| "creator_seed_hex must be 32 bytes".to_string())?;
+            let creator_pk = public_key_from_seed(&seed);
+            let ldi_tier = parse_tier(tier)?;
+            let wc = if weight_class.eq_ignore_ascii_case("heavy") {
+                WeightClass::Heavy
+            } else {
+                WeightClass::Light
+            };
+            let mut g = LayerGenesis {
+                version: 1,
+                creator_pk,
+                zone_cells: if ldi_tier == LdiTier::Global {
+                    BTreeSet::from([0u64])
+                } else {
+                    BTreeSet::from([0x821e_a7ff_ffff_ffffu64])
+                },
+                area_km2_e2,
+                ldi_tier,
+                weight_class: wc,
+                vocab_id: parse_hash32(&vocab_id_hex)?,
+                point_pow_floor_q8,
+                co_mod_activation_points: 50,
+                abandonment_grace_days: 30,
+                parent_layer_id: None,
+                parent_snapshot_tips: Vec::new(),
+                inherited_filter_ref: None,
+                creation_pow: PowProof::default(),
+                sig_algo: SIG_ALGO_ED25519,
+                creator_sig: Sig64::ZERO,
+            };
+            g.creation_pow = solve_pow(&g.pow_challenge(), min_creation_pow_q8, 0, 2_000_000)
+                .ok_or_else(|| "genesis PoW did not finish within 2M iterations".to_string())?;
+            g.creator_sig = sign_ed25519(&seed, &g.signing_bytes()).1;
+            let lid = g.layer_id();
+
+            #[derive(Serialize)]
+            struct LayerParamsWire {
+                genesis: LayerGenesis,
+                min_creation_pow_q8: u16,
+                point_ratchet_ceiling_q8: u16,
+                q_succession_min: u32,
+            }
+            let params = LayerParamsWire {
+                genesis: g,
+                min_creation_pow_q8,
+                point_ratchet_ceiling_q8: point_pow_floor_q8.max(21 * 256),
+                q_succession_min: 32,
+            };
+
+            let mut canaries = BTreeMap::<PubKey, SignedOwnerCanary>::new();
+            if canary_seq > 0 {
+                let anchor = Hash32(*blake3::hash(&canary_ts.to_le_bytes()).as_bytes());
+                let mut c = SignedOwnerCanary {
+                    layer_id: lid,
+                    owner_pk: creator_pk,
+                    seq: canary_seq,
+                    declared_ts: canary_ts,
+                    cadence_days: canary_cadence_days,
+                    freshness_anchors: [anchor, anchor],
+                    status_flags: 0,
+                    sig_algo: SIG_ALGO_ED25519,
+                    sig: Sig64::ZERO,
+                };
+                c.sig = sign_ed25519(&seed, &c.signing_bytes()).1;
+                canaries.insert(creator_pk, c);
+            }
+
+            #[derive(Serialize)]
+            struct LayerStateWire {
+                canaries: BTreeMap<PubKey, SignedOwnerCanary>,
+                co_mod_certs: BTreeMap<Hash32, ()>,
+                co_mod_revocations: BTreeMap<Hash32, ()>,
+                pow_ratchets: BTreeMap<u32, ()>,
+                successions: BTreeMap<Hash32, ()>,
+            }
+            let state = LayerStateWire {
+                canaries,
+                co_mod_certs: BTreeMap::new(),
+                co_mod_revocations: BTreeMap::new(),
+                pow_ratchets: BTreeMap::new(),
+                successions: BTreeMap::new(),
+            };
+            let params_cbor = cbor_encode_canonical(&params)?;
+            let state_cbor = cbor_encode_canonical(&state)?;
+            Ok(serde_json::json!({
+                "layer_id_hex": lid.to_hex(),
+                "creator_pk_hex": creator_pk.to_hex(),
+                "params_hex": encode_hex(&params_cbor),
+                "state_hex": encode_hex(&state_cbor),
             }))
         }
     }

@@ -205,3 +205,11 @@ stdlib = "0.12.3"
 code_hash = "73b3cd85a07a6bfe3a9aa8f7a00a882b74774e111e55b58c8ff73cc40b234007"
 recorded_at = "2026-12-13"
 note = "v0.2 — Evergreen LDI VitalityPings (LayerVote, PointStillValid, opt-in FavoritePing)"
+
+[[entry]]
+component = "user-delegate"
+generation = 4
+stdlib = "0.12.3"
+code_hash = "1216bb70dead57e5774dd5d95c2ae012618c798830ba18d10d58602c364ccf50"
+recorded_at = "2026-12-13"
+note = "v0.3.0 rebuilt with common fora_gov types — live-verified on Freenet 0.2.16 WebContainer"
