@@ -118,30 +118,30 @@ describe("Phase 7 — Offline Basemap, Opt-In GPS Rounding, Zoom Aggregation & T
   });
 
   it("replays ModFilter Hide/Unhide chronologically while keeping PermanentIllegalMedia ALWAYS blocked", () => {
-    const roma = createInitialLayers()[0];
+    const vatican = createInitialLayers()[0];
     const badMediaHash = "deadbeef".repeat(8);
 
-    // At t = NOW - 29d (after pt-roma-04 created, BEFORE Hide at -28d):
-    // pt-roma-04 is visible, BUT its PermanentIllegalMedia attachment MUST already be stripped!
-    const beforeHide = evaluateTimeMachine(roma, DEMO_NOW_TS - 29 * DAY, true);
-    const ptBefore = beforeHide.visiblePoints.find((p) => p.pointId === "pt-roma-04");
+    // At t = NOW - 29d (after pt-vatican-04 created, BEFORE Hide at -28d):
+    // pt-vatican-04 is visible, BUT its PermanentIllegalMedia attachment MUST already be stripped!
+    const beforeHide = evaluateTimeMachine(vatican, DEMO_NOW_TS - 29 * DAY, true);
+    const ptBefore = beforeHide.visiblePoints.find((p) => p.pointId === "pt-vatican-04");
     expect(ptBefore).toBeDefined();
     expect(ptBefore!.media.some((m) => m.blobHash === badMediaHash)).toBe(false);
 
-    // At t = NOW - 20d (after Hide at -28d, before Unhide at -10d): pt-roma-04 hidden!
-    const whileHidden = evaluateTimeMachine(roma, DEMO_NOW_TS - 20 * DAY, true);
-    expect(whileHidden.visiblePoints.some((p) => p.pointId === "pt-roma-04")).toBe(false);
-    expect(whileHidden.hiddenPointIds.has("pt-roma-04")).toBe(true);
+    // At t = NOW - 20d (after Hide at -28d, before Unhide at -10d): pt-vatican-04 hidden!
+    const whileHidden = evaluateTimeMachine(vatican, DEMO_NOW_TS - 20 * DAY, true);
+    expect(whileHidden.visiblePoints.some((p) => p.pointId === "pt-vatican-04")).toBe(false);
+    expect(whileHidden.hiddenPointIds.has("pt-vatican-04")).toBe(true);
 
-    // Disabling user ModFilter reveals pt-roma-04 text, STILL stripping PermanentIllegalMedia!
-    const noModFilter = evaluateTimeMachine(roma, DEMO_NOW_TS - 20 * DAY, false);
-    const ptNoMod = noModFilter.visiblePoints.find((p) => p.pointId === "pt-roma-04");
+    // Disabling user ModFilter reveals pt-vatican-04 text, STILL stripping PermanentIllegalMedia!
+    const noModFilter = evaluateTimeMachine(vatican, DEMO_NOW_TS - 20 * DAY, false);
+    const ptNoMod = noModFilter.visiblePoints.find((p) => p.pointId === "pt-vatican-04");
     expect(ptNoMod).toBeDefined();
     expect(ptNoMod!.media.some((m) => m.blobHash === badMediaHash)).toBe(false);
 
-    // At t = NOW (after Unhide at -10d): pt-roma-04 visible again, illegal media STILL stripped!
-    const atNow = evaluateTimeMachine(roma, DEMO_NOW_TS, true);
-    const ptNow = atNow.visiblePoints.find((p) => p.pointId === "pt-roma-04");
+    // At t = NOW (after Unhide at -10d): pt-vatican-04 visible again, illegal media STILL stripped!
+    const atNow = evaluateTimeMachine(vatican, DEMO_NOW_TS, true);
+    const ptNow = atNow.visiblePoints.find((p) => p.pointId === "pt-vatican-04");
     expect(ptNow).toBeDefined();
     expect(ptNow!.media.some((m) => m.blobHash === badMediaHash)).toBe(false);
   });

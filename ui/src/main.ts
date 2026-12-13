@@ -93,7 +93,7 @@ async function bootstrap(): Promise<void> {
             <button id="btn-new-layer-close">Close ✕</button>
           </div>
           <div class="row">
-            <input type="text" id="nl-name" placeholder="Layer name (e.g. Milan — Bike Lanes)" />
+            <input type="text" id="nl-name" placeholder="Layer name (e.g. London — Thames Bike Lanes)" />
           </div>
           <div class="row">
             <input type="text" id="nl-desc" placeholder="Short description (optional)" />
@@ -121,7 +121,7 @@ async function bootstrap(): Promise<void> {
             <span id="nl-center-preview" class="mono">Center: current map viewport</span>
           </div>
           <div class="row" style="margin-top:8px;">
-            <button id="btn-reset-demo" title="Reset back to the 3 initial demo layers">Reset demo</button>
+            <button id="btn-reset-demo" title="Reset back to the 7 initial international demo layers">Reset demo</button>
             <button id="btn-new-layer-create" class="primary">Solve PoW &amp; Create Layer</button>
           </div>
           <div id="nl-status" class="mono">New layers are persisted locally across page reloads.</div>
@@ -252,7 +252,7 @@ async function bootstrap(): Promise<void> {
           <section class="card">
             <h3>ModFilter Composer</h3>
             <div class="row">
-              <input type="text" id="mod-target-point" placeholder="Target point_id (e.g. pt-roma-01)" />
+              <input type="text" id="mod-target-point" placeholder="Target point_id (e.g. pt-vatican-01)" />
             </div>
             <div class="row">
               <select id="mod-action">
@@ -366,7 +366,7 @@ async function bootstrap(): Promise<void> {
   let cutoffTs = DEMO_NOW_TS;
   let applyModFilter = true;
   let selectedPoint: CivicPoint | null = null;
-  let draftCoord: Coord = { lat: 41.9028, lon: 12.4964 };
+  let draftCoord: Coord = { lat: 41.9029, lon: 12.4534 };
   let gpsState = createInitialGpsState();
   let wasm: GeoLatticeWasm | null = null;
   let freenetWs: FreenetWsClient | null = null;
@@ -673,7 +673,7 @@ async function bootstrap(): Promise<void> {
 
   const map = new OfflineVectorMap(
     canvas,
-    { centerLat: 41.9028, centerLon: 12.4964, zoom: 11.2 },
+    { centerLat: 41.9029, centerLon: 12.4534, zoom: 14.5 },
     {
       onSelectPoint: (pt) => {
         renderInspector(pt);
@@ -931,7 +931,7 @@ async function bootstrap(): Promise<void> {
   document.getElementById("btn-pow-report")?.addEventListener("click", async () => {
     if (!wasm) return;
     const layer = layers[activeLayerIdx];
-    const targetId = reportTargetPoint.value.trim() || layer.points[0]?.pointId || "pt-roma-01";
+    const targetId = reportTargetPoint.value.trim() || layer.points[0]?.pointId || "pt-vatican-01";
     const reasonCode = Number(reportReason.value);
     const reasonLabel = reportReason.options[reportReason.selectedIndex]?.text || "Report";
     reportStatus.textContent = "Solving BLAKE3 PoW…";

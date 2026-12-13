@@ -35,43 +35,44 @@ describe("Phase 8 — ModFilter, 1-Click Fork, OwnerCanary, PoW Report & Fail-So
     const wasmBytes = await readFile(resolve(process.cwd(), "public/geolattice_common.wasm"));
     const wasm = await GeoLatticeWasm.fromBytes(wasmBytes);
     const layers = createInitialLayers();
-    const roma = layers[0];
-    const alps = layers[2];
+    expect(layers.length).toBe(7);
+    const vatican = layers[0];
+    const paris = layers[6];
 
     // 1. ModFilter composer Hide -> Time Machine hides target immediately
-    const ev = appendModFilterEvent(roma, {
+    const ev = appendModFilterEvent(vatican, {
       action: "Hide",
-      targetPointId: "pt-roma-01",
+      targetPointId: "pt-vatican-01",
       reason: "Test hide",
       declaredTs: DEMO_NOW_TS,
     });
     expect(ev.rev).toBe(4);
-    expect(evaluateTimeMachine(roma, DEMO_NOW_TS, true).hiddenPointIds.has("pt-roma-01")).toBe(
+    expect(evaluateTimeMachine(vatican, DEMO_NOW_TS, true).hiddenPointIds.has("pt-vatican-01")).toBe(
       true
     );
 
     // 2. 1-click Hard Fork captures parent_snapshot_tips (<= 32) and evaluates ForkNotice promotion
-    const tips = captureParentSnapshotTips(roma);
+    const tips = captureParentSnapshotTips(vatican);
     expect(tips.length).toBeGreaterThan(0);
     expect(tips.length).toBeLessThanOrEqual(MAX_FORK_SNAPSHOT_TIPS);
 
-    const hard = createOneClickFork(roma, "hard", "Roma Fork Civico", DEMO_NOW_TS, wasm);
+    const hard = createOneClickFork(vatican, "hard", "Vatican Civic Fork", DEMO_NOW_TS, wasm);
     expect(hard.kind).toBe("hard");
-    expect(hard.forkLayer.layerId).not.toBe(roma.layerId);
-    expect(hard.forkLayer.parentLayerId).toBe(roma.layerId);
+    expect(hard.forkLayer.layerId).not.toBe(vatican.layerId);
+    expect(hard.forkLayer.parentLayerId).toBe(vatican.layerId);
     expect(hard.capturedTips.length).toBe(tips.length);
     expect(hard.requiredCreationBits).toBeGreaterThanOrEqual(18);
 
-    const soft = createOneClickFork(roma, "soft", "Roma Overlay", DEMO_NOW_TS, wasm);
-    expect(soft.forkLayer.layerId).toBe(roma.layerId);
+    const soft = createOneClickFork(vatican, "soft", "Vatican Overlay", DEMO_NOW_TS, wasm);
+    expect(soft.forkLayer.layerId).toBe(vatican.layerId);
     expect(soft.requiredCreationBits).toBe(0);
 
-    // 3. OwnerCanary expired detection (Alps layer) -> refresh -> active
-    expect(evaluateCanaryStatus(alps, DEMO_NOW_TS).state).toBe("expired_abandonment_eligible");
-    const refreshed = refreshOwnerCanary(alps, 1, DEMO_NOW_TS, wasm);
+    // 3. OwnerCanary expired detection (Paris layer) -> refresh -> active
+    expect(evaluateCanaryStatus(paris, DEMO_NOW_TS).state).toBe("expired_abandonment_eligible");
+    const refreshed = refreshOwnerCanary(paris, 1, DEMO_NOW_TS, wasm);
     expect(refreshed.seq).toBe(2);
     expect(refreshed.freshnessAnchorHex.length).toBe(64);
-    expect(evaluateCanaryStatus(alps, DEMO_NOW_TS).state).toBe("active");
+    expect(evaluateCanaryStatus(paris, DEMO_NOW_TS).state).toBe("active");
 
     // 4. Contested succession explicitly surfaces "Contested succession"
     const contested = auditSuccessionQuorum(wasm, 35, 17.5, 200.0);
@@ -80,8 +81,8 @@ describe("Phase 8 — ModFilter, 1-Click Fork, OwnerCanary, PoW Report & Fail-So
 
     // 5. Resumable BLAKE3 PoW Report solver + verifier
     const report = await solvePowReport(wasm, {
-      layerId: roma.layerId,
-      targetPointId: "pt-roma-02",
+      layerId: vatican.layerId,
+      targetPointId: "pt-vatican-02",
       reasonCode: 1,
       reasonLabel: "Spam",
       targetQ8: 9 * 256,
@@ -136,30 +137,30 @@ describe("Phase 8 — ModFilter, 1-Click Fork, OwnerCanary, PoW Report & Fail-So
     expect(world.cities.length).toBeGreaterThan(500);
 
     // 9. Zero-Creator-Power: Evergreen vitality PoW, Presidio quarantine/freeze, Overlay redaction, 72h PowSignal
-    ensureLayerGovDefaults(roma, DEMO_NOW_TS);
-    const vit = solveVitalityPingPow(wasm, roma, "LayerVote", DEMO_NOW_TS);
+    ensureLayerGovDefaults(vatican, DEMO_NOW_TS);
+    const vit = solveVitalityPingPow(wasm, vatican, "LayerVote", DEMO_NOW_TS);
     expect(vit.vitalityScore).toBeGreaterThan(0);
-    expect(classifyLayerBuckets(roma, DEMO_NOW_TS)).toContain("Evergreen");
+    expect(classifyLayerBuckets(vatican, DEMO_NOW_TS)).toContain("Evergreen");
 
-    roma.presidio!.mediaInEpoch = roma.presidio!.quarantineAfter;
-    expect(evaluatePresidioStatus(roma)).toBe("Quarantined");
-    roma.presidio!.mediaInEpoch = roma.presidio!.freezeAfter;
-    expect(evaluatePresidioStatus(roma)).toBe("Frozen");
+    vatican.presidio!.mediaInEpoch = vatican.presidio!.quarantineAfter;
+    expect(evaluatePresidioStatus(vatican)).toBe("Quarantined");
+    vatican.presidio!.mediaInEpoch = vatican.presidio!.freezeAfter;
+    expect(evaluatePresidioStatus(vatican)).toBe("Frozen");
 
-    roma.overlayRedactions!.push({ pointId: "pt-roma-01", phrases: ["Via del Tritone"] });
+    vatican.overlayRedactions!.push({ pointId: "pt-vatican-01", phrases: ["St. Peter's Square"] });
     const red = applyOverlayRedactions(
-      "Ramp near Via del Tritone blocked",
-      roma,
-      "pt-roma-01"
+      "Ramp near St. Peter's Square open",
+      vatican,
+      "pt-vatican-01"
     );
     expect(red.text).toContain("[redacted]");
     expect(red.redactedCount).toBe(1);
 
     // Three 2-unit Deboost ballots -> Contested (>= 6 floor)
-    submitPowSignalBallot(wasm, roma, "Deboost", DEMO_NOW_TS);
-    submitPowSignalBallot(wasm, roma, "Deboost", DEMO_NOW_TS);
-    const sig3 = submitPowSignalBallot(wasm, roma, "Deboost", DEMO_NOW_TS);
+    submitPowSignalBallot(wasm, vatican, "Deboost", DEMO_NOW_TS);
+    submitPowSignalBallot(wasm, vatican, "Deboost", DEMO_NOW_TS);
+    const sig3 = submitPowSignalBallot(wasm, vatican, "Deboost", DEMO_NOW_TS);
     expect(sig3.status).toBe("Contested");
-    expect(evaluatePowSignalStatus(roma)).toBe("Contested");
+    expect(evaluatePowSignalStatus(vatican)).toBe("Contested");
   });
 });

@@ -118,14 +118,14 @@ async function main() {
 
     // 6. ModFilter Composer + PoW Report tab
     await page.click("#tab-btn-mod");
-    await page.fill("#mod-target-point", "pt-roma-01");
+    await page.fill("#mod-target-point", "pt-vatican-01");
     await page.fill("#mod-reason", "E2E Hide check");
     await page.click("#btn-mod-apply");
     const modTxt = await page.textContent("#mod-status");
     if (!modTxt?.includes("Hide")) throw new Error(`Unexpected mod-status: ${modTxt}`);
     console.log(`[e2e-browser] OK: ${modTxt}`);
 
-    await page.fill("#report-target-point", "pt-roma-02");
+    await page.fill("#report-target-point", "pt-vatican-02");
     await page.click("#btn-pow-report");
     await page.waitForFunction(
       () => document.getElementById("report-status")?.textContent?.includes("PoW Report OK"),

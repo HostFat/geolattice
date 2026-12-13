@@ -5,7 +5,7 @@
 
 import { CivicLayer } from "../types/model";
 
-const STORAGE_KEY = "geolattice:v1:workspace";
+const STORAGE_KEY = "geolattice:v2:workspace";
 
 interface PersistedWorkspace {
   version: 1;
