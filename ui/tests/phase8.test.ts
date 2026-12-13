@@ -482,4 +482,69 @@ describe("Phase 8 — ModFilter, 1-Click Fork, OwnerCanary, PoW Report & Fail-So
     expect(emptySnap.total_weight).toBe(0);
     expect(emptySnap.state_hex).toBeNull();
   });
+
+  it("validates Heavy 64 KiB points, TileIndex/PointHeavy/MediaManifest derivations, and multi-chunk MediaManifest PoW", async () => {
+    const wasmBytes = await readFile(resolve(process.cwd(), "public/geolattice_common.wasm"));
+    const wasm = await GeoLatticeWasm.fromBytes(wasmBytes);
+
+    // 6,000-byte body exceeds Light 4 KiB limit but MUST pass Heavy 64 KiB preparation!
+    const heavyPrep = wasm.prepareHeavyPointForDelegate({
+      layerIdHex: "aa".repeat(32),
+      vocabIdHex: "bb".repeat(32),
+      vocabCode: 5,
+      authorPkHex: "11".repeat(32),
+      latE7: 0,
+      lonE7: 0,
+      createdTs: 1_800_000_000,
+      provenance: 3,
+      bodyText: "H".repeat(6000),
+      secondaryTags: ["heavy", "dossier"],
+      dagParentsHex: [],
+      isEvent: false,
+    });
+    expect(heavyPrep.estimated_cbor_bytes).toBeGreaterThan(6000);
+    expect(heavyPrep.pow_challenge_hex.length).toBe(64);
+
+    // Deterministic contract derivations against real bundled Heavy WASM contracts
+    const tileWasm = await readFile(resolve(process.cwd(), "public/contracts/tile-index.wasm"));
+    const phWasm = await readFile(resolve(process.cwd(), "public/contracts/point-heavy.wasm"));
+    const mmWasm = await readFile(resolve(process.cwd(), "public/contracts/media-manifest.wasm"));
+
+    const tileDerived = wasm.deriveTileIndexContract({
+      tileIndexWasmHex: bytesToHex(tileWasm),
+      layerIdHex: "aa".repeat(32),
+      h3CellU64: heavyPrep.point_cell_u64,
+      epoch: 0,
+      floorQ8: 17 * 256,
+    });
+    expect(tileDerived.contract_id.length).toBeGreaterThan(20);
+
+    const phDerived = wasm.derivePointHeavyContract({
+      pointHeavyWasmHex: bytesToHex(phWasm),
+      layerIdHex: "aa".repeat(32),
+      pointIdHex: "cc".repeat(32),
+      layerOwnerPkHex: "11".repeat(32),
+      isEvent: false,
+      floorQ8: 17 * 256,
+    });
+    expect(phDerived.contract_id.length).toBeGreaterThan(20);
+
+    // 2-chunk MediaManifest (650 KiB = 512 KiB + 138 KiB)
+    const mmPrep = wasm.prepareMediaManifest({
+      kind: 3,
+      mimeId: 10,
+      totalSizeBytes: 524_288 + 141_312,
+      chunkHashesHex: ["dd".repeat(32), "ee".repeat(32)],
+      chunkSizes: [524_288, 141_312],
+      uploaderPkHex: "11".repeat(32),
+    });
+    expect(mmPrep.blob_hash_hex.length).toBe(64);
+    expect(mmPrep.min_pow_q8).toBe(12 * 256);
+
+    const mmDerived = wasm.deriveMediaManifestContract({
+      mediaManifestWasmHex: bytesToHex(mmWasm),
+      blobHashHex: mmPrep.blob_hash_hex,
+    });
+    expect(mmDerived.contract_id.length).toBeGreaterThan(20);
+  });
 });

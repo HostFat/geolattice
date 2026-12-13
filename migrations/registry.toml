@@ -253,3 +253,27 @@ stdlib = "0.12.3"
 code_hash = "0443664feb492a0b5500f1bb9c8c72e72e20eb541a6b445723956756ac037849"
 recorded_at = "2026-12-13"
 note = "v0.1.0 rebuilt with updated common for live browser P2P JoinContract (OpenWithPow parent fork_notices index)"
+
+[[entry]]
+component = "media-manifest"
+generation = 2
+stdlib = "0.12.3"
+code_hash = "66f211bd4d9341fb093ddf76ebd88f894b58a79361a47925249aabf71cd17aac"
+recorded_at = "2026-12-13"
+note = "v0.1.0 rebuilt with updated common for live Heavy multi-chunk MediaManifestContract (up to 32 MiB / 64 chunks)"
+
+[[entry]]
+component = "point-heavy"
+generation = 2
+stdlib = "0.12.3"
+code_hash = "fb5b12828261a1f819103f83b032a713a3006a8ab1e29c16ebf27549fe2bde4b"
+recorded_at = "2026-12-13"
+note = "v0.1.0 rebuilt with updated common for live PointHeavyContract (64 KiB points, append-only PointRevision, event video)"
+
+[[entry]]
+component = "tile-index"
+generation = 2
+stdlib = "0.12.3"
+code_hash = "f4f8810935133a18d8b7035bfd94d4df0fe1a7a23a39e25cd5618778f31513ce"
+recorded_at = "2026-12-13"
+note = "v0.1.0 rebuilt with updated common for live TileIndexContract (compact TilePointSummary index for Heavy layers)"

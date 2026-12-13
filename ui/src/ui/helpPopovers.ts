@@ -90,8 +90,8 @@ export const HELP_TOPICS: Record<string, HelpTopic> = {
   "new-layer-weight": {
     title: "Weight Class (Light vs Heavy)",
     scope: "Freenet P2P",
-    body: "Light layers store points (<= 4 KiB CBOR) in 5.5 km SpatialBucket shards with single-chunk media (<= 512 KiB). Full Heavy mode (TileIndex + PointHeavy <= 64 KiB + MediaManifest <= 32 MiB) is scheduled for the next build; selecting Heavy currently uses Light bucket fallback.",
-    tip: "Start with Light + Res2 for neighborhood/city maps (~18-bit PoW, a few seconds on desktop or phone).",
+    body: "Light layers pack compact points (<= 4 KiB CBOR) in 5.5 km SpatialBucket shards with single-chunk media (<= 512 KiB). Heavy layers use lightweight TileIndex map pins (~300 B) and lazy-load per-point PointHeavyContracts (<= 64 KiB + append-only PointRevisions) with multi-chunk MediaManifestContract assets up to 32 MiB (including 60s event video).",
+    tip: "Use Light + Res2 for fast civic points; choose Heavy for detailed reports, multi-megabyte PDFs/audio, event videos, or points that need follow-up revisions.",
   },
 };
 

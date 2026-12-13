@@ -106,7 +106,7 @@ async function bootstrap(): Promise<void> {
           <div class="row">
             <select id="nl-weight" style="flex:1;">
               <option value="Light" selected>Weight class: Light (SpatialBucket ≤ 4 KiB · media ≤ 512 KiB)</option>
-              <option value="Heavy">Weight class: Heavy (uses Light bucket ≤ 512 KiB — TileIndex/32 MiB next)</option>
+              <option value="Heavy">Weight class: Heavy (TileIndex + PointHeavy ≤ 64 KiB · media ≤ 32 MiB)</option>
             </select>
             ${helpIconHtml("new-layer-weight")}
           </div>
@@ -153,7 +153,7 @@ async function bootstrap(): Promise<void> {
           <div class="mono" style="line-height:1.6;">
             License: LGPL-3.0-or-later<br/>
             Basemap: Natural Earth 50m (Public Domain / CC0, packed offline)<br/>
-            WASM components: 10 active Freenet contracts + user-delegate v0.4.0<br/>
+            WASM components: 13 active Freenet contracts + user-delegate v0.4.0<br/>
             Migration: Use <strong>Export Seed</strong> + <strong>Export Workspace</strong> before moving to an immutable burn-key release.
           </div>
         </div>
@@ -297,7 +297,13 @@ async function bootstrap(): Promise<void> {
                 </label>
               </div>
               <div class="row" style="margin-top:4px;">
-                <input type="file" id="new-point-media" accept="image/*,application/pdf,audio/*" style="font-size:11px;max-width:100%;" title="Optional photo, PDF, or audio (≤ 512 KiB, stored in MediaChunkContract v0.2)" />
+                <input type="file" id="new-point-media" accept="image/*,application/pdf,audio/*,video/*" style="font-size:11px;max-width:100%;" title="Optional photo, PDF, audio, or event video (Light ≤ 512 KiB · Heavy multi-chunk ≤ 32 MiB)" />
+              </div>
+              <div class="row" id="new-point-event-row" style="display:none;margin-top:2px;">
+                <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
+                  <input type="checkbox" id="new-point-is-event" />
+                  Event record (enables Heavy video ≤ 60 s / 32 MiB + CoverFrame)
+                </label>
               </div>
               <div class="row" style="margin-top:2px;">
                 <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
@@ -591,6 +597,7 @@ async function bootstrap(): Promise<void> {
   const offlineSeedHex = getOrCreateOfflineSeedHex();
   const mediaPreviewCache = new Map<string, { url?: string; retired?: boolean; reason?: string; error?: string }>();
   const syncedBucketIds = new Set<string>();
+  const heavyFetchInFlight = new Set<string>();
   let panSyncTimer: number | null = null;
   let persistDebounceTimer: number | null = null;
   let playTimer: number | null = null;
@@ -628,6 +635,8 @@ async function bootstrap(): Promise<void> {
   const newPointLinkParentEl = document.getElementById("new-point-link-parent") as HTMLInputElement;
   const newPointLinkLabelEl = document.getElementById("new-point-link-label") as HTMLElement;
   const newPointMediaEl = document.getElementById("new-point-media") as HTMLInputElement;
+  const newPointEventRow = document.getElementById("new-point-event-row") as HTMLElement;
+  const newPointIsEventEl = document.getElementById("new-point-is-event") as HTMLInputElement;
   const newPointPqExifEl = document.getElementById("new-point-pq-exif") as HTMLInputElement;
   const newPointPqRecipientRow = document.getElementById("new-point-pq-recipient-row") as HTMLElement;
   const newPointPqRecipientEl = document.getElementById("new-point-pq-recipient") as HTMLInputElement;
@@ -893,6 +902,7 @@ async function bootstrap(): Promise<void> {
             hasLiveBuckets ? rest.points.filter((p) => !p.tags.includes("freenet-p2p")) : rest.points
           ),
           freenetBuckets: rest.freenetShardManifestContractId ? {} : rest.freenetBuckets,
+          freenetTileIndices: rest.freenetShardManifestContractId ? {} : rest.freenetTileIndices,
           freenetMediaContracts: {},
           safetyMods: [],
           forkNotices: [],
@@ -1249,24 +1259,62 @@ async function bootstrap(): Promise<void> {
         }
       }
 
-      // 2. Sync per-cell sharded SpatialBucketContracts (viewport-filtered when > 8 shards, with authoritative pruning)
+      // 2. Sync per-cell shards: Heavy layers sync compact TileIndexContracts (lazy PointHeavy on tap);
+      //    Light layers sync SpatialBucketContracts with authoritative pruning.
       layer.freenetBucketPointCounts = layer.freenetBucketPointCounts ?? {};
-      for (const entry of getLayerBucketEntries(layer, viewportOnly)) {
-        try {
-          const res = await freenetWs.getAndDecodeContract(
-            entry.contractId,
-            layer.freenetMediaContracts,
-            true,
-            layer.pqExifEnvelopes
-          );
-          if (res.decodedBucketPoints !== null) {
-            reconcileBucketPointsOnLayer(layer, entry.contractId, res.decodedBucketPoints);
-            layer.freenetBucketPointCounts[entry.shardKey] = res.decodedBucketPoints.length;
-            syncedBucketIds.add(entry.contractId);
-            totalLivePts += res.decodedBucketPoints.length;
+      if (layer.weightClass === "Heavy") {
+        layer.freenetTileIndices = layer.freenetTileIndices ?? {};
+        for (const entry of getLayerBucketEntries(layer, viewportOnly)) {
+          if (!entry.cell) continue;
+          const shardEpoch = entry.epoch ?? 0;
+          try {
+            const tile = await freenetWs.discoverTileIndexPoints(
+              layer,
+              entry.cell,
+              shardEpoch,
+              layer.pointPowFloorQ8
+            );
+            layer.freenetTileIndices[entry.shardKey] = {
+              contractId: tile.tileContractId,
+              keyHex: tile.tileKeyHex,
+              cell: entry.cell,
+              epoch: shardEpoch,
+            };
+            // Merge lightweight TilePointSummary pins without overwriting already-loaded full PointHeavy records
+            const existingById = new Map(layer.points.map((p) => [p.pointId, p]));
+            for (const pin of tile.points) {
+              const ex = existingById.get(pin.pointId);
+              if (!ex) {
+                layer.points.push(pin);
+              } else if (!ex.heavyBodyLoaded) {
+                Object.assign(ex, pin);
+              }
+            }
+            layer.freenetBucketPointCounts[entry.shardKey] = tile.points.length;
+            syncedBucketIds.add(tile.tileContractId);
+            totalLivePts += tile.points.length;
+          } catch {
+            // tile index shard may not exist yet
           }
-        } catch {
-          // bucket may not be reachable yet
+        }
+      } else {
+        for (const entry of getLayerBucketEntries(layer, viewportOnly)) {
+          try {
+            const res = await freenetWs.getAndDecodeContract(
+              entry.contractId,
+              layer.freenetMediaContracts,
+              true,
+              layer.pqExifEnvelopes
+            );
+            if (res.decodedBucketPoints !== null) {
+              reconcileBucketPointsOnLayer(layer, entry.contractId, res.decodedBucketPoints);
+              layer.freenetBucketPointCounts[entry.shardKey] = res.decodedBucketPoints.length;
+              syncedBucketIds.add(entry.contractId);
+              totalLivePts += res.decodedBucketPoints.length;
+            }
+          } catch {
+            // bucket may not be reachable yet
+          }
         }
       }
 
@@ -1656,11 +1704,18 @@ async function bootstrap(): Promise<void> {
               </div>`;
             }
             const binding = layer.freenetMediaContracts?.[m.blobHash];
+            const isManifestMedia =
+              Boolean(m.isMultiChunkManifest) || m.sizeBytes > 512 * 1024 || m.kind === "Video";
+            const cacheKey = isManifestMedia
+              ? `manifest:${m.blobHash}`
+              : m.freenetChunkContractId ?? binding?.contractId ?? "";
             const chunkId = m.freenetChunkContractId ?? binding?.contractId;
-            const cachedMedia = chunkId ? mediaPreviewCache.get(chunkId) : undefined;
+            const cachedMedia = cacheKey ? mediaPreviewCache.get(cacheKey) : undefined;
             if (cachedMedia?.retired) {
               return `<div class="denylist-box hard" data-media-retired="${m.blobHash}">Physically retired on Freenet MediaChunkContract v0.2 — bytes permanently erased (${cachedMedia.reason ?? "Safety Mod"}).</div>`;
             }
+            const isVideoMedia =
+              m.kind === "Video" || (m.mimeType ?? "").toLowerCase().startsWith("video/");
             const isAudioMedia =
               m.kind === "Audio" || (m.mimeType ?? "").toLowerCase().startsWith("audio/");
             const isDocMedia =
@@ -1673,15 +1728,22 @@ async function bootstrap(): Promise<void> {
                 : m.mimeType === "text/plain"
                   ? ".txt"
                   : "";
+            const srcLabel = isManifestMedia
+              ? `MediaManifest (${m.chunkCount ? `${m.chunkCount} chunks` : "multi-chunk"})`
+              : `MediaChunkContract (${chunkId?.slice(0, 12)}…)`;
             const liveImgHtml = cachedMedia?.url
-              ? isAudioMedia
-                ? `<div style="margin:6px 0;"><audio controls data-live-media-audio="${m.blobHash}" src="${cachedMedia.url}" style="width:100%;max-width:100%;"></audio><div class="mono" style="color:var(--emerald);">Loaded live audio from MediaChunkContract (${chunkId?.slice(0, 12)}…)</div></div>`
-                : isDocMedia
-                  ? `<div style="margin:6px 0;"><a data-live-media-doc="${m.blobHash}" href="${cachedMedia.url}" download="geolattice-${m.blobHash.slice(0, 10)}${docExt}" style="color:var(--accent);text-decoration:underline;">Download ${m.mimeType ?? "Document"} (${(m.sizeBytes / 1024).toFixed(1)} KB)</a><div class="mono" style="color:var(--emerald);">Loaded live document from MediaChunkContract (${chunkId?.slice(0, 12)}…)</div></div>`
-                  : `<div style="margin:6px 0;"><img data-live-media-img="${m.blobHash}" src="${cachedMedia.url}" alt="Live Freenet media" style="max-width:100%;max-height:180px;border-radius:6px;border:1px solid var(--panel-border);" /><div class="mono" style="color:var(--emerald);">Loaded live from MediaChunkContract (${chunkId?.slice(0, 12)}…)</div></div>`
-              : chunkId || (freenetWs?.connected && layer.freenetLayerContractId)
-                ? `<div class="mono" data-live-media-loading="${m.blobHash}">Deriving &amp; loading live bytes from Freenet MediaChunkContract…</div>`
-                : "";
+              ? isVideoMedia
+                ? `<div style="margin:6px 0;"><video controls data-live-media-video="${m.blobHash}" src="${cachedMedia.url}" style="max-width:100%;max-height:200px;border-radius:6px;border:1px solid var(--panel-border);"></video><div class="mono" style="color:var(--emerald);">Reassembled live video from ${srcLabel}</div></div>`
+                : isAudioMedia
+                  ? `<div style="margin:6px 0;"><audio controls data-live-media-audio="${m.blobHash}" src="${cachedMedia.url}" style="width:100%;max-width:100%;"></audio><div class="mono" style="color:var(--emerald);">Loaded live audio from ${srcLabel}</div></div>`
+                  : isDocMedia
+                    ? `<div style="margin:6px 0;"><a data-live-media-doc="${m.blobHash}" href="${cachedMedia.url}" download="geolattice-${m.blobHash.slice(0, 10)}${docExt}" style="color:var(--accent);text-decoration:underline;">Download ${m.mimeType ?? "Document"} (${(m.sizeBytes / 1024).toFixed(1)} KB)</a><div class="mono" style="color:var(--emerald);">Loaded live document from ${srcLabel}</div></div>`
+                    : `<div style="margin:6px 0;"><img data-live-media-img="${m.blobHash}" src="${cachedMedia.url}" alt="Live Freenet media" style="max-width:100%;max-height:180px;border-radius:6px;border:1px solid var(--panel-border);" /><div class="mono" style="color:var(--emerald);">Loaded live from ${srcLabel}</div></div>`
+              : cachedMedia?.error
+                ? `<div class="mono" style="color:var(--rose);" data-live-media-error="${m.blobHash}">Media fetch error: ${cachedMedia.error}</div>`
+                : cacheKey || (freenetWs?.connected && layer.freenetLayerContractId)
+                  ? `<div class="mono" data-live-media-loading="${m.blobHash}">Deriving &amp; loading live bytes from Freenet ${isManifestMedia ? "MediaManifest + chunks" : "MediaChunkContract"}…</div>`
+                  : "";
             const dayIso = m.captureDayUtc
               ? new Date(m.captureDayUtc * 86_400_000).toISOString().slice(0, 10)
               : null;
@@ -1735,10 +1797,36 @@ async function bootstrap(): Promise<void> {
     const parentsHtml = pt.dagParents.length
       ? `<div class="mono" style="margin-top:2px;color:var(--accent);">DAG Parent(s): ${pt.dagParents.map((p) => escHtml(p.slice(0, 12)) + "…").join(", ")}</div>`
       : "";
+    const isHeavyLive = layer.weightClass === "Heavy" && Boolean(layer.freenetLayerContractId);
+    const revisionsHtml =
+      pt.revisions && pt.revisions.length > 0
+        ? `<div class="denylist-box note" style="margin-top:6px;">
+            <strong>PointRevisions (${pt.revisions.length}):</strong>
+            ${pt.revisions
+              .map(
+                (r) =>
+                  `<div class="mono" style="margin-top:3px;">rev #${r.revisionSeq} (${new Date(r.createdTs * 1000).toISOString().slice(0, 10)} · pk:${escHtml(r.authorPk.slice(0, 8))}): ${escHtml(r.bodyText ?? "")}</div>`
+              )
+              .join("")}
+          </div>`
+        : "";
+    const heavyRevFormHtml =
+      isHeavyLive && pt.heavyBodyLoaded !== false
+        ? `<div style="margin-top:6px;">
+            <div class="row">
+              <input type="text" id="heavy-rev-text" placeholder="Append PointRevision update (author only)…" style="font-size:11px;" />
+              <button id="btn-append-revision">Append Rev</button>
+            </div>
+            <div id="heavy-rev-status" class="mono"></div>
+          </div>`
+        : isHeavyLive && pt.heavyBodyLoaded === false
+          ? `<div class="mono" style="color:var(--accent);margin-top:4px;">Lazy-loading full 64 KiB PointHeavyContract from Freenet…</div>`
+          : "";
 
     inspector.innerHTML = `
-      <div><strong>${escHtml(pt.categoryLabel)}</strong> (${PROVENANCE_LABELS[pt.provenance]})</div>
+      <div><strong>${escHtml(pt.categoryLabel)}</strong> (${PROVENANCE_LABELS[pt.provenance]})${isHeavyLive ? ` <span class="pill ok" style="font-size:10px;padding:1px 6px;">Heavy</span>` : ""}</div>
       <div style="margin:6px 0;">${redacted.text}${redacted.redactedCount > 0 ? ` <span class="pill warn">${redacted.redactedCount} redacted</span>` : ""}</div>
+      ${revisionsHtml}
       ${notesHtml}
       <div class="mono">ID: ${pt.pointId} · ${dateStr} · ${geomDesc}</div>
       ${tagsHtml}
@@ -1749,9 +1837,67 @@ async function bootstrap(): Promise<void> {
         <button id="btn-point-countersign" title="Sign live SignalRecord::Countersign (12-bit PoW)">✓ Countersign</button>
         <button id="btn-point-dispute" title="Sign live SignalRecord::Dispute (12-bit PoW)">⚑ Dispute</button>
       </div>
+      ${heavyRevFormHtml}
       ${reportsHtml}
       <div>${mediaHtml}</div>
     `;
+
+    // Heavy Layer lazy-load: if user tapped a compact TileIndex pin, fetch full PointHeavyContract on demand!
+    if (isHeavyLive && pt.heavyBodyLoaded === false && freenetWs?.connected && !heavyFetchInFlight.has(pt.pointId)) {
+      heavyFetchInFlight.add(pt.pointId);
+      void freenetWs
+        .fetchPointHeavyDetails(layer, pt.pointId, pt.isEvent)
+        .then((full) => {
+          Object.assign(pt, full.point);
+          pt.heavyBodyLoaded = true;
+          refreshLayerView();
+          if (selectedPoint?.pointId === pt.pointId) {
+            renderInspector(pt);
+          }
+        })
+        .catch(() => {
+          // keep summary pin if contract unreachable
+        })
+        .finally(() => {
+          heavyFetchInFlight.delete(pt.pointId);
+        });
+    }
+
+    // Heavy Layer append-only PointRevision handler
+    inspector.querySelector("#btn-append-revision")?.addEventListener("click", async () => {
+      const revInput = inspector.querySelector("#heavy-rev-text") as HTMLInputElement | null;
+      const revStatus = inspector.querySelector("#heavy-rev-status") as HTMLElement | null;
+      const revBody = (revInput?.value ?? "").trim();
+      if (!revBody) {
+        if (revStatus) revStatus.textContent = "Enter revision update text first.";
+        return;
+      }
+      if (!freenetWs?.delegateReady) {
+        if (revStatus) revStatus.textContent = "Connect via Freenet with verified user-delegate first.";
+        return;
+      }
+      try {
+        const res = await freenetWs.publishHeavyPointRevision(layer, pt, revBody, (m) => {
+          if (revStatus) revStatus.textContent = m;
+        });
+        pt.revisions = [
+          ...(pt.revisions ?? []),
+          {
+            revisionId: res.revisionIdHex,
+            revisionSeq: res.revisionSeq,
+            authorPk: freenetWs.identityPublicKeyHex ?? pt.authorPk,
+            createdTs: liveNowTs(),
+            bodyText: revBody,
+            tags: pt.tags,
+          },
+        ];
+        await persistWorkspace();
+        freenetSyncStatus.textContent = `PointRevision #${res.revisionSeq} LIVE on PointHeavyContract (${res.contractId.slice(0, 12)}…) · id=${res.revisionIdHex.slice(0, 12)}…`;
+        renderInspector(pt);
+      } catch (err) {
+        if (revStatus) revStatus.textContent = `Revision error: ${(err as Error).message}`;
+      }
+    });
 
     const handlePointSignal = async (kind: "Countersign" | "Dispute"): Promise<void> => {
       if (freenetWs?.delegateReady && layer.freenetLayerContractId) {
@@ -1921,10 +2067,47 @@ async function bootstrap(): Promise<void> {
       });
     });
 
-    // Block 3 + Multi-user: Auto-derive & fetch ANY live MediaChunkContract attachment (works for third-party authors!)
+    // Block 3 + Multi-user + Heavy Multi-Chunk: Auto-derive & fetch ANY live MediaChunkContract or MediaManifestContract!
     if (freenetWs?.connected) {
       for (const m of pt.media) {
         if (retiredSet.has(m.blobHash)) continue;
+        const isManifestMedia =
+          Boolean(m.isMultiChunkManifest) || m.sizeBytes > 512 * 1024 || m.kind === "Video";
+        if (isManifestMedia && /^[0-9a-f]{64}$/i.test(m.blobHash)) {
+          const mKey = `manifest:${m.blobHash}`;
+          if (mediaPreviewCache.has(mKey)) continue;
+          mediaPreviewCache.set(mKey, {});
+          void freenetWs
+            .fetchMediaManifestAndReassemble(layer, m.blobHash)
+            .then((res) => {
+              m.chunkCount = res.chunkCount;
+              m.freenetManifestContractId = res.manifestContractId;
+              if (res.retired) {
+                mediaPreviewCache.set(mKey, {
+                  retired: true,
+                  reason: res.retirementReason ?? "Chunk retired on-chain",
+                });
+                layer.retiredMediaHashes = Array.from(
+                  new Set([...(layer.retiredMediaHashes ?? []), m.blobHash])
+                );
+              } else if (res.bytes && res.bytes.length > 0) {
+                const copy = new Uint8Array(res.bytes.length);
+                copy.set(res.bytes);
+                const url = URL.createObjectURL(new Blob([copy], { type: res.mimeType }));
+                mediaPreviewCache.set(mKey, { url, retired: false });
+              }
+              if (selectedPoint?.pointId === pt.pointId) {
+                renderInspector(pt);
+              }
+            })
+            .catch((err) => {
+              mediaPreviewCache.set(mKey, { error: (err as Error).message });
+              if (selectedPoint?.pointId === pt.pointId) {
+                renderInspector(pt);
+              }
+            });
+          continue;
+        }
         const binding = layer.freenetMediaContracts?.[m.blobHash];
         const resolveAndFetch = async (): Promise<void> => {
           let chunkId = m.freenetChunkContractId ?? binding?.contractId;
@@ -2073,6 +2256,11 @@ async function bootstrap(): Promise<void> {
       return;
     }
     ensureLayerGovDefaults(layer, cutoffTs);
+    newPointEventRow.style.display = layer.weightClass === "Heavy" ? "flex" : "none";
+    newTextEl.placeholder =
+      layer.weightClass === "Heavy"
+        ? "Heavy civic dossier / report (≤ 64 KiB CBOR)…"
+        : "Civic observation (≤ 4 KiB CBOR)…";
     const snap = evaluateTimeMachine(layer, cutoffTs, applyModFilter);
     map.setPoints(snap.visiblePoints);
 
@@ -2309,9 +2497,248 @@ async function bootstrap(): Promise<void> {
       if (lower.endsWith(".ogg")) return "audio/ogg";
       if (lower.endsWith(".wav")) return "audio/wav";
       if (lower.endsWith(".webm")) return "audio/webm";
+      if (lower.endsWith(".mp4")) return "video/mp4";
       if (lower.endsWith(".txt")) return "text/plain";
       return "application/octet-stream";
     };
+
+    if (freenetWs?.delegateReady && layer.freenetLayerContractId && layer.weightClass === "Heavy") {
+      powStatusEl.textContent = "Validating Heavy feature (≤ 64 KiB CBOR) before media upload…";
+      try {
+        const t0 = performance.now();
+        const nowTs = liveNowTs();
+        const liveTags = buildTags("freenet-p2p");
+        const isEvent = newPointIsEventEl.checked;
+        const heavyMediaRpc: Array<{
+          blob_hash_hex: string;
+          mime_id: number;
+          size_bytes: number;
+          kind: number;
+          capture_day_utc: number;
+          exif_encrypted_hash_hex?: string | null;
+          cover_hash_hex?: string | null;
+          duration_ms?: number | null;
+        }> = [];
+        const heavyUiMedia: CivicPoint["media"] = [];
+
+        if (selectedFile) {
+          const rawBuf = new Uint8Array(await selectedFile.arrayBuffer());
+          const uploadDayUtc = Math.floor(nowTs / 86_400);
+          if (isSelectedImage) {
+            powStatusEl.textContent = "Sanitizing photo EXIF/GPS for Heavy layer…";
+            const prepPhoto = await sanitizeAndPreparePhoto(
+              rawBuf,
+              selectedFile.type || "image/jpeg",
+              nowTs,
+              wasm
+            );
+            const uploaded = await freenetWs.publishMediaChunk(layer, prepPhoto.bytes, prepPhoto.mimeType);
+            layer.freenetMediaContracts = layer.freenetMediaContracts ?? {};
+            layer.freenetMediaContracts[uploaded.blobHashHex] = {
+              contractId: uploaded.chunkContractId,
+              keyHex: uploaded.chunkKeyHex,
+              mimeType: uploaded.mimeType,
+            };
+            heavyMediaRpc.push({
+              blob_hash_hex: uploaded.blobHashHex,
+              mime_id: uploaded.mimeId,
+              size_bytes: uploaded.sizeBytes,
+              kind: 0,
+              capture_day_utc: prepPhoto.captureDayUtc,
+              exif_encrypted_hash_hex: null,
+            });
+            heavyUiMedia.push({
+              blobHash: uploaded.blobHashHex,
+              kind: "Image",
+              sizeBytes: uploaded.sizeBytes,
+              mimeType: uploaded.mimeType,
+              captureDayUtc: prepPhoto.captureDayUtc,
+              captureDateSource: prepPhoto.captureDateSource,
+              rawExifDateTime: prepPhoto.rawExifDateTime,
+              freenetChunkContractId: uploaded.chunkContractId,
+              freenetChunkKeyHex: uploaded.chunkKeyHex,
+            });
+          } else {
+            const resolvedMime = inferNonImageMime(selectedFile);
+            const isVideo = resolvedMime.startsWith("video/");
+            const isAudio = resolvedMime.startsWith("audio/");
+            if (isVideo && !isEvent) {
+              throw new Error("Video attachments require 'Event record' checked (max 60 s / 32 MiB).");
+            }
+            if (rawBuf.length === 0 || rawBuf.length > 32 * 1024 * 1024) {
+              throw new Error(`Heavy media size ${(rawBuf.length / 1024 / 1024).toFixed(2)} MiB exceeds 32 MiB limit.`);
+            }
+            const kindNum = isVideo ? 2 : isAudio ? 1 : 3;
+            const kindLabel: "Video" | "Audio" | "Document" = isVideo ? "Video" : isAudio ? "Audio" : "Document";
+            let coverHashHex: string | undefined;
+            if (isVideo) {
+              // Generate a lightweight 1×1 PNG CoverFrame (<= 64 KiB) for video policy compliance
+              const coverBytes = new Uint8Array([
+                0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+                0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+                0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x08,
+                0xd7, 0x63, 0x60, 0x60, 0x60, 0x00, 0x00, 0x00, 0x04, 0x00, 0x01, 0x5c, 0xcd, 0xff,
+                0x69, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+              ]);
+              const coverUp = await freenetWs.publishMediaChunk(layer, coverBytes, "image/png");
+              coverHashHex = coverUp.blobHashHex;
+            }
+            if (rawBuf.length > 512 * 1024 || isVideo) {
+              const mm = await freenetWs.publishMediaManifestAndChunks(layer, rawBuf, resolvedMime, kindNum, {
+                captureDayUtc: uploadDayUtc,
+                coverHashHex,
+                durationMs: isVideo ? 15_000 : undefined,
+                onProgress: (m) => {
+                  powStatusEl.textContent = m;
+                },
+              });
+              layer.freenetMediaContracts = {
+                ...(layer.freenetMediaContracts ?? {}),
+                ...mm.chunkContracts,
+              };
+              heavyMediaRpc.push({
+                blob_hash_hex: mm.blobHashHex,
+                mime_id: mm.mimeId,
+                size_bytes: mm.totalSizeBytes,
+                kind: kindNum,
+                capture_day_utc: uploadDayUtc,
+                cover_hash_hex: coverHashHex ?? null,
+                duration_ms: isVideo ? 15_000 : null,
+              });
+              heavyUiMedia.push({
+                blobHash: mm.blobHashHex,
+                kind: kindLabel,
+                sizeBytes: mm.totalSizeBytes,
+                mimeType: mm.mimeType,
+                captureDayUtc: uploadDayUtc,
+                captureDateSource: "upload_day_utc",
+                isMultiChunkManifest: true,
+                freenetManifestContractId: mm.manifestContractId,
+                chunkCount: mm.chunkCount,
+                coverHash: coverHashHex,
+                durationMs: isVideo ? 15_000 : undefined,
+              });
+            } else {
+              powStatusEl.textContent = `Publishing ${(rawBuf.length / 1024).toFixed(1)} KB ${kindLabel} to MediaChunkContract…`;
+              const up = await freenetWs.publishMediaChunk(layer, rawBuf, resolvedMime);
+              layer.freenetMediaContracts = layer.freenetMediaContracts ?? {};
+              layer.freenetMediaContracts[up.blobHashHex] = {
+                contractId: up.chunkContractId,
+                keyHex: up.chunkKeyHex,
+                mimeType: up.mimeType,
+              };
+              heavyMediaRpc.push({
+                blob_hash_hex: up.blobHashHex,
+                mime_id: up.mimeId,
+                size_bytes: up.sizeBytes,
+                kind: kindNum,
+                capture_day_utc: uploadDayUtc,
+              });
+              heavyUiMedia.push({
+                blobHash: up.blobHashHex,
+                kind: kindLabel,
+                sizeBytes: up.sizeBytes,
+                mimeType: up.mimeType,
+                captureDayUtc: uploadDayUtc,
+                captureDateSource: "upload_day_utc",
+                freenetChunkContractId: up.chunkContractId,
+                freenetChunkKeyHex: up.chunkKeyHex,
+              });
+            }
+          }
+        }
+
+        const pubH = await freenetWs.publishHeavyPointAndTile(
+          layer,
+          {
+            lat: geomCenter.lat,
+            lon: geomCenter.lon,
+            geometry: draftGeometry,
+            vocabCode,
+            provenance,
+            createdTs: nowTs,
+            bodyText: text,
+            tags: liveTags,
+            dagParentsHex,
+            isEvent,
+            media: heavyMediaRpc,
+          },
+          (msg) => {
+            powStatusEl.textContent = msg;
+          }
+        );
+
+        const isNewShard = !layer.freenetTileIndices?.[pubH.shardKey];
+        layer.freenetTileIndices = layer.freenetTileIndices ?? {};
+        layer.freenetTileIndices[pubH.shardKey] = {
+          contractId: pubH.tileContractId,
+          keyHex: pubH.tileKeyHex,
+          cell: pubH.pointCellU64,
+          epoch: pubH.epoch,
+        };
+        if (isNewShard || !layer.freenetShardManifestContractId) {
+          try {
+            const reg = await freenetWs.registerActiveShardInManifest(
+              layer,
+              pubH.pointCellU64,
+              pubH.epoch,
+              layer.pointPowFloorQ8
+            );
+            layer.freenetShardManifestContractId = reg.manifestContractId;
+            layer.freenetShardManifestKeyHex = reg.manifestKeyHex;
+          } catch {
+            // non-fatal
+          }
+        }
+
+        const createdHeavy: CivicPoint = {
+          pointId: pubH.pointIdHex,
+          layerId: layer.layerId,
+          authorPk: pubH.authorPkHex,
+          authorLabel: `pk:${pubH.authorPkHex.slice(0, 8)}`,
+          createdTs: nowTs,
+          vocabCode,
+          categoryLabel: VOCAB_LABELS[vocabCode] ?? "Civic Observation",
+          provenance,
+          isEvent,
+          geometry: draftGeometry,
+          bodyText: text,
+          tags: liveTags,
+          dagParents: dagParentsHex,
+          countersigns: 0,
+          disputes: 0,
+          media: heavyUiMedia,
+          freenetBucketContractId: pubH.tileContractId,
+          freenetPointHeavyContractId: pubH.pointHeavyContractId,
+          freenetPointHeavyKeyHex: pubH.pointHeavyKeyHex,
+          headerCborHex: pubH.headerCborHex,
+          heavyBodyLoaded: true,
+          revisions: [],
+        };
+        mergePointsIntoLayer(layer, [createdHeavy]);
+        selectedPoint = createdHeavy;
+        freenetContractIdInput.value = pubH.pointHeavyContractId;
+        await persistWorkspace();
+        newTextEl.value = "";
+        newPointTagsEl.value = "";
+        newPointLinkParentEl.checked = false;
+        newPointMediaEl.value = "";
+        newPointIsEventEl.checked = false;
+        draftVertices = [];
+        updateDraftGeometryUi();
+        const dtMs = (performance.now() - t0).toFixed(0);
+        const mmNote = heavyUiMedia[0]?.isMultiChunkManifest
+          ? ` · MediaManifest=${heavyUiMedia[0].freenetManifestContractId?.slice(0, 10)}… (${heavyUiMedia[0].chunkCount} chunks)`
+          : "";
+        powStatusEl.textContent = `Published LIVE HEAVY ${draftGeometry.kind} in ${dtMs} ms · PointHeavy=${pubH.pointHeavyContractId.slice(0, 12)}… · TileIndex=${pubH.tileContractId.slice(0, 12)}… · CBOR=${pubH.cborBytes} B${mmNote}`;
+        refreshLayerView();
+        map.setSelectedPoint(createdHeavy.pointId);
+        renderInspector(createdHeavy);
+      } catch (err) {
+        powStatusEl.textContent = `Heavy publish error: ${(err as Error).message}`;
+      }
+      return;
+    }
 
     if (freenetWs?.delegateReady && layer.freenetLayerContractId) {
       powStatusEl.textContent = "Validating feature size (MAX_LIGHT_POINT_BYTES) before media upload…";
@@ -3790,6 +4217,7 @@ async function bootstrap(): Promise<void> {
 
       // Restore durable workspace from user-delegate with strict schema validation (v1 & compact v2)
       let restoredNote = "";
+      let bootPreferredPt: CivicPoint | undefined;
       try {
         const saved = await freenetWs.loadWorkspaceFromDelegate<{
           version?: number;
@@ -3846,7 +4274,7 @@ async function bootstrap(): Promise<void> {
             }
             rebuildLayerDropdown();
             refreshLayerView();
-            const preferredLivePt = active
+            bootPreferredPt = active
               ? (saved.lastSelectedPointId
                   ? active.points.find((p) => p.pointId === saved.lastSelectedPointId)
                   : undefined) ??
@@ -3854,10 +4282,6 @@ async function bootstrap(): Promise<void> {
                 [...active.points].reverse().find((p) => p.tags.includes("freenet-p2p") && p.media.length > 0) ??
                 [...active.points].reverse().find((p) => p.tags.includes("freenet-p2p"))
               : undefined;
-            if (preferredLivePt) {
-              map.setSelectedPoint(preferredLivePt.pointId);
-              renderInspector(preferredLivePt);
-            }
             restoredNote = ` · restored ${layers.length} layers (${syncedPts} live pts on active layer${hiddenLayerIds.size > 0 ? `, ${hiddenLayerIds.size} hidden` : ""})`;
           }
         }
@@ -3877,6 +4301,12 @@ async function bootstrap(): Promise<void> {
       }
 
       freenetSyncStatus.textContent = `Live WS + user-delegate v0.4 verified (pk:${init.publicKeyHex.slice(0, 12)}…) · BLAKE3 OK${restoredNote}${ldiNote}`;
+
+      // Select & render preferred point AFTER boot status + LDI discovery complete so heavy media fetches never delay boot!
+      if (bootPreferredPt) {
+        map.setSelectedPoint(bootPreferredPt.pointId);
+        renderInspector(bootPreferredPt);
+      }
     } catch (err) {
       nodeStatus.textContent = "Node: WS/Delegate error";
       nodeStatus.className = "pill warn";

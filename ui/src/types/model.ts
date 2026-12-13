@@ -76,6 +76,10 @@ export interface CivicMediaAttachment {
   rawExifDateTime?: string;
   freenetChunkContractId?: string;
   freenetChunkKeyHex?: string;
+  /** True when stored across 1..=64 chunks via `MediaManifestContract` (up to 32 MiB). */
+  isMultiChunkManifest?: boolean;
+  freenetManifestContractId?: string;
+  chunkCount?: number;
   coverHash?: string;
   hasPqExif?: boolean;
   pqExifEnvelopeHash?: string;
@@ -107,6 +111,18 @@ export interface CivicPoint {
   freenetBucketContractId?: string;
   /** Canonical PointHeader CBOR hex (from live SpatialBucket decode, used for WeightedAck succession proofs). */
   headerCborHex?: string;
+  /** Heavy layer per-point `PointHeavyContract` binding (lazy-loaded on tap from `TileIndexContract`). */
+  freenetPointHeavyContractId?: string;
+  freenetPointHeavyKeyHex?: string;
+  heavyBodyLoaded?: boolean;
+  revisions?: Array<{
+    revisionId: string;
+    revisionSeq: number;
+    authorPk: string;
+    createdTs: number;
+    bodyText?: string;
+    tags?: string[];
+  }>;
 }
 
 export type ModAction = "Hide" | "Unhide" | "PermanentIllegalMedia";
@@ -210,6 +226,8 @@ export interface CivicLayer {
   freenetBucketKeyHex?: string;
   /** Per-cell + per-epoch sharded SpatialBucketContract map: key = `${cell}:${epoch}`. */
   freenetBuckets?: Record<string, { contractId: string; keyHex: string; cell: string; epoch: number }>;
+  /** Per-cell + per-epoch sharded TileIndexContract map for Heavy layers: key = `${cell}:${epoch}`. */
+  freenetTileIndices?: Record<string, { contractId: string; keyHex: string; cell: string; epoch: number }>;
   /** Observed authoritative point count per shard key `${cell}:${epoch}` (triggers auto-overflow at >= 320 pts). */
   freenetBucketPointCounts?: Record<string, number>;
   /** Original genesis point PoW floor (for Raid Mode on-chain verification against LayerParams). */

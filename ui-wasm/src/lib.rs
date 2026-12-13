@@ -28,8 +28,9 @@ use geolattice_common::fora_gov::{
     VitalityPing, MAX_SAFETY_MOD_QUORUM,
 };
 use geolattice_common::media::{
-    sanitize_exif, FullExifMetadata, MediaChunkKind, PqExifEnvelope, PqPublicKeyBundle,
-    MAX_MEDIA_CHUNK_BYTES,
+    compute_manifest_blob_hash, sanitize_exif, validate_media_ref_policy, AudioTranscriptRecord,
+    FullExifMetadata, MediaChunkKind, MediaManifestRecord, PqExifEnvelope, PqPublicKeyBundle,
+    TilePointSummary, MAX_MEDIA_CHUNK_BYTES,
 };
 use geolattice_common::pow::{
     layer_creation_target_q8, solve_pow, verify_pow, LdiTier, PowCurveConfig, PowProof,
@@ -46,8 +47,8 @@ use geolattice_common::types::{
     CoModRevocation, CompactionAttestation, CompactionRecord, Coord, CounterClaim,
     ForkNoticeRecord, Geometry, JoinMemberEntry, JoinMode, LayerGenesis, MediaKind, MediaRef,
     ModAction, ModFilterEvent, OverflowEpochPointer, PointBody, PointHeader, PointImmutable,
-    PowRatchetUpdate, ProvenanceTier, RankClaim, SanitizedExif, SignalKind, SignalRecord,
-    SignedOwnerCanary, SplitRecord, SuccessionSnapshot, WeightClass, WeightedAck,
+    PointRevision, PowRatchetUpdate, ProvenanceTier, RankClaim, SanitizedExif, SignalKind,
+    SignalRecord, SignedOwnerCanary, SplitRecord, SuccessionSnapshot, WeightClass, WeightedAck,
     MAX_LIGHT_POINT_BYTES, MAX_SUCCESSION_DEPTH,
 };
 use serde::{Deserialize, Serialize};
@@ -731,6 +732,170 @@ pub enum RpcRequest {
         recipient_seed_hex: String,
         envelope_cbor_hex: String,
     },
+    /// Heavy Step 1: validate `PointImmutable` up to `MAX_HEAVY_POINT_BYTES` (64 KiB) + media policy (`is_event`) and return PoW challenge & signing bytes.
+    PrepareHeavyPointForDelegate {
+        layer_id_hex: String,
+        vocab_id_hex: String,
+        vocab_code: u16,
+        author_pk_hex: String,
+        lat_e7: i32,
+        lon_e7: i32,
+        #[serde(default)]
+        geometry: Option<GeometryRpcInput>,
+        created_ts: u64,
+        provenance: u8,
+        body_text: String,
+        secondary_tags: Vec<String>,
+        dag_parents_hex: Vec<String>,
+        #[serde(default)]
+        media: Vec<MediaRefRpcInput>,
+        #[serde(default)]
+        is_event: bool,
+        #[serde(default)]
+        pow_nonce: Option<u64>,
+    },
+    /// Heavy Step 2: verify signed `PointImmutable`, emit `PointHeavyContract` params/state/contract_id AND `TilePointSummary` signing bytes.
+    PrepareHeavyTileSummary {
+        point_heavy_wasm_hex: String,
+        layer_id_hex: String,
+        layer_owner_pk_hex: String,
+        vocab_id_hex: String,
+        vocab_code: u16,
+        author_pk_hex: String,
+        lat_e7: i32,
+        lon_e7: i32,
+        #[serde(default)]
+        geometry: Option<GeometryRpcInput>,
+        created_ts: u64,
+        provenance: u8,
+        body_text: String,
+        secondary_tags: Vec<String>,
+        dag_parents_hex: Vec<String>,
+        #[serde(default)]
+        media: Vec<MediaRefRpcInput>,
+        #[serde(default)]
+        is_event: bool,
+        floor_q8: u16,
+        pow_nonce: u64,
+        author_sig_hex: String,
+    },
+    /// Heavy Step 3: attach `index_sig` to `TilePointSummary`, verify offline, and emit `TileIndexContract` params + 1-point delta state.
+    FinalizeTileIndexDelta {
+        tile_index_wasm_hex: String,
+        layer_id_hex: String,
+        h3_cell_u64: String,
+        epoch: u32,
+        floor_q8: u16,
+        header_cbor_hex: String,
+        centroid_lat_e7: i32,
+        centroid_lon_e7: i32,
+        geom_bit: u8,
+        media_count: u8,
+        has_video: bool,
+        #[serde(default)]
+        cover_hash_hex: Option<String>,
+        index_sig_hex: String,
+    },
+    /// Deterministically derive `TileIndexContract` ID for a Heavy layer shard `(layer_id, h3_cell, epoch, floor)`.
+    DeriveTileIndexContract {
+        tile_index_wasm_hex: String,
+        layer_id_hex: String,
+        h3_cell_u64: String,
+        epoch: u32,
+        floor_q8: u16,
+    },
+    /// Deterministically derive `PointHeavyContract` ID for `(layer_id, point_id, owner_pk, is_event, floor)`.
+    DerivePointHeavyContract {
+        point_heavy_wasm_hex: String,
+        layer_id_hex: String,
+        point_id_hex: String,
+        layer_owner_pk_hex: String,
+        is_event: bool,
+        floor_q8: u16,
+    },
+    /// Decode `TileIndexState` CBOR into lightweight pin summaries for map view.
+    DecodeTileIndexState {
+        state_hex: String,
+    },
+    /// Decode `PointHeavyState` CBOR into full point geometry/body/media/revisions on tap.
+    DecodePointHeavyState {
+        state_hex: String,
+    },
+    /// Multi-chunk MediaManifest Step 1: compute canonical `blob_hash`, PoW challenge, and signing bytes for up to 64 × 512 KiB chunks (32 MiB).
+    PrepareMediaManifest {
+        kind: u8,
+        mime_id: u16,
+        total_size_bytes: u32,
+        chunk_hashes_hex: Vec<String>,
+        chunk_sizes: Vec<u32>,
+        #[serde(default)]
+        cover_hash_hex: Option<String>,
+        #[serde(default)]
+        capture_day_utc: Option<u32>,
+        #[serde(default)]
+        duration_ms: Option<u32>,
+        uploader_pk_hex: String,
+        #[serde(default)]
+        pow_nonce: Option<u64>,
+    },
+    /// Multi-chunk MediaManifest Step 2: verify `MediaManifestRecord` and emit `MediaManifestContract` params/state/contract_id.
+    FinalizeMediaManifest {
+        media_manifest_wasm_hex: String,
+        kind: u8,
+        mime_id: u16,
+        total_size_bytes: u32,
+        chunk_hashes_hex: Vec<String>,
+        chunk_sizes: Vec<u32>,
+        #[serde(default)]
+        cover_hash_hex: Option<String>,
+        #[serde(default)]
+        capture_day_utc: Option<u32>,
+        #[serde(default)]
+        duration_ms: Option<u32>,
+        uploader_pk_hex: String,
+        pow_nonce: u64,
+        sig_hex: String,
+    },
+    /// Deterministically derive `MediaManifestContract` ID from `blob_hash`.
+    DeriveMediaManifestContract {
+        media_manifest_wasm_hex: String,
+        blob_hash_hex: String,
+    },
+    /// Decode `MediaManifestState` CBOR into ordered chunk hashes & metadata.
+    DecodeMediaManifestState {
+        state_hex: String,
+    },
+    /// Append-only `PointRevision` Step 1 on `PointHeavyContract` (author updates body text).
+    PreparePointRevision {
+        layer_id_hex: String,
+        target_point_id_hex: String,
+        revision_seq: u64,
+        author_pk_hex: String,
+        created_ts: u64,
+        vocab_id_hex: String,
+        new_body_text: String,
+        #[serde(default)]
+        secondary_tags: Vec<String>,
+        #[serde(default)]
+        pow_nonce: Option<u64>,
+    },
+    /// Append-only `PointRevision` Step 2: verify & merge into `PointHeavyState` for `UPDATE` on `PointHeavyContract`.
+    FinalizePointRevision {
+        existing_state_hex: String,
+        layer_id_hex: String,
+        target_point_id_hex: String,
+        layer_owner_pk_hex: String,
+        revision_seq: u64,
+        author_pk_hex: String,
+        created_ts: u64,
+        vocab_id_hex: String,
+        new_body_text: String,
+        #[serde(default)]
+        secondary_tags: Vec<String>,
+        floor_q8: u16,
+        pow_nonce: u64,
+        sig_hex: String,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -744,6 +909,10 @@ pub struct MediaRefRpcInput {
     pub capture_day_utc: Option<u32>,
     #[serde(default)]
     pub exif_encrypted_hash_hex: Option<String>,
+    #[serde(default)]
+    pub cover_hash_hex: Option<String>,
+    #[serde(default)]
+    pub duration_ms: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -852,13 +1021,19 @@ fn parse_media_refs(
             .filter(|s| !s.is_empty())
             .map(parse_hash32)
             .transpose()?;
+        let cover_hash = m
+            .cover_hash_hex
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(parse_hash32)
+            .transpose()?;
         out.push(MediaRef {
             blob_hash: bh,
             original_hash: bh,
             mime_id: m.mime_id,
             size_bytes: m.size_bytes,
             kind,
-            cover_hash: None,
+            cover_hash,
             exif_public: m.capture_day_utc.map(|day| SanitizedExif {
                 capture_day_utc: Some(day),
                 orientation: 1,
@@ -867,7 +1042,7 @@ fn parse_media_refs(
             exif_encrypted_hash,
             c2pa_sidecar_hash: None,
             perceptual_hash: None,
-            duration_ms: None,
+            duration_ms: m.duration_ms,
             claimed_first_appearance: false,
         });
     }
@@ -4461,6 +4636,778 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 "plaintext_json": plaintext_json,
                 "blob_hash_hex": env.blob_hash.to_hex(),
                 "envelope_hash_hex": env.envelope_hash().to_hex(),
+            }))
+        }
+        RpcRequest::PrepareHeavyPointForDelegate {
+            layer_id_hex,
+            vocab_id_hex,
+            vocab_code,
+            author_pk_hex,
+            lat_e7,
+            lon_e7,
+            geometry,
+            created_ts,
+            provenance,
+            body_text,
+            secondary_tags,
+            dag_parents_hex,
+            media,
+            is_event,
+            pow_nonce,
+        } => {
+            const MAX_HEAVY_POINT_BYTES_LOCAL: usize = 65_536;
+            let (geom, clat, clon) = parse_geometry_rpc(geometry, lat_e7, lon_e7)?;
+            let point_cell = derive_point_bucket_cell(clat, clon);
+            let media_refs = parse_media_refs(&media, point_cell)?;
+            for m in &media_refs {
+                validate_media_ref_policy(m, is_event).map_err(|e| e.to_string())?;
+            }
+            let pt = build_point_draft(
+                parse_hash32(&layer_id_hex)?,
+                parse_hash32(&vocab_id_hex)?,
+                vocab_code,
+                parse_pubkey(&author_pk_hex)?,
+                geom,
+                created_ts,
+                provenance,
+                body_text,
+                secondary_tags,
+                dag_parents_hex
+                    .iter()
+                    .map(|h| parse_hash32(h))
+                    .collect::<Result<Vec<_>, _>>()?,
+                media_refs,
+                pow_nonce.unwrap_or(0),
+                Sig64::ZERO,
+            )?;
+            let est_bytes = cbor_encode_canonical(&pt)?.len();
+            if est_bytes > MAX_HEAVY_POINT_BYTES_LOCAL {
+                return Err(format!(
+                    "Heavy point CBOR ({est_bytes} B) exceeds MAX_HEAVY_POINT_BYTES ({MAX_HEAVY_POINT_BYTES_LOCAL} B)"
+                ));
+            }
+            Ok(serde_json::json!({
+                "point_cell_u64": point_cell.to_string(),
+                "pow_challenge_hex": pt.header.pow_challenge().to_hex(),
+                "signing_bytes_hex": encode_hex(&pt.header.signing_bytes()),
+                "estimated_cbor_bytes": est_bytes,
+            }))
+        }
+        RpcRequest::PrepareHeavyTileSummary {
+            point_heavy_wasm_hex,
+            layer_id_hex,
+            layer_owner_pk_hex,
+            vocab_id_hex,
+            vocab_code,
+            author_pk_hex,
+            lat_e7,
+            lon_e7,
+            geometry,
+            created_ts,
+            provenance,
+            body_text,
+            secondary_tags,
+            dag_parents_hex,
+            media,
+            is_event,
+            floor_q8,
+            pow_nonce,
+            author_sig_hex,
+        } => {
+            const MAX_HEAVY_POINT_BYTES_LOCAL: usize = 65_536;
+            let (geom, clat, clon) = parse_geometry_rpc(geometry, lat_e7, lon_e7)?;
+            let point_cell = derive_point_bucket_cell(clat, clon);
+            let geom_bit: u8 = match &geom {
+                Geometry::Point(_) => 1,
+                Geometry::LineString { .. } => 2,
+                Geometry::Polygon { .. } => 4,
+            };
+            let media_refs = parse_media_refs(&media, point_cell)?;
+            for m in &media_refs {
+                validate_media_ref_policy(m, is_event).map_err(|e| e.to_string())?;
+            }
+            let has_video = media_refs.iter().any(|m| m.kind == MediaKind::Video);
+            let cover_hash = media_refs.iter().find_map(|m| m.cover_hash);
+            let media_count = media_refs.len().min(255) as u8;
+            let layer_id = parse_hash32(&layer_id_hex)?;
+            let layer_owner_pk = parse_pubkey(&layer_owner_pk_hex)?;
+            let pt = build_point_draft(
+                layer_id,
+                parse_hash32(&vocab_id_hex)?,
+                vocab_code,
+                parse_pubkey(&author_pk_hex)?,
+                geom,
+                created_ts,
+                provenance,
+                body_text,
+                secondary_tags,
+                dag_parents_hex
+                    .iter()
+                    .map(|h| parse_hash32(h))
+                    .collect::<Result<Vec<_>, _>>()?,
+                media_refs,
+                pow_nonce,
+                parse_sig64(&author_sig_hex)?,
+            )?;
+            let pt_cbor = cbor_encode_canonical(&pt)?;
+            if pt_cbor.len() > MAX_HEAVY_POINT_BYTES_LOCAL {
+                return Err(format!(
+                    "Heavy point CBOR ({} B) exceeds MAX_HEAVY_POINT_BYTES ({MAX_HEAVY_POINT_BYTES_LOCAL} B)",
+                    pt_cbor.len()
+                ));
+            }
+            pt.verify_complete(floor_q8).map_err(|e| e.to_string())?;
+            let pid = pt.header.header_hash();
+
+            #[derive(Serialize)]
+            struct PointHeavyParamsWire {
+                layer_id: Hash32,
+                point_id: Hash32,
+                layer_owner_pk: PubKey,
+                is_event: bool,
+                min_point_pow_q8: u16,
+                min_transcript_pow_q8: u16,
+                max_revisions: u32,
+                max_transcripts: u32,
+            }
+            #[derive(Serialize)]
+            struct PointHeavyStateWire {
+                point: Option<PointImmutable>,
+                revisions: BTreeMap<Hash32, PointRevision>,
+                transcripts: BTreeMap<Hash32, AudioTranscriptRecord>,
+            }
+            let ph_params = PointHeavyParamsWire {
+                layer_id,
+                point_id: pid,
+                layer_owner_pk,
+                is_event,
+                min_point_pow_q8: floor_q8,
+                min_transcript_pow_q8: 12 * 256,
+                max_revisions: 32,
+                max_transcripts: 16,
+            };
+            let ph_params_cbor = cbor_encode_canonical(&ph_params)?;
+            let ph_state_cbor = cbor_encode_canonical(&PointHeavyStateWire {
+                point: Some(pt.clone()),
+                revisions: BTreeMap::new(),
+                transcripts: BTreeMap::new(),
+            })?;
+            let ph_wasm = decode_hex(&point_heavy_wasm_hex).map_err(|e| e.to_string())?;
+            let ph_code = ContractCode::from(ph_wasm);
+            let ph_key = ContractKey::from_params_and_code(
+                Parameters::from(ph_params_cbor.clone()),
+                &ph_code,
+            );
+            let ph_key_bincode = bincode::serialize(&ph_key).map_err(|e| e.to_string())?;
+
+            let summary_draft = TilePointSummary {
+                header: pt.header.clone(),
+                centroid: Coord {
+                    lat_e7: clat,
+                    lon_e7: clon,
+                },
+                geom_bit,
+                media_count,
+                has_video,
+                cover_hash,
+                sig_algo: SIG_ALGO_ED25519,
+                index_sig: Sig64::ZERO,
+            };
+            let header_cbor = cbor_encode_canonical(&pt.header)?;
+            Ok(serde_json::json!({
+                "point_id_hex": pid.to_hex(),
+                "point_cell_u64": point_cell.to_string(),
+                "centroid_lat_e7": clat,
+                "centroid_lon_e7": clon,
+                "geom_bit": geom_bit,
+                "media_count": media_count,
+                "has_video": has_video,
+                "cover_hash_hex": cover_hash.map(|h| h.to_hex()),
+                "header_cbor_hex": encode_hex(&header_cbor),
+                "tile_signing_bytes_hex": encode_hex(&summary_draft.signing_bytes()),
+                "point_heavy_params_hex": encode_hex(&ph_params_cbor),
+                "point_heavy_state_hex": encode_hex(&ph_state_cbor),
+                "point_heavy_contract_id": ph_key.id().to_string(),
+                "point_heavy_contract_key_hex": encode_hex(&ph_key_bincode),
+                "cbor_bytes": pt_cbor.len(),
+            }))
+        }
+        RpcRequest::FinalizeTileIndexDelta {
+            tile_index_wasm_hex,
+            layer_id_hex,
+            h3_cell_u64,
+            epoch,
+            floor_q8,
+            header_cbor_hex,
+            centroid_lat_e7,
+            centroid_lon_e7,
+            geom_bit,
+            media_count,
+            has_video,
+            cover_hash_hex,
+            index_sig_hex,
+        } => {
+            let layer_id = parse_hash32(&layer_id_hex)?;
+            let h3_cell: u64 = h3_cell_u64
+                .parse()
+                .map_err(|_| "invalid h3_cell_u64".to_string())?;
+            let h_bytes = decode_hex(&header_cbor_hex).map_err(|e| e.to_string())?;
+            let header: PointHeader = cbor_decode_strict(&h_bytes)
+                .map_err(|e| format!("invalid PointHeader CBOR: {e}"))?;
+            let cover_hash = cover_hash_hex
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(parse_hash32)
+                .transpose()?;
+            let summary = TilePointSummary {
+                header,
+                centroid: Coord {
+                    lat_e7: centroid_lat_e7,
+                    lon_e7: centroid_lon_e7,
+                },
+                geom_bit,
+                media_count,
+                has_video,
+                cover_hash,
+                sig_algo: SIG_ALGO_ED25519,
+                index_sig: parse_sig64(&index_sig_hex)?,
+            };
+            summary
+                .verify_self(&layer_id, floor_q8)
+                .map_err(|e| e.to_string())?;
+            let pid = summary.point_id();
+
+            #[derive(Serialize)]
+            struct TileIndexParamsWire {
+                layer_id: Hash32,
+                h3_cell: u64,
+                epoch: u32,
+                min_point_pow_q8: u16,
+                max_points: u32,
+            }
+            #[derive(Serialize)]
+            struct TileIndexStateWire {
+                points: BTreeMap<Hash32, TilePointSummary>,
+            }
+            let params = TileIndexParamsWire {
+                layer_id,
+                h3_cell,
+                epoch,
+                min_point_pow_q8: floor_q8,
+                max_points: 1024,
+            };
+            let params_cbor = cbor_encode_canonical(&params)?;
+            let mut pts = BTreeMap::new();
+            pts.insert(pid, summary);
+            let delta_cbor = cbor_encode_canonical(&TileIndexStateWire { points: pts })?;
+            let ti_wasm = decode_hex(&tile_index_wasm_hex).map_err(|e| e.to_string())?;
+            let ti_code = ContractCode::from(ti_wasm);
+            let ti_key = ContractKey::from_params_and_code(
+                Parameters::from(params_cbor.clone()),
+                &ti_code,
+            );
+            let ti_key_bincode = bincode::serialize(&ti_key).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "point_id_hex": pid.to_hex(),
+                "tile_params_hex": encode_hex(&params_cbor),
+                "tile_delta_hex": encode_hex(&delta_cbor),
+                "tile_contract_id": ti_key.id().to_string(),
+                "tile_contract_key_hex": encode_hex(&ti_key_bincode),
+            }))
+        }
+        RpcRequest::DeriveTileIndexContract {
+            tile_index_wasm_hex,
+            layer_id_hex,
+            h3_cell_u64,
+            epoch,
+            floor_q8,
+        } => {
+            #[derive(Serialize)]
+            struct TileIndexParamsWire {
+                layer_id: Hash32,
+                h3_cell: u64,
+                epoch: u32,
+                min_point_pow_q8: u16,
+                max_points: u32,
+            }
+            let params = TileIndexParamsWire {
+                layer_id: parse_hash32(&layer_id_hex)?,
+                h3_cell: h3_cell_u64
+                    .parse()
+                    .map_err(|_| "invalid h3_cell_u64".to_string())?,
+                epoch,
+                min_point_pow_q8: floor_q8,
+                max_points: 1024,
+            };
+            let params_cbor = cbor_encode_canonical(&params)?;
+            let wasm = decode_hex(&tile_index_wasm_hex).map_err(|e| e.to_string())?;
+            let code = ContractCode::from(wasm);
+            let key = ContractKey::from_params_and_code(Parameters::from(params_cbor), &code);
+            let key_bincode = bincode::serialize(&key).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "contract_id": key.id().to_string(),
+                "contract_key_hex": encode_hex(&key_bincode),
+            }))
+        }
+        RpcRequest::DerivePointHeavyContract {
+            point_heavy_wasm_hex,
+            layer_id_hex,
+            point_id_hex,
+            layer_owner_pk_hex,
+            is_event,
+            floor_q8,
+        } => {
+            #[derive(Serialize)]
+            struct PointHeavyParamsWire {
+                layer_id: Hash32,
+                point_id: Hash32,
+                layer_owner_pk: PubKey,
+                is_event: bool,
+                min_point_pow_q8: u16,
+                min_transcript_pow_q8: u16,
+                max_revisions: u32,
+                max_transcripts: u32,
+            }
+            let params = PointHeavyParamsWire {
+                layer_id: parse_hash32(&layer_id_hex)?,
+                point_id: parse_hash32(&point_id_hex)?,
+                layer_owner_pk: parse_pubkey(&layer_owner_pk_hex)?,
+                is_event,
+                min_point_pow_q8: floor_q8,
+                min_transcript_pow_q8: 12 * 256,
+                max_revisions: 32,
+                max_transcripts: 16,
+            };
+            let params_cbor = cbor_encode_canonical(&params)?;
+            let wasm = decode_hex(&point_heavy_wasm_hex).map_err(|e| e.to_string())?;
+            let code = ContractCode::from(wasm);
+            let key = ContractKey::from_params_and_code(Parameters::from(params_cbor), &code);
+            let key_bincode = bincode::serialize(&key).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "contract_id": key.id().to_string(),
+                "contract_key_hex": encode_hex(&key_bincode),
+            }))
+        }
+        RpcRequest::DecodeTileIndexState { state_hex } => {
+            #[derive(Serialize, Deserialize)]
+            struct TileIndexStateWire {
+                points: BTreeMap<Hash32, TilePointSummary>,
+            }
+            let raw = decode_hex(&state_hex).map_err(|e| e.to_string())?;
+            let decoded: TileIndexStateWire = cbor_decode_strict(&raw)
+                .map_err(|e| format!("tile index decode failed: {e}"))?;
+            let mut items = Vec::with_capacity(decoded.points.len());
+            for (pid, s) in decoded.points {
+                let header_cbor_hex = encode_hex(&cbor_encode_canonical(&s.header)?);
+                items.push(serde_json::json!({
+                    "point_id_hex": pid.to_hex(),
+                    "layer_id_hex": s.header.layer_id.to_hex(),
+                    "author_pk_hex": s.header.author_pk.to_hex(),
+                    "created_ts": s.header.created_ts,
+                    "vocab_code": s.header.vocab_code,
+                    "provenance": s.header.provenance as u8,
+                    "lat": s.centroid.lat_e7 as f64 / 1e7,
+                    "lon": s.centroid.lon_e7 as f64 / 1e7,
+                    "geom_bit": s.geom_bit,
+                    "media_count": s.media_count,
+                    "has_video": s.has_video,
+                    "cover_hash_hex": s.cover_hash.map(|h| h.to_hex()),
+                    "dag_parents": s.header.dag_parents.iter().map(|h| h.to_hex()).collect::<Vec<_>>(),
+                    "header_cbor_hex": header_cbor_hex,
+                }));
+            }
+            Ok(serde_json::json!({ "points": items }))
+        }
+        RpcRequest::DecodePointHeavyState { state_hex } => {
+            #[derive(Serialize, Deserialize)]
+            struct PointHeavyStateWire {
+                point: Option<PointImmutable>,
+                #[serde(default)]
+                revisions: BTreeMap<Hash32, PointRevision>,
+                #[serde(default)]
+                transcripts: BTreeMap<Hash32, AudioTranscriptRecord>,
+            }
+            let raw = decode_hex(&state_hex).map_err(|e| e.to_string())?;
+            let decoded: PointHeavyStateWire = cbor_decode_strict(&raw)
+                .map_err(|e| format!("point-heavy decode failed: {e}"))?;
+            let pt_json = if let Some(pt) = decoded.point {
+                let pid = pt.header.header_hash();
+                let (clat_e7, clon_e7) = geometry_centroid_e7(&pt.geom);
+                let geometry_json = match &pt.geom {
+                    Geometry::Point(c) => serde_json::json!({
+                        "kind": "Point",
+                        "coord": { "lat": c.lat_e7 as f64 / 1e7, "lon": c.lon_e7 as f64 / 1e7 },
+                    }),
+                    Geometry::LineString { vertices, directed, .. } => serde_json::json!({
+                        "kind": "LineString",
+                        "directed": directed,
+                        "vertices": vertices.iter().map(|c| serde_json::json!({
+                            "lat": c.lat_e7 as f64 / 1e7,
+                            "lon": c.lon_e7 as f64 / 1e7,
+                        })).collect::<Vec<_>>(),
+                    }),
+                    Geometry::Polygon { outer, .. } => serde_json::json!({
+                        "kind": "Polygon",
+                        "outer": outer.iter().map(|c| serde_json::json!({
+                            "lat": c.lat_e7 as f64 / 1e7,
+                            "lon": c.lon_e7 as f64 / 1e7,
+                        })).collect::<Vec<_>>(),
+                    }),
+                };
+                let media_json: Vec<_> = pt
+                    .body
+                    .media
+                    .iter()
+                    .map(|m| {
+                        serde_json::json!({
+                            "blob_hash_hex": m.blob_hash.to_hex(),
+                            "mime_id": m.mime_id,
+                            "size_bytes": m.size_bytes,
+                            "kind": m.kind as u8,
+                            "capture_day_utc": m.exif_public.and_then(|e| e.capture_day_utc),
+                            "exif_encrypted_hash_hex": m.exif_encrypted_hash.map(|h| h.to_hex()),
+                            "cover_hash_hex": m.cover_hash.map(|h| h.to_hex()),
+                            "duration_ms": m.duration_ms,
+                        })
+                    })
+                    .collect();
+                let header_cbor_hex = encode_hex(&cbor_encode_canonical(&pt.header)?);
+                Some(serde_json::json!({
+                    "point_id_hex": pid.to_hex(),
+                    "layer_id_hex": pt.header.layer_id.to_hex(),
+                    "author_pk_hex": pt.header.author_pk.to_hex(),
+                    "created_ts": pt.header.created_ts,
+                    "vocab_code": pt.header.vocab_code,
+                    "provenance": pt.header.provenance as u8,
+                    "lat": clat_e7 as f64 / 1e7,
+                    "lon": clon_e7 as f64 / 1e7,
+                    "geometry": geometry_json,
+                    "body_text": pt.body.body_text,
+                    "tags": pt.body.secondary_tags,
+                    "dag_parents": pt.header.dag_parents.iter().map(|h| h.to_hex()).collect::<Vec<_>>(),
+                    "media": media_json,
+                    "header_cbor_hex": header_cbor_hex,
+                }))
+            } else {
+                None
+            };
+            let mut revs: Vec<_> = decoded
+                .revisions
+                .into_iter()
+                .map(|(rid, r)| {
+                    serde_json::json!({
+                        "revision_id_hex": rid.to_hex(),
+                        "revision_seq": r.revision_seq,
+                        "author_pk_hex": r.author_pk.to_hex(),
+                        "created_ts": r.created_ts,
+                        "new_body_text": r.new_body.as_ref().map(|b| b.body_text.clone()),
+                        "new_tags": r.new_body.as_ref().map(|b| b.secondary_tags.clone()),
+                    })
+                })
+                .collect();
+            revs.sort_by_key(|v| v["revision_seq"].as_u64().unwrap_or(0));
+            Ok(serde_json::json!({
+                "point": pt_json,
+                "revisions": revs,
+                "transcript_count": decoded.transcripts.len(),
+            }))
+        }
+        RpcRequest::PrepareMediaManifest {
+            kind,
+            mime_id,
+            total_size_bytes,
+            chunk_hashes_hex,
+            chunk_sizes,
+            cover_hash_hex,
+            capture_day_utc,
+            duration_ms,
+            uploader_pk_hex,
+            pow_nonce,
+        } => {
+            let chunk_hashes: Vec<Hash32> = chunk_hashes_hex
+                .iter()
+                .map(|h| parse_hash32(h))
+                .collect::<Result<_, _>>()?;
+            let blob_hash = compute_manifest_blob_hash(&chunk_hashes);
+            let media_kind = match kind {
+                0 => MediaKind::Image,
+                1 => MediaKind::Audio,
+                2 => MediaKind::Video,
+                _ => MediaKind::Document,
+            };
+            let cover_hash = cover_hash_hex
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(parse_hash32)
+                .transpose()?;
+            let rec = MediaManifestRecord {
+                blob_hash,
+                original_hash: blob_hash,
+                kind: media_kind,
+                mime_id,
+                total_size_bytes,
+                chunk_hashes,
+                chunk_sizes,
+                cover_hash,
+                exif_public: capture_day_utc.map(|day| SanitizedExif {
+                    capture_day_utc: Some(day),
+                    orientation: 1,
+                    coarse_cell: None,
+                }),
+                exif_encrypted: None,
+                c2pa_sidecar_hash: None,
+                duration_ms,
+                uploader_pk: parse_pubkey(&uploader_pk_hex)?,
+                pow: PowProof {
+                    algo: POW_ALGO_BLAKE3,
+                    nonce: pow_nonce.unwrap_or(0),
+                },
+                sig_algo: SIG_ALGO_ED25519,
+                sig: Sig64::ZERO,
+            };
+            Ok(serde_json::json!({
+                "blob_hash_hex": blob_hash.to_hex(),
+                "min_pow_q8": 12 * 256,
+                "pow_challenge_hex": rec.pow_challenge().to_hex(),
+                "signing_bytes_hex": encode_hex(&rec.signing_bytes()),
+            }))
+        }
+        RpcRequest::FinalizeMediaManifest {
+            media_manifest_wasm_hex,
+            kind,
+            mime_id,
+            total_size_bytes,
+            chunk_hashes_hex,
+            chunk_sizes,
+            cover_hash_hex,
+            capture_day_utc,
+            duration_ms,
+            uploader_pk_hex,
+            pow_nonce,
+            sig_hex,
+        } => {
+            const MANIFEST_MIN_POW_Q8: u16 = 12 * 256;
+            let chunk_hashes: Vec<Hash32> = chunk_hashes_hex
+                .iter()
+                .map(|h| parse_hash32(h))
+                .collect::<Result<_, _>>()?;
+            let blob_hash = compute_manifest_blob_hash(&chunk_hashes);
+            let media_kind = match kind {
+                0 => MediaKind::Image,
+                1 => MediaKind::Audio,
+                2 => MediaKind::Video,
+                _ => MediaKind::Document,
+            };
+            let cover_hash = cover_hash_hex
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(parse_hash32)
+                .transpose()?;
+            let rec = MediaManifestRecord {
+                blob_hash,
+                original_hash: blob_hash,
+                kind: media_kind,
+                mime_id,
+                total_size_bytes,
+                chunk_hashes,
+                chunk_sizes,
+                cover_hash,
+                exif_public: capture_day_utc.map(|day| SanitizedExif {
+                    capture_day_utc: Some(day),
+                    orientation: 1,
+                    coarse_cell: None,
+                }),
+                exif_encrypted: None,
+                c2pa_sidecar_hash: None,
+                duration_ms,
+                uploader_pk: parse_pubkey(&uploader_pk_hex)?,
+                pow: PowProof {
+                    algo: POW_ALGO_BLAKE3,
+                    nonce: pow_nonce,
+                },
+                sig_algo: SIG_ALGO_ED25519,
+                sig: parse_sig64(&sig_hex)?,
+            };
+            rec.verify_self(&blob_hash, MANIFEST_MIN_POW_Q8)
+                .map_err(|e| e.to_string())?;
+
+            #[derive(Serialize)]
+            struct MediaManifestParamsWire {
+                expected_blob_hash: Hash32,
+                min_pow_q8: u16,
+            }
+            #[derive(Serialize)]
+            struct MediaManifestStateWire {
+                manifest: Option<MediaManifestRecord>,
+            }
+            let params_cbor = cbor_encode_canonical(&MediaManifestParamsWire {
+                expected_blob_hash: blob_hash,
+                min_pow_q8: MANIFEST_MIN_POW_Q8,
+            })?;
+            let state_cbor = cbor_encode_canonical(&MediaManifestStateWire {
+                manifest: Some(rec),
+            })?;
+            let mm_wasm = decode_hex(&media_manifest_wasm_hex).map_err(|e| e.to_string())?;
+            let mm_code = ContractCode::from(mm_wasm);
+            let mm_key = ContractKey::from_params_and_code(
+                Parameters::from(params_cbor.clone()),
+                &mm_code,
+            );
+            let mm_key_bincode = bincode::serialize(&mm_key).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "blob_hash_hex": blob_hash.to_hex(),
+                "params_hex": encode_hex(&params_cbor),
+                "state_hex": encode_hex(&state_cbor),
+                "contract_id": mm_key.id().to_string(),
+                "contract_key_hex": encode_hex(&mm_key_bincode),
+            }))
+        }
+        RpcRequest::DeriveMediaManifestContract {
+            media_manifest_wasm_hex,
+            blob_hash_hex,
+        } => {
+            #[derive(Serialize)]
+            struct MediaManifestParamsWire {
+                expected_blob_hash: Hash32,
+                min_pow_q8: u16,
+            }
+            let params_cbor = cbor_encode_canonical(&MediaManifestParamsWire {
+                expected_blob_hash: parse_hash32(&blob_hash_hex)?,
+                min_pow_q8: 12 * 256,
+            })?;
+            let mm_wasm = decode_hex(&media_manifest_wasm_hex).map_err(|e| e.to_string())?;
+            let mm_code = ContractCode::from(mm_wasm);
+            let mm_key = ContractKey::from_params_and_code(Parameters::from(params_cbor), &mm_code);
+            let mm_key_bincode = bincode::serialize(&mm_key).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "contract_id": mm_key.id().to_string(),
+                "contract_key_hex": encode_hex(&mm_key_bincode),
+            }))
+        }
+        RpcRequest::DecodeMediaManifestState { state_hex } => {
+            #[derive(Serialize, Deserialize)]
+            struct MediaManifestStateWire {
+                manifest: Option<MediaManifestRecord>,
+            }
+            let raw = decode_hex(&state_hex).map_err(|e| e.to_string())?;
+            let decoded: MediaManifestStateWire = cbor_decode_strict(&raw)
+                .map_err(|e| format!("media-manifest decode failed: {e}"))?;
+            let Some(m) = decoded.manifest else {
+                return Err("empty MediaManifestState".into());
+            };
+            Ok(serde_json::json!({
+                "blob_hash_hex": m.blob_hash.to_hex(),
+                "kind": m.kind as u8,
+                "mime_id": m.mime_id,
+                "total_size_bytes": m.total_size_bytes,
+                "chunk_hashes_hex": m.chunk_hashes.iter().map(|h| h.to_hex()).collect::<Vec<_>>(),
+                "chunk_sizes": m.chunk_sizes,
+                "cover_hash_hex": m.cover_hash.map(|h| h.to_hex()),
+                "duration_ms": m.duration_ms,
+                "uploader_pk_hex": m.uploader_pk.to_hex(),
+            }))
+        }
+        RpcRequest::PreparePointRevision {
+            layer_id_hex,
+            target_point_id_hex,
+            revision_seq,
+            author_pk_hex,
+            created_ts,
+            vocab_id_hex,
+            new_body_text,
+            secondary_tags,
+            pow_nonce,
+        } => {
+            let rev = PointRevision {
+                layer_id: parse_hash32(&layer_id_hex)?,
+                target_point_id: parse_hash32(&target_point_id_hex)?,
+                revision_seq,
+                author_pk: parse_pubkey(&author_pk_hex)?,
+                co_mod_cert: None,
+                created_ts,
+                vocab_id: parse_hash32(&vocab_id_hex)?,
+                new_state_code: 0,
+                new_geom: None,
+                new_body: Some(PointBody {
+                    body_text: new_body_text,
+                    secondary_tags,
+                    media: Vec::new(),
+                    entity_refs: Vec::new(),
+                }),
+                pow: PowProof {
+                    algo: POW_ALGO_BLAKE3,
+                    nonce: pow_nonce.unwrap_or(0),
+                },
+                sig_algo: SIG_ALGO_ED25519,
+                author_sig: Sig64::ZERO,
+            };
+            Ok(serde_json::json!({
+                "pow_challenge_hex": rev.pow_challenge().to_hex(),
+                "signing_bytes_hex": encode_hex(&rev.signing_bytes()),
+            }))
+        }
+        RpcRequest::FinalizePointRevision {
+            existing_state_hex,
+            layer_id_hex,
+            target_point_id_hex,
+            layer_owner_pk_hex,
+            revision_seq,
+            author_pk_hex,
+            created_ts,
+            vocab_id_hex,
+            new_body_text,
+            secondary_tags,
+            floor_q8,
+            pow_nonce,
+            sig_hex,
+        } => {
+            #[derive(Serialize, Deserialize)]
+            struct PointHeavyStateFullWire {
+                point: Option<PointImmutable>,
+                #[serde(default)]
+                revisions: BTreeMap<Hash32, PointRevision>,
+                #[serde(default)]
+                transcripts: BTreeMap<Hash32, AudioTranscriptRecord>,
+            }
+            let raw_existing = decode_hex(&existing_state_hex).map_err(|e| e.to_string())?;
+            let mut full_state: PointHeavyStateFullWire = cbor_decode_strict(&raw_existing)
+                .map_err(|e| format!("invalid existing PointHeavyState CBOR: {e}"))?;
+            let Some(ref target_pt) = full_state.point else {
+                return Err("existing PointHeavyState has no base point".into());
+            };
+            let rev = PointRevision {
+                layer_id: parse_hash32(&layer_id_hex)?,
+                target_point_id: parse_hash32(&target_point_id_hex)?,
+                revision_seq,
+                author_pk: parse_pubkey(&author_pk_hex)?,
+                co_mod_cert: None,
+                created_ts,
+                vocab_id: parse_hash32(&vocab_id_hex)?,
+                new_state_code: 0,
+                new_geom: None,
+                new_body: Some(PointBody {
+                    body_text: new_body_text,
+                    secondary_tags,
+                    media: Vec::new(),
+                    entity_refs: Vec::new(),
+                }),
+                pow: PowProof {
+                    algo: POW_ALGO_BLAKE3,
+                    nonce: pow_nonce,
+                },
+                sig_algo: SIG_ALGO_ED25519,
+                author_sig: parse_sig64(&sig_hex)?,
+            };
+            let mut owner_set = BTreeSet::new();
+            owner_set.insert(parse_pubkey(&layer_owner_pk_hex)?);
+            rev.verify_against(&target_pt.header, &owner_set, floor_q8)
+                .map_err(|e| e.to_string())?;
+            let rev_id = rev.revision_id();
+            full_state.revisions.insert(rev_id, rev);
+            let state_cbor = cbor_encode_canonical(&full_state)?;
+            Ok(serde_json::json!({
+                "revision_id_hex": rev_id.to_hex(),
+                "state_delta_hex": encode_hex(&state_cbor),
             }))
         }
     }

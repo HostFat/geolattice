@@ -5,6 +5,8 @@
  * `ML-KEM-768 + X25519 + XChaCha20-Poly1305` directly in the browser or Node.
  */
 
+import type { GeometryRpcInput } from "../types/model";
+
 interface WasmExports {
   memory: WebAssembly.Memory;
   gl_alloc: (len: number) => number;
@@ -1724,6 +1726,419 @@ export class GeoLatticeWasm {
       op: "open_pq_exif_envelope",
       recipient_seed_hex: input.recipientSeedHex,
       envelope_cbor_hex: input.envelopeCborHex,
+    });
+  }
+
+  // --- Heavy Layers: PointHeavyContract (64 KiB + revisions), TileIndexContract, MediaManifestContract (32 MiB) ---
+
+  prepareHeavyPointForDelegate(input: {
+    layerIdHex: string;
+    vocabIdHex: string;
+    vocabCode: number;
+    authorPkHex: string;
+    latE7: number;
+    lonE7: number;
+    geometry?: GeometryRpcInput;
+    createdTs: number;
+    provenance: number;
+    bodyText: string;
+    secondaryTags: string[];
+    dagParentsHex: string[];
+    media?: Array<{
+      blob_hash_hex: string;
+      mime_id: number;
+      size_bytes: number;
+      kind?: number;
+      capture_day_utc?: number | null;
+      exif_encrypted_hash_hex?: string | null;
+      cover_hash_hex?: string | null;
+      duration_ms?: number | null;
+    }>;
+    isEvent?: boolean;
+    powNonce?: number;
+  }): {
+    point_cell_u64: string;
+    pow_challenge_hex: string;
+    signing_bytes_hex: string;
+    estimated_cbor_bytes: number;
+  } {
+    return this.rpc({
+      op: "prepare_heavy_point_for_delegate",
+      layer_id_hex: input.layerIdHex,
+      vocab_id_hex: input.vocabIdHex,
+      vocab_code: input.vocabCode,
+      author_pk_hex: input.authorPkHex,
+      lat_e7: Math.round(input.latE7),
+      lon_e7: Math.round(input.lonE7),
+      geometry: input.geometry ?? null,
+      created_ts: input.createdTs,
+      provenance: input.provenance,
+      body_text: input.bodyText,
+      secondary_tags: input.secondaryTags,
+      dag_parents_hex: input.dagParentsHex,
+      media: input.media ?? [],
+      is_event: input.isEvent ?? false,
+      pow_nonce: input.powNonce ?? null,
+    });
+  }
+
+  prepareHeavyTileSummary(input: {
+    pointHeavyWasmHex: string;
+    layerIdHex: string;
+    layerOwnerPkHex: string;
+    vocabIdHex: string;
+    vocabCode: number;
+    authorPkHex: string;
+    latE7: number;
+    lonE7: number;
+    geometry?: GeometryRpcInput;
+    createdTs: number;
+    provenance: number;
+    bodyText: string;
+    secondaryTags: string[];
+    dagParentsHex: string[];
+    media?: Array<{
+      blob_hash_hex: string;
+      mime_id: number;
+      size_bytes: number;
+      kind?: number;
+      capture_day_utc?: number | null;
+      exif_encrypted_hash_hex?: string | null;
+      cover_hash_hex?: string | null;
+      duration_ms?: number | null;
+    }>;
+    isEvent?: boolean;
+    floorQ8: number;
+    powNonce: number;
+    authorSigHex: string;
+  }): {
+    point_id_hex: string;
+    point_cell_u64: string;
+    centroid_lat_e7: number;
+    centroid_lon_e7: number;
+    geom_bit: number;
+    media_count: number;
+    has_video: boolean;
+    cover_hash_hex: string | null;
+    header_cbor_hex: string;
+    tile_signing_bytes_hex: string;
+    point_heavy_params_hex: string;
+    point_heavy_state_hex: string;
+    point_heavy_contract_id: string;
+    point_heavy_contract_key_hex: string;
+    cbor_bytes: number;
+  } {
+    return this.rpc({
+      op: "prepare_heavy_tile_summary",
+      point_heavy_wasm_hex: input.pointHeavyWasmHex,
+      layer_id_hex: input.layerIdHex,
+      layer_owner_pk_hex: input.layerOwnerPkHex,
+      vocab_id_hex: input.vocabIdHex,
+      vocab_code: input.vocabCode,
+      author_pk_hex: input.authorPkHex,
+      lat_e7: Math.round(input.latE7),
+      lon_e7: Math.round(input.lonE7),
+      geometry: input.geometry ?? null,
+      created_ts: input.createdTs,
+      provenance: input.provenance,
+      body_text: input.bodyText,
+      secondary_tags: input.secondaryTags,
+      dag_parents_hex: input.dagParentsHex,
+      media: input.media ?? [],
+      is_event: input.isEvent ?? false,
+      floor_q8: input.floorQ8,
+      pow_nonce: input.powNonce,
+      author_sig_hex: input.authorSigHex,
+    });
+  }
+
+  finalizeTileIndexDelta(input: {
+    tileIndexWasmHex: string;
+    layerIdHex: string;
+    h3CellU64: string;
+    epoch: number;
+    floorQ8: number;
+    headerCborHex: string;
+    centroidLatE7: number;
+    centroidLonE7: number;
+    geomBit: number;
+    mediaCount: number;
+    hasVideo: boolean;
+    coverHashHex?: string | null;
+    indexSigHex: string;
+  }): {
+    point_id_hex: string;
+    tile_params_hex: string;
+    tile_delta_hex: string;
+    tile_contract_id: string;
+    tile_contract_key_hex: string;
+  } {
+    return this.rpc({
+      op: "finalize_tile_index_delta",
+      tile_index_wasm_hex: input.tileIndexWasmHex,
+      layer_id_hex: input.layerIdHex,
+      h3_cell_u64: input.h3CellU64,
+      epoch: input.epoch,
+      floor_q8: input.floorQ8,
+      header_cbor_hex: input.headerCborHex,
+      centroid_lat_e7: input.centroidLatE7,
+      centroid_lon_e7: input.centroidLonE7,
+      geom_bit: input.geomBit,
+      media_count: input.mediaCount,
+      has_video: input.hasVideo,
+      cover_hash_hex: input.coverHashHex ?? null,
+      index_sig_hex: input.indexSigHex,
+    });
+  }
+
+  deriveTileIndexContract(input: {
+    tileIndexWasmHex: string;
+    layerIdHex: string;
+    h3CellU64: string;
+    epoch: number;
+    floorQ8: number;
+  }): { contract_id: string; contract_key_hex: string } {
+    return this.rpc({
+      op: "derive_tile_index_contract",
+      tile_index_wasm_hex: input.tileIndexWasmHex,
+      layer_id_hex: input.layerIdHex,
+      h3_cell_u64: input.h3CellU64,
+      epoch: input.epoch,
+      floor_q8: input.floorQ8,
+    });
+  }
+
+  derivePointHeavyContract(input: {
+    pointHeavyWasmHex: string;
+    layerIdHex: string;
+    pointIdHex: string;
+    layerOwnerPkHex: string;
+    isEvent: boolean;
+    floorQ8: number;
+  }): { contract_id: string; contract_key_hex: string } {
+    return this.rpc({
+      op: "derive_point_heavy_contract",
+      point_heavy_wasm_hex: input.pointHeavyWasmHex,
+      layer_id_hex: input.layerIdHex,
+      point_id_hex: input.pointIdHex,
+      layer_owner_pk_hex: input.layerOwnerPkHex,
+      is_event: input.isEvent,
+      floor_q8: input.floorQ8,
+    });
+  }
+
+  decodeTileIndexState(stateHex: string): {
+    points: Array<{
+      point_id_hex: string;
+      layer_id_hex: string;
+      author_pk_hex: string;
+      created_ts: number;
+      vocab_code: number;
+      provenance: number;
+      lat: number;
+      lon: number;
+      geom_bit: number;
+      media_count: number;
+      has_video: boolean;
+      cover_hash_hex: string | null;
+      dag_parents: string[];
+      header_cbor_hex: string;
+    }>;
+  } {
+    return this.rpc({ op: "decode_tile_index_state", state_hex: stateHex });
+  }
+
+  decodePointHeavyState(stateHex: string): {
+    point: {
+      point_id_hex: string;
+      layer_id_hex: string;
+      author_pk_hex: string;
+      created_ts: number;
+      vocab_code: number;
+      provenance: number;
+      lat: number;
+      lon: number;
+      geometry?:
+        | { kind: "Point"; coord: { lat: number; lon: number } }
+        | { kind: "LineString"; vertices: Array<{ lat: number; lon: number }>; directed: boolean }
+        | { kind: "Polygon"; outer: Array<{ lat: number; lon: number }> };
+      body_text: string;
+      tags: string[];
+      dag_parents: string[];
+      media?: Array<{
+        blob_hash_hex: string;
+        mime_id: number;
+        size_bytes: number;
+        kind: number;
+        capture_day_utc?: number | null;
+        exif_encrypted_hash_hex?: string | null;
+        cover_hash_hex?: string | null;
+        duration_ms?: number | null;
+      }>;
+      header_cbor_hex?: string;
+    } | null;
+    revisions: Array<{
+      revision_id_hex: string;
+      revision_seq: number;
+      author_pk_hex: string;
+      created_ts: number;
+      new_body_text: string | null;
+      new_tags: string[] | null;
+    }>;
+    transcript_count: number;
+  } {
+    return this.rpc({ op: "decode_point_heavy_state", state_hex: stateHex });
+  }
+
+  prepareMediaManifest(input: {
+    kind: number;
+    mimeId: number;
+    totalSizeBytes: number;
+    chunkHashesHex: string[];
+    chunkSizes: number[];
+    coverHashHex?: string | null;
+    captureDayUtc?: number | null;
+    durationMs?: number | null;
+    uploaderPkHex: string;
+    powNonce?: number;
+  }): {
+    blob_hash_hex: string;
+    min_pow_q8: number;
+    pow_challenge_hex: string;
+    signing_bytes_hex: string;
+  } {
+    return this.rpc({
+      op: "prepare_media_manifest",
+      kind: input.kind,
+      mime_id: input.mimeId,
+      total_size_bytes: input.totalSizeBytes,
+      chunk_hashes_hex: input.chunkHashesHex,
+      chunk_sizes: input.chunkSizes,
+      cover_hash_hex: input.coverHashHex ?? null,
+      capture_day_utc: input.captureDayUtc ?? null,
+      duration_ms: input.durationMs ?? null,
+      uploader_pk_hex: input.uploaderPkHex,
+      pow_nonce: input.powNonce ?? null,
+    });
+  }
+
+  finalizeMediaManifest(input: {
+    mediaManifestWasmHex: string;
+    kind: number;
+    mimeId: number;
+    totalSizeBytes: number;
+    chunkHashesHex: string[];
+    chunkSizes: number[];
+    coverHashHex?: string | null;
+    captureDayUtc?: number | null;
+    durationMs?: number | null;
+    uploaderPkHex: string;
+    powNonce: number;
+    sigHex: string;
+  }): {
+    blob_hash_hex: string;
+    params_hex: string;
+    state_hex: string;
+    contract_id: string;
+    contract_key_hex: string;
+  } {
+    return this.rpc({
+      op: "finalize_media_manifest",
+      media_manifest_wasm_hex: input.mediaManifestWasmHex,
+      kind: input.kind,
+      mime_id: input.mimeId,
+      total_size_bytes: input.totalSizeBytes,
+      chunk_hashes_hex: input.chunkHashesHex,
+      chunk_sizes: input.chunkSizes,
+      cover_hash_hex: input.coverHashHex ?? null,
+      capture_day_utc: input.captureDayUtc ?? null,
+      duration_ms: input.durationMs ?? null,
+      uploader_pk_hex: input.uploaderPkHex,
+      pow_nonce: input.powNonce,
+      sig_hex: input.sigHex,
+    });
+  }
+
+  deriveMediaManifestContract(input: {
+    mediaManifestWasmHex: string;
+    blobHashHex: string;
+  }): { contract_id: string; contract_key_hex: string } {
+    return this.rpc({
+      op: "derive_media_manifest_contract",
+      media_manifest_wasm_hex: input.mediaManifestWasmHex,
+      blob_hash_hex: input.blobHashHex,
+    });
+  }
+
+  decodeMediaManifestState(stateHex: string): {
+    blob_hash_hex: string;
+    kind: number;
+    mime_id: number;
+    total_size_bytes: number;
+    chunk_hashes_hex: string[];
+    chunk_sizes: number[];
+    cover_hash_hex: string | null;
+    duration_ms: number | null;
+    uploader_pk_hex: string;
+  } {
+    return this.rpc({ op: "decode_media_manifest_state", state_hex: stateHex });
+  }
+
+  preparePointRevision(input: {
+    layerIdHex: string;
+    targetPointIdHex: string;
+    revisionSeq: number;
+    authorPkHex: string;
+    createdTs: number;
+    vocabIdHex: string;
+    newBodyText: string;
+    secondaryTags: string[];
+    powNonce?: number;
+  }): { pow_challenge_hex: string; signing_bytes_hex: string } {
+    return this.rpc({
+      op: "prepare_point_revision",
+      layer_id_hex: input.layerIdHex,
+      target_point_id_hex: input.targetPointIdHex,
+      revision_seq: input.revisionSeq,
+      author_pk_hex: input.authorPkHex,
+      created_ts: input.createdTs,
+      vocab_id_hex: input.vocabIdHex,
+      new_body_text: input.newBodyText,
+      secondary_tags: input.secondaryTags,
+      pow_nonce: input.powNonce ?? null,
+    });
+  }
+
+  finalizePointRevision(input: {
+    existingStateHex: string;
+    layerIdHex: string;
+    targetPointIdHex: string;
+    layerOwnerPkHex: string;
+    revisionSeq: number;
+    authorPkHex: string;
+    createdTs: number;
+    vocabIdHex: string;
+    newBodyText: string;
+    secondaryTags: string[];
+    floorQ8: number;
+    powNonce: number;
+    sigHex: string;
+  }): { revision_id_hex: string; state_delta_hex: string } {
+    return this.rpc({
+      op: "finalize_point_revision",
+      existing_state_hex: input.existingStateHex,
+      layer_id_hex: input.layerIdHex,
+      target_point_id_hex: input.targetPointIdHex,
+      layer_owner_pk_hex: input.layerOwnerPkHex,
+      revision_seq: input.revisionSeq,
+      author_pk_hex: input.authorPkHex,
+      created_ts: input.createdTs,
+      vocab_id_hex: input.vocabIdHex,
+      new_body_text: input.newBodyText,
+      secondary_tags: input.secondaryTags,
+      floor_q8: input.floorQ8,
+      pow_nonce: input.powNonce,
+      sig_hex: input.sigHex,
     });
   }
 }

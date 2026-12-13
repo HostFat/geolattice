@@ -74,6 +74,9 @@ export function mimeTypeToId(mime: string): number {
   if (m.includes("audio/webm")) return 22;
   if (m.includes("audio/")) return 23;
   if (m.includes("text/plain")) return 30;
+  if (m.includes("video/mp4")) return 40;
+  if (m.includes("video/webm")) return 41;
+  if (m.includes("video/")) return 40;
   return 99;
 }
 
@@ -99,6 +102,10 @@ export function mimeIdToType(id: number): string {
       return "audio/wav";
     case 30:
       return "text/plain";
+    case 40:
+      return "video/mp4";
+    case 41:
+      return "video/webm";
     default:
       return "application/octet-stream";
   }
@@ -1768,7 +1775,10 @@ export class FreenetWsClient {
   }
 
   /** Block 3: Fetch & decode a live `MediaChunkContract v0.2` (returns live bytes or retired tombstone). */
-  async fetchMediaChunk(chunkContractId: string): Promise<{
+  async fetchMediaChunk(
+    chunkContractId: string,
+    timeoutMs = 15_000
+  ): Promise<{
     retired: boolean;
     retirementReason: string | null;
     bytes: Uint8Array | null;
@@ -1780,7 +1790,8 @@ export class FreenetWsClient {
     const resp = await this.sendFrameSerialized(
       req.frame_hex,
       (m) => m.kind === "get_response" && m.contract_id === cid,
-      `get:media-chunk:${cid.slice(0, 8)}`
+      `get:media-chunk:${cid.slice(0, 8)}`,
+      timeoutMs
     );
     const dec = this.wasm.decodeMediaChunkState(String(resp.state_hex ?? ""));
     return {
@@ -2778,5 +2789,602 @@ export class FreenetWsClient {
       map.set(t.target_id_hex, { deboostUnits: t.deboost_units, defendUnits: t.defend_units });
     }
     return map;
+  }
+
+  // =========================================================================
+  // Heavy Layer Protocol: MediaManifestContract (32 MiB), PointHeavyContract (64 KiB + revisions), TileIndexContract
+  // =========================================================================
+
+  /** Upload a multi-chunk media asset (up to 32 MiB = 64 × 512 KiB chunks) via `MediaChunkContract` + `MediaManifestContract`. */
+  async publishMediaManifestAndChunks(
+    layer: CivicLayer,
+    bytes: Uint8Array,
+    mimeType: string,
+    kindNum: number,
+    opts?: {
+      captureDayUtc?: number;
+      coverHashHex?: string;
+      durationMs?: number;
+      onProgress?: (msg: string) => void;
+    }
+  ): Promise<{
+    blobHashHex: string;
+    totalSizeBytes: number;
+    mimeId: number;
+    mimeType: string;
+    manifestContractId: string;
+    manifestKeyHex: string;
+    chunkCount: number;
+    chunkContracts: Record<string, { contractId: string; keyHex: string; mimeType: string }>;
+  }> {
+    if (!this.delegateReady || !this.identityPublicKeyHex) {
+      throw new Error("user-delegate not initialized");
+    }
+    // Use 384 KiB chunks (well under Freenet's ~512 KiB WS/transport frame ceiling including CBOR + bincode headers; 64 × 384 KiB = 24 MiB)
+    const MAX_CHUNK = 384 * 1024;
+    const MAX_TOTAL = 32 * 1024 * 1024;
+    if (bytes.length === 0 || bytes.length > MAX_TOTAL) {
+      throw new Error(`Multi-chunk media size ${(bytes.length / 1024 / 1024).toFixed(2)} MiB out of 1B..=32MiB bounds`);
+    }
+    const chunkCount = Math.ceil(bytes.length / MAX_CHUNK);
+    if (chunkCount > 64) {
+      throw new Error(`Too many chunks (${chunkCount} > 64)`);
+    }
+    const chunkHashesHex: string[] = [];
+    const chunkSizes: number[] = [];
+    const chunkContracts: Record<string, { contractId: string; keyHex: string; mimeType: string }> = {};
+
+    for (let i = 0; i < chunkCount; i++) {
+      const start = i * MAX_CHUNK;
+      const slice = bytes.subarray(start, Math.min(bytes.length, start + MAX_CHUNK));
+      opts?.onProgress?.(
+        `Uploading Heavy media chunk ${i + 1}/${chunkCount} (${(slice.length / 1024).toFixed(0)} KiB)…`
+      );
+      const up = await this.publishMediaChunk(layer, slice, mimeType);
+      chunkHashesHex.push(up.blobHashHex);
+      chunkSizes.push(slice.length);
+      chunkContracts[up.blobHashHex] = {
+        contractId: up.chunkContractId,
+        keyHex: up.chunkKeyHex,
+        mimeType,
+      };
+    }
+
+    const mimeId = mimeTypeToId(mimeType);
+    const uploaderPkHex = this.identityPublicKeyHex;
+    const prep1 = this.wasm.prepareMediaManifest({
+      kind: kindNum,
+      mimeId,
+      totalSizeBytes: bytes.length,
+      chunkHashesHex,
+      chunkSizes,
+      coverHashHex: opts?.coverHashHex ?? null,
+      captureDayUtc: opts?.captureDayUtc ?? null,
+      durationMs: opts?.durationMs ?? null,
+      uploaderPkHex,
+    });
+    opts?.onProgress?.(`Solving 12-bit MediaManifest PoW (${chunkCount} chunks)…`);
+    const powNonce = await solvePowAsync(this.wasm, prep1.pow_challenge_hex, prep1.min_pow_q8);
+    const prep2 = this.wasm.prepareMediaManifest({
+      kind: kindNum,
+      mimeId,
+      totalSizeBytes: bytes.length,
+      chunkHashesHex,
+      chunkSizes,
+      coverHashHex: opts?.coverHashHex ?? null,
+      captureDayUtc: opts?.captureDayUtc ?? null,
+      durationMs: opts?.durationMs ?? null,
+      uploaderPkHex,
+      powNonce,
+    });
+    opts?.onProgress?.("Signing MediaManifestRecord inside user-delegate…");
+    const sig = await this.signWithDelegate(prep2.signing_bytes_hex);
+    const manifestWasmHex = await this.fetchVerifiedContractWasmHex("media-manifest");
+    const fin = this.wasm.finalizeMediaManifest({
+      mediaManifestWasmHex: manifestWasmHex,
+      kind: kindNum,
+      mimeId,
+      totalSizeBytes: bytes.length,
+      chunkHashesHex,
+      chunkSizes,
+      coverHashHex: opts?.coverHashHex ?? null,
+      captureDayUtc: opts?.captureDayUtc ?? null,
+      durationMs: opts?.durationMs ?? null,
+      uploaderPkHex,
+      powNonce,
+      sigHex: sig.signatureHex,
+    });
+    opts?.onProgress?.(`Publishing MediaManifestContract (${fin.contract_id.slice(0, 10)}…)…`);
+    const put = this.wasm.freenetEncodePutContract({
+      wasmHex: manifestWasmHex,
+      paramsHex: fin.params_hex,
+      stateHex: fin.state_hex,
+      subscribe: true,
+    });
+    const resp = await this.sendFrameSerialized(
+      put.frame_hex,
+      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      `put:media-manifest:${put.contract_id.slice(0, 8)}`
+    );
+    return {
+      blobHashHex: fin.blob_hash_hex,
+      totalSizeBytes: bytes.length,
+      mimeId,
+      mimeType,
+      manifestContractId: String(resp.contract_id ?? put.contract_id),
+      manifestKeyHex: fin.contract_key_hex,
+      chunkCount,
+      chunkContracts,
+    };
+  }
+
+  /** Deterministically fetch a `MediaManifestContract` and reassemble all `MediaChunkContract`s (fail-closed if any chunk retired). */
+  async fetchMediaManifestAndReassemble(
+    layer: CivicLayer,
+    blobHashHex: string
+  ): Promise<{
+    retired: boolean;
+    retirementReason?: string;
+    bytes: Uint8Array | null;
+    mimeType: string;
+    chunkCount: number;
+    manifestContractId: string;
+  }> {
+    await this.connect();
+    const manifestWasmHex = await this.fetchVerifiedContractWasmHex("media-manifest");
+    const derived = this.wasm.deriveMediaManifestContract({
+      mediaManifestWasmHex: manifestWasmHex,
+      blobHashHex,
+    });
+    const req = this.wasm.freenetEncodeGetContract(derived.contract_id, false);
+    const resp = await this.sendFrameSerialized(
+      req.frame_hex,
+      (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
+      `get:media-manifest:${derived.contract_id.slice(0, 8)}`,
+      10_000
+    );
+    const dec = this.wasm.decodeMediaManifestState(String(resp.state_hex ?? ""));
+    const mimeType = mimeIdToType(dec.mime_id);
+    const parts: Uint8Array[] = [];
+    let totalLen = 0;
+    for (const chHash of dec.chunk_hashes_hex) {
+      const chBind = await this.deriveMediaChunkBinding(layer, chHash);
+      const ch = await this.fetchMediaChunk(chBind.contractId);
+      if (ch.retired) {
+        return {
+          retired: true,
+          retirementReason: ch.retirementReason ?? "Chunk retired on-chain",
+          bytes: null,
+          mimeType,
+          chunkCount: dec.chunk_hashes_hex.length,
+          manifestContractId: derived.contract_id,
+        };
+      }
+      if (!ch.bytes) {
+        throw new Error(`Missing chunk bytes for ${chHash.slice(0, 12)}…`);
+      }
+      parts.push(ch.bytes);
+      totalLen += ch.bytes.length;
+    }
+    const merged = new Uint8Array(totalLen);
+    let offset = 0;
+    for (const p of parts) {
+      merged.set(p, offset);
+      offset += p.length;
+    }
+    return {
+      retired: false,
+      bytes: merged,
+      mimeType,
+      chunkCount: parts.length,
+      manifestContractId: derived.contract_id,
+    };
+  }
+
+  /** Publish a Heavy feature (up to 64 KiB CBOR) via `PointHeavyContract` + `TileIndexContract`! */
+  async publishHeavyPointAndTile(
+    layer: CivicLayer,
+    pointInput: {
+      lat: number;
+      lon: number;
+      geometry?: PointGeometry;
+      vocabCode?: number;
+      provenance?: ProvenanceTier;
+      createdTs: number;
+      bodyText: string;
+      tags: string[];
+      dagParentsHex: string[];
+      isEvent?: boolean;
+      media?: Array<{
+        blob_hash_hex: string;
+        mime_id: number;
+        size_bytes: number;
+        kind?: number;
+        capture_day_utc?: number | null;
+        exif_encrypted_hash_hex?: string | null;
+        cover_hash_hex?: string | null;
+        duration_ms?: number | null;
+      }>;
+    },
+    onProgress?: (msg: string) => void
+  ): Promise<{
+    pointIdHex: string;
+    authorPkHex: string;
+    pointCellU64: string;
+    epoch: number;
+    shardKey: string;
+    pointHeavyContractId: string;
+    pointHeavyKeyHex: string;
+    tileContractId: string;
+    tileKeyHex: string;
+    headerCborHex: string;
+    cborBytes: number;
+    wasTileUpdate: boolean;
+  }> {
+    if (!this.delegateReady || !this.identityPublicKeyHex) {
+      throw new Error("user-delegate not initialized");
+    }
+    const authorPkHex = this.identityPublicKeyHex;
+    const pointHeavyWasmHex = await this.fetchVerifiedContractWasmHex("point-heavy");
+    const tileIndexWasmHex = await this.fetchVerifiedContractWasmHex("tile-index");
+    const vocabIdHex = this.wasm.blake3Hex(utf8ToHex(`geolattice:vocab:default:v1:${layer.name}`));
+    const geomRpc = pointInput.geometry ? pointGeometryToRpc(pointInput.geometry) : undefined;
+    const centroid = pointInput.geometry
+      ? geometryCentroid(pointInput.geometry)
+      : { lat: pointInput.lat, lon: pointInput.lon };
+    const latE7 = Math.round(centroid.lat * 1e7);
+    const lonE7 = Math.round(centroid.lon * 1e7);
+    const vocabCode = pointInput.vocabCode ?? 1;
+    const provenance = pointInput.provenance ?? 2;
+    const floorQ8 = layer.pointPowFloorQ8;
+    const isEvent = Boolean(pointInput.isEvent);
+
+    const prep1 = this.wasm.prepareHeavyPointForDelegate({
+      layerIdHex: layer.layerId,
+      vocabIdHex,
+      vocabCode,
+      authorPkHex,
+      latE7,
+      lonE7,
+      geometry: geomRpc,
+      createdTs: pointInput.createdTs,
+      provenance,
+      bodyText: pointInput.bodyText,
+      secondaryTags: pointInput.tags,
+      dagParentsHex: pointInput.dagParentsHex,
+      media: pointInput.media,
+      isEvent,
+    });
+    const pointCellU64 = prep1.point_cell_u64;
+    const epoch = layer.raidPowEpoch ?? 0;
+    const shardKey = `${pointCellU64}:${epoch}`;
+
+    onProgress?.(`Solving ${(floorQ8 / 256).toFixed(1)}-bit Heavy point PoW (${prep1.estimated_cbor_bytes} B)…`);
+    const powNonce = await solvePowAsync(this.wasm, prep1.pow_challenge_hex, floorQ8);
+
+    const prep2 = this.wasm.prepareHeavyPointForDelegate({
+      layerIdHex: layer.layerId,
+      vocabIdHex,
+      vocabCode,
+      authorPkHex,
+      latE7,
+      lonE7,
+      geometry: geomRpc,
+      createdTs: pointInput.createdTs,
+      provenance,
+      bodyText: pointInput.bodyText,
+      secondaryTags: pointInput.tags,
+      dagParentsHex: pointInput.dagParentsHex,
+      media: pointInput.media,
+      isEvent,
+      powNonce,
+    });
+    onProgress?.("Signing Heavy PointImmutable inside user-delegate…");
+    const authorSig = await this.signWithDelegate(prep2.signing_bytes_hex);
+
+    const heavyBuilt = this.wasm.prepareHeavyTileSummary({
+      pointHeavyWasmHex,
+      layerIdHex: layer.layerId,
+      layerOwnerPkHex: layer.ownerPk,
+      vocabIdHex,
+      vocabCode,
+      authorPkHex,
+      latE7,
+      lonE7,
+      geometry: geomRpc,
+      createdTs: pointInput.createdTs,
+      provenance,
+      bodyText: pointInput.bodyText,
+      secondaryTags: pointInput.tags,
+      dagParentsHex: pointInput.dagParentsHex,
+      media: pointInput.media,
+      isEvent,
+      floorQ8,
+      powNonce,
+      authorSigHex: authorSig.signatureHex,
+    });
+
+    onProgress?.(`Publishing PointHeavyContract (${heavyBuilt.point_heavy_contract_id.slice(0, 10)}…)…`);
+    const putHeavy = this.wasm.freenetEncodePutContract({
+      wasmHex: pointHeavyWasmHex,
+      paramsHex: heavyBuilt.point_heavy_params_hex,
+      stateHex: heavyBuilt.point_heavy_state_hex,
+      subscribe: true,
+    });
+    const respHeavy = await this.sendFrameSerialized(
+      putHeavy.frame_hex,
+      (m) => m.kind === "put_response" && m.contract_id === putHeavy.contract_id,
+      `put:point-heavy:${putHeavy.contract_id.slice(0, 8)}`
+    );
+
+    onProgress?.("Signing compact TilePointSummary inside user-delegate…");
+    const tileSig = await this.signWithDelegate(heavyBuilt.tile_signing_bytes_hex);
+    const tileBuilt = this.wasm.finalizeTileIndexDelta({
+      tileIndexWasmHex,
+      layerIdHex: layer.layerId,
+      h3CellU64: pointCellU64,
+      epoch,
+      floorQ8,
+      headerCborHex: heavyBuilt.header_cbor_hex,
+      centroidLatE7: heavyBuilt.centroid_lat_e7,
+      centroidLonE7: heavyBuilt.centroid_lon_e7,
+      geomBit: heavyBuilt.geom_bit,
+      mediaCount: heavyBuilt.media_count,
+      hasVideo: heavyBuilt.has_video,
+      coverHashHex: heavyBuilt.cover_hash_hex,
+      indexSigHex: tileSig.signatureHex,
+    });
+
+    const existingTile = layer.freenetTileIndices?.[shardKey];
+    let wasTileUpdate = false;
+    let tileContractId = tileBuilt.tile_contract_id;
+    let tileKeyHex = tileBuilt.tile_contract_key_hex;
+    if (existingTile) {
+      try {
+        onProgress?.(`Updating TileIndexContract shard ${pointCellU64.slice(-6)}…`);
+        const upd = this.wasm.freenetEncodeUpdateContract(existingTile.keyHex, tileBuilt.tile_delta_hex);
+        await this.sendFrameSerialized(
+          upd.frame_hex,
+          (m) => m.kind === "update_response" && m.contract_id === existingTile.contractId,
+          `update:tile-index:${existingTile.contractId.slice(0, 8)}`
+        );
+        wasTileUpdate = true;
+        tileContractId = existingTile.contractId;
+        tileKeyHex = existingTile.keyHex;
+      } catch {
+        // fallback to PUT
+      }
+    }
+    if (!wasTileUpdate) {
+      onProgress?.(`Publishing TileIndexContract shard ${pointCellU64.slice(-6)}…`);
+      const putTile = this.wasm.freenetEncodePutContract({
+        wasmHex: tileIndexWasmHex,
+        paramsHex: tileBuilt.tile_params_hex,
+        stateHex: tileBuilt.tile_delta_hex,
+        subscribe: true,
+      });
+      const respTile = await this.sendFrameSerialized(
+        putTile.frame_hex,
+        (m) => m.kind === "put_response" && m.contract_id === putTile.contract_id,
+        `put:tile-index:${putTile.contract_id.slice(0, 8)}`
+      );
+      tileContractId = String(respTile.contract_id ?? putTile.contract_id);
+      tileKeyHex = putTile.contract_key_hex;
+    }
+
+    return {
+      pointIdHex: heavyBuilt.point_id_hex,
+      authorPkHex,
+      pointCellU64,
+      epoch,
+      shardKey,
+      pointHeavyContractId: String(respHeavy.contract_id ?? putHeavy.contract_id),
+      pointHeavyKeyHex: heavyBuilt.point_heavy_contract_key_hex,
+      tileContractId,
+      tileKeyHex,
+      headerCborHex: heavyBuilt.header_cbor_hex,
+      cborBytes: heavyBuilt.cbor_bytes,
+      wasTileUpdate,
+    };
+  }
+
+  /** Fetch compact `TilePointSummary` pins for a Heavy layer shard without downloading heavy bodies! */
+  async discoverTileIndexPoints(
+    layer: CivicLayer,
+    h3CellU64: string,
+    epoch: number,
+    floorQ8: number
+  ): Promise<{ tileContractId: string; tileKeyHex: string; points: CivicPoint[] }> {
+    await this.connect();
+    const tileIndexWasmHex = await this.fetchVerifiedContractWasmHex("tile-index");
+    const derived = this.wasm.deriveTileIndexContract({
+      tileIndexWasmHex,
+      layerIdHex: layer.layerId,
+      h3CellU64,
+      epoch,
+      floorQ8,
+    });
+    const req = this.wasm.freenetEncodeGetContract(derived.contract_id, true);
+    const resp = await this.sendFrameSerialized(
+      req.frame_hex,
+      (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
+      `get:tile-index:${derived.contract_id.slice(0, 8)}`,
+      5_000
+    );
+    const dec = this.wasm.decodeTileIndexState(String(resp.state_hex ?? ""));
+    const points: CivicPoint[] = dec.points.map((s) => ({
+      pointId: s.point_id_hex,
+      layerId: s.layer_id_hex,
+      authorPk: s.author_pk_hex,
+      authorLabel: `pk:${s.author_pk_hex.slice(0, 8)}`,
+      createdTs: s.created_ts,
+      vocabCode: s.vocab_code,
+      categoryLabel: `${VOCAB_LABELS[s.vocab_code] ?? "Heavy Entry"}${s.media_count > 0 ? ` (${s.media_count} media)` : ""}`,
+      provenance: Math.max(0, Math.min(4, s.provenance)) as ProvenanceTier,
+      isEvent: s.has_video,
+      geometry: { kind: "Point", coord: { lat: s.lat, lon: s.lon } },
+      bodyText: "Tap to lazy-load full Heavy record from PointHeavyContract…",
+      tags: ["freenet-p2p", "heavy-tile"],
+      dagParents: s.dag_parents,
+      countersigns: 0,
+      disputes: 0,
+      media: [],
+      freenetBucketContractId: derived.contract_id,
+      headerCborHex: s.header_cbor_hex,
+      heavyBodyLoaded: false,
+    }));
+    return {
+      tileContractId: derived.contract_id,
+      tileKeyHex: derived.contract_key_hex,
+      points,
+    };
+  }
+
+  /** Lazy-fetch full `PointHeavyContract` (64 KiB body, full geometry, multi-chunk media refs, revisions). */
+  async fetchPointHeavyDetails(
+    layer: CivicLayer,
+    pointIdHex: string,
+    isEventHint = false
+  ): Promise<{
+    point: CivicPoint;
+    contractId: string;
+    contractKeyHex: string;
+    stateHex: string;
+    isEvent: boolean;
+  }> {
+    await this.connect();
+    const pointHeavyWasmHex = await this.fetchVerifiedContractWasmHex("point-heavy");
+    const floorQ8 = layer.pointPowFloorQ8;
+    const tryFlags = isEventHint ? [true, false] : [false, true];
+    let lastErr: Error | null = null;
+    for (const isEvent of tryFlags) {
+      try {
+        const derived = this.wasm.derivePointHeavyContract({
+          pointHeavyWasmHex,
+          layerIdHex: layer.layerId,
+          pointIdHex,
+          layerOwnerPkHex: layer.ownerPk,
+          isEvent,
+          floorQ8,
+        });
+        const req = this.wasm.freenetEncodeGetContract(derived.contract_id, true);
+        const resp = await this.sendFrameSerialized(
+          req.frame_hex,
+          (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
+          `get:point-heavy:${derived.contract_id.slice(0, 8)}`,
+          6_000
+        );
+        const stateHex = String(resp.state_hex ?? "");
+        const dec = this.wasm.decodePointHeavyState(stateHex);
+        if (!dec.point) throw new Error("Empty PointHeavyState");
+        const civic = decodedBucketPointToCivic(
+          dec.point,
+          derived.contract_id,
+          layer.freenetMediaContracts,
+          layer.pqExifEnvelopes
+        );
+        civic.isEvent = isEvent;
+        civic.freenetPointHeavyContractId = derived.contract_id;
+        civic.freenetPointHeavyKeyHex = derived.contract_key_hex;
+        civic.heavyBodyLoaded = true;
+        civic.revisions = dec.revisions.map((r) => ({
+          revisionId: r.revision_id_hex,
+          revisionSeq: r.revision_seq,
+          authorPk: r.author_pk_hex,
+          createdTs: r.created_ts,
+          bodyText: r.new_body_text ?? undefined,
+          tags: r.new_tags ?? undefined,
+        }));
+        // Mark attachments > 512 KiB or video/manifest refs as multi-chunk manifests
+        for (const m of civic.media) {
+          if (m.sizeBytes > 512 * 1024 || m.kind === "Video" || !layer.freenetMediaContracts?.[m.blobHash]) {
+            m.isMultiChunkManifest = m.sizeBytes > 512 * 1024 || m.kind === "Video";
+          }
+        }
+        return {
+          point: civic,
+          contractId: derived.contract_id,
+          contractKeyHex: derived.contract_key_hex,
+          stateHex,
+          isEvent,
+        };
+      } catch (err) {
+        lastErr = err as Error;
+      }
+    }
+    throw lastErr ?? new Error("PointHeavyContract not found");
+  }
+
+  /** Author appends a delegate-signed + PoW `PointRevision` to a live `PointHeavyContract`! */
+  async publishHeavyPointRevision(
+    layer: CivicLayer,
+    pt: CivicPoint,
+    newBodyText: string,
+    onProgress?: (msg: string) => void
+  ): Promise<{ revisionIdHex: string; revisionSeq: number; contractId: string }> {
+    if (!this.delegateReady || !this.identityPublicKeyHex) {
+      throw new Error("user-delegate not initialized");
+    }
+    const authorPkHex = this.identityPublicKeyHex;
+    onProgress?.("Fetching latest PointHeavyContract state…");
+    const live = await this.fetchPointHeavyDetails(layer, pt.pointId, pt.isEvent);
+    const nextSeq =
+      (live.point.revisions?.reduce((mx, r) => Math.max(mx, r.revisionSeq), 0) ?? 0) + 1;
+    const vocabIdHex = this.wasm.blake3Hex(utf8ToHex(`geolattice:vocab:default:v1:${layer.name}`));
+    const nowTs = Math.floor(Date.now() / 1000);
+    const floorQ8 = layer.pointPowFloorQ8;
+
+    const prep1 = this.wasm.preparePointRevision({
+      layerIdHex: layer.layerId,
+      targetPointIdHex: pt.pointId,
+      revisionSeq: nextSeq,
+      authorPkHex,
+      createdTs: nowTs,
+      vocabIdHex,
+      newBodyText,
+      secondaryTags: pt.tags,
+    });
+    onProgress?.(`Solving ${(floorQ8 / 256).toFixed(1)}-bit PointRevision PoW (seq=${nextSeq})…`);
+    const powNonce = await solvePowAsync(this.wasm, prep1.pow_challenge_hex, floorQ8);
+    const prep2 = this.wasm.preparePointRevision({
+      layerIdHex: layer.layerId,
+      targetPointIdHex: pt.pointId,
+      revisionSeq: nextSeq,
+      authorPkHex,
+      createdTs: nowTs,
+      vocabIdHex,
+      newBodyText,
+      secondaryTags: pt.tags,
+      powNonce,
+    });
+    onProgress?.("Signing PointRevision inside user-delegate…");
+    const sig = await this.signWithDelegate(prep2.signing_bytes_hex);
+    const fin = this.wasm.finalizePointRevision({
+      existingStateHex: live.stateHex,
+      layerIdHex: layer.layerId,
+      targetPointIdHex: pt.pointId,
+      layerOwnerPkHex: layer.ownerPk,
+      revisionSeq: nextSeq,
+      authorPkHex,
+      createdTs: nowTs,
+      vocabIdHex,
+      newBodyText,
+      secondaryTags: pt.tags,
+      floorQ8,
+      powNonce,
+      sigHex: sig.signatureHex,
+    });
+    onProgress?.(`Updating PointHeavyContract (${live.contractId.slice(0, 10)}…)…`);
+    const upd = this.wasm.freenetEncodeUpdateContract(live.contractKeyHex, fin.state_delta_hex);
+    await this.sendFrameSerialized(
+      upd.frame_hex,
+      (m) => m.kind === "update_response" && m.contract_id === live.contractId,
+      `update:point-heavy-rev:${live.contractId.slice(0, 8)}`
+    );
+    return {
+      revisionIdHex: fin.revision_id_hex,
+      revisionSeq: nextSeq,
+      contractId: live.contractId,
+    };
   }
 }
