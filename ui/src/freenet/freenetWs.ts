@@ -495,6 +495,7 @@ export class FreenetWsClient {
     creatorPkHex: string;
     creationPowBits: number;
     initialCanarySeq: number;
+    genesisCborHex: string;
   }> {
     if (!this.delegateReady || !this.identityPublicKeyHex) {
       throw new Error("user-delegate not initialized");
@@ -620,6 +621,7 @@ export class FreenetWsClient {
       creatorPkHex,
       creationPowBits: minCreationPowQ8 / 256,
       initialCanarySeq: 1,
+      genesisCborHex: fin.genesis_cbor_hex,
     };
   }
 
@@ -1107,5 +1109,440 @@ export class FreenetWsClient {
       decodedModFilter,
       decodedMediaChunk,
     };
+  }
+
+  /** Pre-check MAX_LIGHT_POINT_BYTES (4096 B) BEFORE uploading any MediaChunk (prevents orphan chunks!). */
+  precheckPointSize(
+    layer: CivicLayer,
+    pointInput: {
+      lat: number;
+      lon: number;
+      createdTs: number;
+      bodyText: string;
+      tags: string[];
+      dagParentsHex: string[];
+      hasMediaPlaceholder?: boolean;
+    }
+  ): { estimatedCborBytes: number; pointCellU64: string } {
+    const authorPkHex = this.identityPublicKeyHex ?? "00".repeat(32);
+    const vocabIdHex = this.wasm.blake3Hex(utf8ToHex(`geolattice:vocab:default:v1:${layer.name}`));
+    const placeholderMedia = pointInput.hasMediaPlaceholder
+      ? [
+          {
+            blob_hash_hex: "aa".repeat(32),
+            mime_id: 1,
+            size_bytes: 1024,
+            kind: 0,
+            capture_day_utc: Math.floor(pointInput.createdTs / 86_400),
+          },
+        ]
+      : [];
+    const prep = this.wasm.preparePointForDelegate({
+      layerIdHex: layer.layerId,
+      vocabIdHex,
+      vocabCode: 1,
+      authorPkHex,
+      latE7: Math.round(pointInput.lat * 1e7),
+      lonE7: Math.round(pointInput.lon * 1e7),
+      createdTs: pointInput.createdTs,
+      provenance: 2,
+      bodyText: pointInput.bodyText,
+      secondaryTags: pointInput.tags,
+      dagParentsHex: pointInput.dagParentsHex,
+      media: placeholderMedia,
+    });
+    return {
+      estimatedCborBytes: prep.estimated_cbor_bytes,
+      pointCellU64: prep.point_cell_u64,
+    };
+  }
+
+  /** Deterministically derive `MediaChunkContract v0.2` address from `(blobHash, layer)` — works for ANY third-party reader! */
+  async deriveMediaChunkBinding(
+    layer: CivicLayer,
+    blobHashHex: string
+  ): Promise<{ contractId: string; keyHex: string }> {
+    const mediaWasmHex = await this.fetchVerifiedContractWasmHex("media-chunk");
+    const derived = this.wasm.deriveMediaChunkContract({
+      mediaChunkWasmHex: mediaWasmHex,
+      blobHashHex,
+      layerIdHex: layer.layerId,
+      layerOwnerPkHex: layer.ownerPk,
+      safetyModQuorum: layer.presidio?.safetyModQuorum ?? 1,
+    });
+    return { contractId: derived.contract_id, keyHex: derived.contract_key_hex };
+  }
+
+  /** Register a geographic `(cell, epoch, floor)` SpatialBucket shard in public `ShardManifestContract v0.2`. */
+  async registerActiveShardInManifest(
+    layer: CivicLayer,
+    cellU64: string,
+    epoch: number,
+    floorQ8: number
+  ): Promise<{ manifestContractId: string; manifestKeyHex: string; entryIdHex: string }> {
+    if (!this.delegateReady || !this.identityPublicKeyHex) {
+      throw new Error("user-delegate not initialized");
+    }
+    const declarerPkHex = this.identityPublicKeyHex;
+    const manifestWasmHex = await this.fetchVerifiedContractWasmHex("shard-manifest");
+    const prep1 = this.wasm.prepareActiveShardEntry({
+      layerIdHex: layer.layerId,
+      cellU64,
+      epoch,
+      floorQ8,
+      declarerPkHex,
+    });
+    const powNonce = await solvePowAsync(this.wasm, prep1.pow_challenge_hex, prep1.min_pow_q8);
+    const prep2 = this.wasm.prepareActiveShardEntry({
+      layerIdHex: layer.layerId,
+      cellU64,
+      epoch,
+      floorQ8,
+      declarerPkHex,
+      powNonce,
+    });
+    const sig = await this.signWithDelegate(prep2.signing_bytes_hex);
+    const fin = this.wasm.finalizeActiveShardManifest({
+      layerIdHex: layer.layerId,
+      cellU64,
+      epoch,
+      floorQ8,
+      declarerPkHex,
+      powNonce,
+      sigHex: sig.signatureHex,
+    });
+    const derived = this.wasm.deriveShardManifestContract({
+      shardManifestWasmHex: manifestWasmHex,
+      layerIdHex: layer.layerId,
+    });
+
+    if (layer.freenetShardManifestContractId && layer.freenetShardManifestKeyHex) {
+      try {
+        const upd = this.wasm.freenetEncodeUpdateContract(
+          layer.freenetShardManifestKeyHex,
+          fin.state_delta_hex
+        );
+        await this.sendFrameSerialized(
+          upd.frame_hex,
+          (m) => m.kind === "update_response" && m.contract_id === layer.freenetShardManifestContractId,
+          `update:shard-manifest:${derived.contract_id.slice(0, 8)}`
+        );
+        return {
+          manifestContractId: derived.contract_id,
+          manifestKeyHex: derived.contract_key_hex,
+          entryIdHex: fin.entry_id_hex,
+        };
+      } catch {
+        // fallback to PUT (creates or CRDT-merges)
+      }
+    }
+
+    const put = this.wasm.freenetEncodePutContract({
+      wasmHex: manifestWasmHex,
+      paramsHex: fin.params_hex,
+      stateHex: fin.state_delta_hex,
+      subscribe: true,
+    });
+    const resp = await this.sendFrameSerialized(
+      put.frame_hex,
+      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      `put:shard-manifest:${put.contract_id.slice(0, 8)}`
+    );
+    return {
+      manifestContractId: String(resp.contract_id ?? put.contract_id),
+      manifestKeyHex: put.contract_key_hex,
+      entryIdHex: fin.entry_id_hex,
+    };
+  }
+
+  /** Discover ALL public geographic SpatialBucket shards for `layer` directly from `ShardManifestContract v0.2`! */
+  async discoverShardsFromManifest(layer: CivicLayer): Promise<{
+    manifestContractId: string;
+    manifestKeyHex: string;
+    buckets: Record<string, { contractId: string; keyHex: string; cell: string; epoch: number }>;
+  }> {
+    await this.connect();
+    const manifestWasmHex = await this.fetchVerifiedContractWasmHex("shard-manifest");
+    const bucketWasmHex = await this.fetchVerifiedContractWasmHex("spatial-bucket");
+    const derived = this.wasm.deriveShardManifestContract({
+      shardManifestWasmHex: manifestWasmHex,
+      layerIdHex: layer.layerId,
+    });
+    const req = this.wasm.freenetEncodeGetContract(derived.contract_id, true);
+    const resp = await this.sendFrameSerialized(
+      req.frame_hex,
+      (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
+      `get:shard-manifest:${derived.contract_id.slice(0, 8)}`,
+      4_000
+    );
+    const decoded = this.wasm.decodeShardManifestState(String(resp.state_hex ?? ""));
+    const buckets: Record<string, { contractId: string; keyHex: string; cell: string; epoch: number }> = {};
+    for (const s of decoded.active_shards) {
+      const b = this.wasm.deriveSpatialBucketContract({
+        spatialBucketWasmHex: bucketWasmHex,
+        layerIdHex: layer.layerId,
+        h3CellU64: s.cell_u64,
+        epoch: s.epoch,
+        floorQ8: s.floor_q8,
+        layerOwnerPkHex: layer.ownerPk,
+      });
+      buckets[`${s.cell_u64}:${s.epoch}`] = {
+        contractId: b.contract_id,
+        keyHex: b.contract_key_hex,
+        cell: s.cell_u64,
+        epoch: s.epoch,
+      };
+    }
+    return {
+      manifestContractId: derived.contract_id,
+      manifestKeyHex: derived.contract_key_hex,
+      buckets,
+    };
+  }
+
+  /** Announce a published layer into the public ownerless `LdiAnnounceContract` so other users discover it! */
+  async announceLayerToLdi(
+    layer: CivicLayer,
+    genesisCborHex: string,
+    nowTs: number
+  ): Promise<{ ldiContractId: string; ldiKeyHex: string; recordCborHex: string }> {
+    if (!this.delegateReady || !this.identityPublicKeyHex) {
+      throw new Error("user-delegate not initialized");
+    }
+    const ldiWasmHex = await this.fetchVerifiedContractWasmHex("ldi-announce");
+    const declaredDay = Math.floor(nowTs / 86_400);
+    const seq = Math.max(1, (layer.ownerCanarySeq ?? 0) + 1);
+    const prep1 = this.wasm.prepareLdiAnnounce({
+      genesisCborHex,
+      epoch: 0,
+      seq,
+      signerPkHex: this.identityPublicKeyHex,
+      declaredDay,
+      ptBucket: Math.min(255, Math.max(1, layer.points.length)),
+      contribBucket: 1,
+    });
+    const entrySig = await this.signWithDelegate(prep1.signing_bytes_hex);
+    const prep2 = this.wasm.prepareLdiAnnounce({
+      genesisCborHex,
+      epoch: 0,
+      seq,
+      signerPkHex: this.identityPublicKeyHex,
+      declaredDay,
+      ptBucket: Math.min(255, Math.max(1, layer.points.length)),
+      contribBucket: 1,
+      entrySigHex: entrySig.signatureHex,
+    });
+    const updatePowNonce = await solvePowAsync(
+      this.wasm,
+      prep2.update_pow_challenge_hex,
+      prep2.min_update_pow_q8
+    );
+    const fin = this.wasm.finalizeLdiAnnounce({
+      genesisCborHex,
+      epoch: 0,
+      seq,
+      signerPkHex: this.identityPublicKeyHex,
+      declaredDay,
+      ptBucket: Math.min(255, Math.max(1, layer.points.length)),
+      contribBucket: 1,
+      entrySigHex: entrySig.signatureHex,
+      updatePowNonce,
+    });
+    const put = this.wasm.freenetEncodePutContract({
+      wasmHex: ldiWasmHex,
+      paramsHex: fin.params_hex,
+      stateHex: fin.state_delta_hex,
+      subscribe: true,
+    });
+    const resp = await this.sendFrameSerialized(
+      put.frame_hex,
+      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      `put:ldi:${put.contract_id.slice(0, 8)}`
+    );
+    return {
+      ldiContractId: String(resp.contract_id ?? put.contract_id),
+      ldiKeyHex: put.contract_key_hex,
+      recordCborHex: fin.record_cbor_hex,
+    };
+  }
+
+  /** Discover layers published by ANY user from a public `LdiAnnounceContract(tier, centerLat, centerLon)`! */
+  async discoverLayersFromLdi(
+    tier: 0 | 1 | 2 | 3,
+    centerLat: number,
+    centerLon: number,
+    cellOverride?: string
+  ): Promise<{
+    ldiContractId: string;
+    ldiKeyHex: string;
+    layers: CivicLayer[];
+  }> {
+    await this.connect();
+    const ldiWasmHex = await this.fetchVerifiedContractWasmHex("ldi-announce");
+    const layerWasmHex = await this.fetchVerifiedContractWasmHex("layer");
+    const derived = this.wasm.deriveLdiAnnounceContract({
+      ldiWasmHex,
+      tier,
+      centerLatE7: Math.round(centerLat * 1e7),
+      centerLonE7: Math.round(centerLon * 1e7),
+      cellU64Override: cellOverride,
+      epoch: 0,
+    });
+    const req = this.wasm.freenetEncodeGetContract(derived.contract_id, true);
+    const resp = await this.sendFrameSerialized(
+      req.frame_hex,
+      (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
+      `get:ldi:${derived.contract_id.slice(0, 8)}`,
+      3_500
+    );
+    const dec = this.wasm.decodeLdiAnnounceState(String(resp.state_hex ?? ""), layerWasmHex);
+    const tierNames = ["Global", "Res0", "Res1", "Res2"];
+    const discovered: CivicLayer[] = dec.entries
+      .filter((e) => e.status === 0)
+      .map((e) => ({
+        layerId: e.layer_id_hex,
+        name: `Freenet Layer ${e.layer_id_hex.slice(0, 8)}… (${tierNames[e.tier] ?? "Res2"} · ${e.area_km2.toFixed(0)} km²)`,
+        description: `Discovered live from Freenet LDI (${derived.contract_id.slice(0, 12)}…) · owner pk:${e.creator_pk_hex.slice(0, 10)}…`,
+        weightClass: e.weight_class,
+        ldiTier: e.tier as 0 | 1 | 2 | 3,
+        areaKm2: Math.max(1, e.area_km2),
+        pointPowFloorQ8: e.point_pow_floor_q8,
+        ownerPk: e.creator_pk_hex,
+        ownerCanaryTs: Math.floor(Date.now() / 1000),
+        ownerCanaryCadenceDays: 14,
+        parentSnapshotTips: [],
+        recentArrivals: 1,
+        center: { lat: e.center_lat, lon: e.center_lon },
+        defaultZoom: e.tier === 3 ? 12 : e.tier === 2 ? 7 : 4,
+        points: [],
+        modEvents: [],
+        vitality: {
+          layerVotes: e.vitality_score,
+          pointConfirmations: 0,
+          favoritePings: 0,
+          lastPingTs: Math.floor(Date.now() / 1000),
+        },
+        freenetLayerContractId: e.layer_contract_id ?? undefined,
+        freenetLayerKeyHex: e.layer_contract_key_hex ?? undefined,
+        freenetH3Cell: e.cell_u64,
+        freenetLdiContractId: derived.contract_id,
+        freenetLdiKeyHex: derived.contract_key_hex,
+        freenetLdiRecordCborHex: e.record_cbor_hex,
+        discoveredFromLdi: true,
+      }));
+    return {
+      ldiContractId: derived.contract_id,
+      ldiKeyHex: derived.contract_key_hex,
+      layers: discovered,
+    };
+  }
+
+  /** Publish a live Evergreen `VitalityPing` PoW (`LayerVote`/`PointStillValid`/`FavoritePing`) to `LdiAnnounceContract`. */
+  async publishLdiVitalityPing(
+    layer: CivicLayer,
+    kind: 1 | 2 | 3,
+    nowTs: number
+  ): Promise<{ weight: number; ldiContractId: string }> {
+    if (!this.connected || !layer.freenetLdiContractId || !layer.freenetLdiKeyHex || !layer.freenetLdiRecordCborHex) {
+      throw new Error("Layer is not announced in live LDI yet");
+    }
+    const epoch72h = Math.floor(nowTs / (72 * 3600));
+    const seedTag = this.wasm.blake3Hex(
+      utf8ToHex(`vitality:${this.identityPublicKeyHex ?? "anon"}:${layer.layerId}:${epoch72h}`)
+    );
+    const authorTagHex = seedTag.slice(0, 32); // 16 bytes
+    const prep = this.wasm.buildLdiVitalityPing({
+      recordCborHex: layer.freenetLdiRecordCborHex,
+      layerIdHex: layer.layerId,
+      epoch72h,
+      kind,
+      authorTagHex,
+    });
+    const nonce = await solvePowAsync(
+      this.wasm,
+      prep.pow_challenge_hex!,
+      prep.min_pow_q8!
+    );
+    const fin = this.wasm.buildLdiVitalityPing({
+      recordCborHex: layer.freenetLdiRecordCborHex,
+      layerIdHex: layer.layerId,
+      epoch72h,
+      kind,
+      authorTagHex,
+      powNonce: nonce,
+    });
+    const upd = this.wasm.freenetEncodeUpdateContract(layer.freenetLdiKeyHex, fin.state_delta_hex!);
+    await this.sendFrameSerialized(
+      upd.frame_hex,
+      (m) => m.kind === "update_response" && m.contract_id === layer.freenetLdiContractId,
+      `update:vitality:${layer.freenetLdiContractId.slice(0, 8)}`
+    );
+    return { weight: fin.weight ?? 1, ldiContractId: layer.freenetLdiContractId };
+  }
+
+  /** Publish a live 72-hour epoch `PowSignalBallot` (`Deboost` / `Defend`) to ownerless `PowSignalContract`. */
+  async publishPowSignalBallot(
+    layer: CivicLayer,
+    direction: "Deboost" | "Defend",
+    nowTs: number
+  ): Promise<{ ballotIdHex: string; workUnits: number; signalContractId: string }> {
+    await this.connect();
+    const signalWasmHex = await this.fetchVerifiedContractWasmHex("pow-signal");
+    const epoch72h = Math.floor(nowTs / (72 * 3600));
+    const dirCode: 1 | 2 = direction === "Deboost" ? 1 : 2;
+    const ballotSalt = Math.floor(Math.random() * 1_000_000_000) + 1;
+    const prep = this.wasm.buildPowSignalBallot({
+      epoch72h,
+      targetLayerIdHex: layer.layerId,
+      direction: dirCode,
+      ballotSalt,
+    });
+    const nonce = await solvePowAsync(this.wasm, prep.pow_challenge_hex!, prep.min_pow_q8!);
+    const fin = this.wasm.buildPowSignalBallot({
+      epoch72h,
+      targetLayerIdHex: layer.layerId,
+      direction: dirCode,
+      ballotSalt,
+      powNonce: nonce,
+    });
+    const put = this.wasm.freenetEncodePutContract({
+      wasmHex: signalWasmHex,
+      paramsHex: fin.params_hex!,
+      stateHex: fin.state_delta_hex!,
+      subscribe: true,
+    });
+    const resp = await this.sendFrameSerialized(
+      put.frame_hex,
+      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      `put:pow-signal:${put.contract_id.slice(0, 8)}`
+    );
+    return {
+      ballotIdHex: fin.ballot_id_hex!,
+      workUnits: fin.work_units ?? 1,
+      signalContractId: String(resp.contract_id ?? put.contract_id),
+    };
+  }
+
+  /** Fetch live 72h `PowSignalContract` Deboost/Defend totals from Freenet. */
+  async fetchPowSignalTotals(
+    nowTs: number
+  ): Promise<Map<string, { deboostUnits: number; defendUnits: number }>> {
+    await this.connect();
+    const signalWasmHex = await this.fetchVerifiedContractWasmHex("pow-signal");
+    const epoch72h = Math.floor(nowTs / (72 * 3600));
+    const derived = this.wasm.derivePowSignalContract({ powSignalWasmHex: signalWasmHex, epoch72h });
+    const req = this.wasm.freenetEncodeGetContract(derived.contract_id, false);
+    const resp = await this.sendFrameSerialized(
+      req.frame_hex,
+      (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
+      `get:pow-signal:${derived.contract_id.slice(0, 8)}`,
+      3_000
+    );
+    const dec = this.wasm.decodePowSignalState(String(resp.state_hex ?? ""), epoch72h);
+    const map = new Map<string, { deboostUnits: number; defendUnits: number }>();
+    for (const t of dec.targets) {
+      map.set(t.target_id_hex, { deboostUnits: t.deboost_units, defendUnits: t.defend_units });
+    }
+    return map;
   }
 }

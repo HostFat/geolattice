@@ -2385,3 +2385,65 @@ pub fn verify_crypto_error_check(e: CryptoError) -> &'static str {
         CryptoError::InvalidSignature => "invalid signature",
     }
 }
+
+/// Public permissionless registration of an active `(cell, epoch)` SpatialBucket shard
+/// inside `ShardManifestContract` v0.2.0 so any third-party reader with `layer_id` can
+/// discover all geographic buckets created by any author without private workspace state.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ActiveShardEntry {
+    pub layer_id: Hash32,
+    pub cell: H3Cell,
+    pub epoch: u32,
+    pub floor_q8: u16,
+    pub declarer_pk: PubKey,
+    pub pow: PowProof,
+    pub sig_algo: u8,
+    pub sig: Sig64,
+}
+
+impl ActiveShardEntry {
+    pub fn pow_challenge(&self) -> Hash32 {
+        let mut w = CanonicalWriter::with_domain(b"geolattice:active-shard-pow:v1");
+        w.write_fixed(self.layer_id.as_bytes());
+        w.write_u64(self.cell);
+        w.write_u32(self.epoch);
+        w.write_u16(self.floor_q8);
+        w.write_fixed(self.declarer_pk.as_bytes());
+        w.hash_blake3()
+    }
+
+    pub fn signing_bytes(&self) -> Vec<u8> {
+        let mut w = CanonicalWriter::with_domain(b"geolattice:active-shard:v1");
+        w.write_fixed(self.pow_challenge().as_bytes());
+        self.pow.write_canonical(&mut w);
+        w.write_u8(self.sig_algo);
+        w.into_bytes()
+    }
+
+    pub fn entry_id(&self) -> Hash32 {
+        let mut w = CanonicalWriter::with_domain(b"geolattice:active-shard-id:v1");
+        w.write_bytes(&self.signing_bytes());
+        w.write_fixed(self.sig.as_bytes());
+        w.hash_blake3()
+    }
+
+    pub fn verify_self(
+        &self,
+        expected_layer_id: &Hash32,
+        min_pow_q8: u16,
+    ) -> Result<(), &'static str> {
+        if &self.layer_id != expected_layer_id {
+            return Err("active shard layer_id mismatch");
+        }
+        if !verify_pow(&self.pow_challenge(), &self.pow, min_pow_q8) {
+            return Err("insufficient active shard PoW");
+        }
+        verify_signature(
+            self.sig_algo,
+            &self.declarer_pk,
+            &self.signing_bytes(),
+            &self.sig,
+        )
+        .map_err(|_| "invalid active shard signature")
+    }
+}

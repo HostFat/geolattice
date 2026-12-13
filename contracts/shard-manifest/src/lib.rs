@@ -9,7 +9,8 @@ use freenet_stdlib::prelude::*;
 use geolattice_common::canonical::{cbor_decode_strict, cbor_encode_canonical, Hash32, PubKey};
 use geolattice_common::summary::BucketSummary;
 use geolattice_common::types::{
-    CompactionAttestation, CompactionRecord, H3Cell, OverflowEpochPointer, SplitRecord,
+    ActiveShardEntry, CompactionAttestation, CompactionRecord, H3Cell, OverflowEpochPointer,
+    SplitRecord,
 };
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +18,7 @@ pub const MAX_COMPACTIONS: usize = 256;
 pub const MAX_ATTESTATIONS: usize = 1_024;
 pub const MAX_OVERFLOWS: usize = 256;
 pub const MAX_SPLITS: usize = 64;
+pub const MAX_ACTIVE_SHARDS: usize = 512;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ShardManifestParams {
@@ -44,6 +46,10 @@ pub struct ShardManifestState {
     pub overflows: BTreeMap<u32, OverflowEpochPointer>,
     /// Deterministic H3 split descriptor per `split_epoch` (tie-break `split_id` min).
     pub splits: BTreeMap<u32, SplitRecord>,
+    /// Public directory of active `(cell, epoch)` SpatialBucket shards for multi-user discovery
+    /// (tie-break `entry_id` min, `keep_first_n(MAX_ACTIVE_SHARDS)` -> exact join-semilattice).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub active_shards: BTreeMap<(H3Cell, u32), ActiveShardEntry>,
 }
 
 fn keep_first_n<K: Ord + Clone, V>(map: &mut BTreeMap<K, V>, max_len: usize) {
@@ -79,6 +85,7 @@ impl ShardManifestState {
             || self.attestations.len() > MAX_ATTESTATIONS
             || self.overflows.len() > MAX_OVERFLOWS
             || self.splits.len() > MAX_SPLITS
+            || self.active_shards.len() > MAX_ACTIVE_SHARDS
         {
             return false;
         }
@@ -131,6 +138,15 @@ impl ShardManifestState {
             }
         }
 
+        for (&(cell, epoch), entry) in &self.active_shards {
+            if entry.cell != cell || entry.epoch != epoch {
+                return false;
+            }
+            if entry.verify_self(&params.layer_id, params.min_pow_q8).is_err() {
+                return false;
+            }
+        }
+
         true
     }
 
@@ -166,6 +182,16 @@ impl ShardManifestState {
             }
         }
         keep_first_n(&mut self.splits, MAX_SPLITS);
+
+        for (k, entry) in other.active_shards {
+            match self.active_shards.get(&k) {
+                Some(existing) if entry.entry_id() >= existing.entry_id() => {}
+                _ => {
+                    self.active_shards.insert(k, entry);
+                }
+            }
+        }
+        keep_first_n(&mut self.active_shards, MAX_ACTIVE_SHARDS);
     }
 
     pub fn summary(&self) -> BucketSummary {
@@ -187,6 +213,13 @@ impl ShardManifestState {
             k[0] = 0x66;
             k[1..5].copy_from_slice(&ep.to_le_bytes());
             items.push((Hash32(k), cbor_encode_canonical(s).unwrap_or_default()));
+        }
+        for (&(cell, epoch), e) in &self.active_shards {
+            let mut k = [0u8; 32];
+            k[0] = 0x77;
+            k[1..9].copy_from_slice(&cell.to_le_bytes());
+            k[9..13].copy_from_slice(&epoch.to_le_bytes());
+            items.push((Hash32(k), cbor_encode_canonical(e).unwrap_or_default()));
         }
         items.sort_by(|a, b| a.0.cmp(&b.0));
         BucketSummary::from_sorted_digests(items.iter().map(|(k, v)| (k, v.as_slice())))
@@ -224,6 +257,15 @@ impl ShardManifestState {
             k[1..5].copy_from_slice(&ep.to_le_bytes());
             if (mask & (1u16 << BucketSummary::bucket_of(&Hash32(k)))) != 0 {
                 delta.splits.insert(ep, s.clone());
+            }
+        }
+        for (&(cell, epoch), e) in &self.active_shards {
+            let mut k = [0u8; 32];
+            k[0] = 0x77;
+            k[1..9].copy_from_slice(&cell.to_le_bytes());
+            k[9..13].copy_from_slice(&epoch.to_le_bytes());
+            if (mask & (1u16 << BucketSummary::bucket_of(&Hash32(k)))) != 0 {
+                delta.active_shards.insert((cell, epoch), e.clone());
             }
         }
         delta

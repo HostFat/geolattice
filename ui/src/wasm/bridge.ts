@@ -396,7 +396,13 @@ export class GeoLatticeWasm {
     parentSnapshotTipsHex: string[];
     powNonce: number;
     creatorSigHex: string;
-  }): { layer_id_hex: string; h3_cell_u64: string; params_hex: string; state_hex: string } {
+  }): {
+    layer_id_hex: string;
+    h3_cell_u64: string;
+    genesis_cbor_hex: string;
+    params_hex: string;
+    state_hex: string;
+  } {
     return this.rpc({
       op: "finalize_layer_contract",
       creator_pk_hex: input.creatorPkHex,
@@ -714,5 +720,301 @@ export class GeoLatticeWasm {
       owner_pk_hex: input.ownerPkHex,
       owner_sig_hex: input.ownerSigHex,
     });
+  }
+
+  deriveMediaChunkContract(input: {
+    mediaChunkWasmHex: string;
+    blobHashHex: string;
+    layerIdHex: string;
+    layerOwnerPkHex: string;
+    safetyModQuorum?: number;
+  }): { contract_id: string; contract_key_hex: string; params_hex: string } {
+    return this.rpc({
+      op: "derive_media_chunk_contract",
+      media_chunk_wasm_hex: input.mediaChunkWasmHex,
+      blob_hash_hex: input.blobHashHex,
+      layer_id_hex: input.layerIdHex,
+      layer_owner_pk_hex: input.layerOwnerPkHex,
+      safety_mod_quorum: input.safetyModQuorum ?? 1,
+    });
+  }
+
+  deriveSpatialBucketContract(input: {
+    spatialBucketWasmHex: string;
+    layerIdHex: string;
+    h3CellU64: string;
+    epoch?: number;
+    floorQ8: number;
+    layerOwnerPkHex: string;
+  }): { contract_id: string; contract_key_hex: string; params_hex: string } {
+    return this.rpc({
+      op: "derive_spatial_bucket_contract",
+      spatial_bucket_wasm_hex: input.spatialBucketWasmHex,
+      layer_id_hex: input.layerIdHex,
+      h3_cell_u64: input.h3CellU64,
+      epoch: input.epoch ?? 0,
+      floor_q8: input.floorQ8,
+      layer_owner_pk_hex: input.layerOwnerPkHex,
+    });
+  }
+
+  deriveShardManifestContract(input: {
+    shardManifestWasmHex: string;
+    layerIdHex: string;
+  }): { contract_id: string; contract_key_hex: string; params_hex: string } {
+    return this.rpc({
+      op: "derive_shard_manifest_contract",
+      shard_manifest_wasm_hex: input.shardManifestWasmHex,
+      layer_id_hex: input.layerIdHex,
+    });
+  }
+
+  prepareActiveShardEntry(input: {
+    layerIdHex: string;
+    cellU64: string;
+    epoch: number;
+    floorQ8: number;
+    declarerPkHex: string;
+    powNonce?: number;
+  }): { pow_challenge_hex: string; signing_bytes_hex: string; min_pow_q8: number } {
+    return this.rpc({
+      op: "prepare_active_shard_entry",
+      layer_id_hex: input.layerIdHex,
+      cell_u64: input.cellU64,
+      epoch: input.epoch,
+      floor_q8: input.floorQ8,
+      declarer_pk_hex: input.declarerPkHex,
+      pow_nonce: input.powNonce ?? null,
+    });
+  }
+
+  finalizeActiveShardManifest(input: {
+    layerIdHex: string;
+    cellU64: string;
+    epoch: number;
+    floorQ8: number;
+    declarerPkHex: string;
+    powNonce: number;
+    sigHex: string;
+  }): { entry_id_hex: string; params_hex: string; state_delta_hex: string } {
+    return this.rpc({
+      op: "finalize_active_shard_manifest",
+      layer_id_hex: input.layerIdHex,
+      cell_u64: input.cellU64,
+      epoch: input.epoch,
+      floor_q8: input.floorQ8,
+      declarer_pk_hex: input.declarerPkHex,
+      pow_nonce: input.powNonce,
+      sig_hex: input.sigHex,
+    });
+  }
+
+  decodeShardManifestState(stateHex: string): {
+    active_shards: Array<{
+      cell_u64: string;
+      epoch: number;
+      floor_q8: number;
+      declarer_pk_hex: string;
+    }>;
+  } {
+    return this.rpc({ op: "decode_shard_manifest_state", state_hex: stateHex });
+  }
+
+  deriveLdiAnnounceContract(input: {
+    ldiWasmHex: string;
+    tier: number;
+    centerLatE7: number;
+    centerLonE7: number;
+    cellU64Override?: string;
+    epoch?: number;
+  }): {
+    contract_id: string;
+    contract_key_hex: string;
+    params_hex: string;
+    cell_u64: string;
+    min_announce_pow_q8: number;
+    min_update_pow_q8: number;
+  } {
+    return this.rpc({
+      op: "derive_ldi_announce_contract",
+      ldi_wasm_hex: input.ldiWasmHex,
+      tier: input.tier,
+      center_lat_e7: Math.round(input.centerLatE7),
+      center_lon_e7: Math.round(input.centerLonE7),
+      cell_u64_override: input.cellU64Override ?? null,
+      epoch: input.epoch ?? 0,
+    });
+  }
+
+  prepareLdiAnnounce(input: {
+    genesisCborHex: string;
+    epoch?: number;
+    seq: number;
+    signerPkHex: string;
+    declaredDay: number;
+    ptBucket?: number;
+    contribBucket?: number;
+    entrySigHex?: string;
+  }): {
+    signing_bytes_hex: string;
+    update_pow_challenge_hex: string;
+    min_update_pow_q8: number;
+    cell_u64: string;
+  } {
+    return this.rpc({
+      op: "prepare_ldi_announce",
+      genesis_cbor_hex: input.genesisCborHex,
+      epoch: input.epoch ?? 0,
+      seq: input.seq,
+      signer_pk_hex: input.signerPkHex,
+      declared_day: input.declaredDay,
+      pt_bucket: input.ptBucket ?? 1,
+      contrib_bucket: input.contribBucket ?? 1,
+      entry_sig_hex: input.entrySigHex ?? null,
+    });
+  }
+
+  finalizeLdiAnnounce(input: {
+    genesisCborHex: string;
+    epoch?: number;
+    seq: number;
+    signerPkHex: string;
+    declaredDay: number;
+    ptBucket?: number;
+    contribBucket?: number;
+    entrySigHex: string;
+    updatePowNonce: number;
+  }): {
+    layer_id_hex: string;
+    record_cbor_hex: string;
+    params_hex: string;
+    state_delta_hex: string;
+  } {
+    return this.rpc({
+      op: "finalize_ldi_announce",
+      genesis_cbor_hex: input.genesisCborHex,
+      epoch: input.epoch ?? 0,
+      seq: input.seq,
+      signer_pk_hex: input.signerPkHex,
+      declared_day: input.declaredDay,
+      pt_bucket: input.ptBucket ?? 1,
+      contrib_bucket: input.contribBucket ?? 1,
+      entry_sig_hex: input.entrySigHex,
+      update_pow_nonce: input.updatePowNonce,
+    });
+  }
+
+  decodeLdiAnnounceState(
+    stateHex: string,
+    layerWasmHex?: string
+  ): {
+    entries: Array<{
+      layer_id_hex: string;
+      creator_pk_hex: string;
+      tier: number;
+      cell_u64: string;
+      area_km2: number;
+      weight_class: "Light" | "Heavy";
+      point_pow_floor_q8: number;
+      seq: number;
+      status: number;
+      vitality_score: number;
+      center_lat: number;
+      center_lon: number;
+      record_cbor_hex: string;
+      layer_contract_id?: string | null;
+      layer_contract_key_hex?: string | null;
+    }>;
+    vitality_ping_count: number;
+  } {
+    return this.rpc({
+      op: "decode_ldi_announce_state",
+      state_hex: stateHex,
+      layer_wasm_hex: layerWasmHex ?? null,
+    });
+  }
+
+  buildLdiVitalityPing(input: {
+    recordCborHex: string;
+    layerIdHex: string;
+    epoch72h: number;
+    kind: number;
+    authorTagHex: string;
+    powNonce?: number;
+  }): {
+    pow_challenge_hex?: string;
+    min_pow_q8?: number;
+    state_delta_hex?: string;
+    weight?: number;
+  } {
+    return this.rpc({
+      op: "build_ldi_vitality_ping",
+      record_cbor_hex: input.recordCborHex,
+      layer_id_hex: input.layerIdHex,
+      epoch_72h: input.epoch72h,
+      kind: input.kind,
+      author_tag_hex: input.authorTagHex,
+      pow_nonce: input.powNonce ?? null,
+    });
+  }
+
+  derivePowSignalContract(input: {
+    powSignalWasmHex: string;
+    epoch72h: number;
+  }): { contract_id: string; contract_key_hex: string; params_hex: string } {
+    return this.rpc({
+      op: "derive_pow_signal_contract",
+      pow_signal_wasm_hex: input.powSignalWasmHex,
+      epoch_72h: input.epoch72h,
+    });
+  }
+
+  buildPowSignalBallot(input: {
+    epoch72h: number;
+    targetLayerIdHex: string;
+    direction: 1 | 2;
+    ballotSalt: number;
+    powNonce?: number;
+  }): {
+    pow_challenge_hex?: string;
+    min_pow_q8?: number;
+    ballot_id_hex?: string;
+    work_units?: number;
+    params_hex?: string;
+    state_delta_hex?: string;
+  } {
+    return this.rpc({
+      op: "build_pow_signal_ballot",
+      epoch_72h: input.epoch72h,
+      target_layer_id_hex: input.targetLayerIdHex,
+      direction: input.direction,
+      ballot_salt: input.ballotSalt,
+      pow_nonce: input.powNonce ?? null,
+    });
+  }
+
+  decodePowSignalState(
+    stateHex: string,
+    epoch72h: number
+  ): {
+    targets: Array<{
+      target_id_hex: string;
+      deboost_units: number;
+      defend_units: number;
+    }>;
+  } {
+    return this.rpc({
+      op: "decode_pow_signal_state",
+      state_hex: stateHex,
+      epoch_72h: epoch72h,
+    });
+  }
+
+  extractExifCaptureDay(imageHex: string): {
+    capture_day_utc: number | null;
+    raw_exif_datetime: string | null;
+    source: "exif_datetime_original" | "none";
+  } {
+    return this.rpc({ op: "extract_exif_capture_day", image_hex: imageHex });
   }
 }

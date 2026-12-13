@@ -21,8 +21,9 @@ use geolattice_common::canonical::{
 use geolattice_common::crypto::{public_key_from_seed, sign_ed25519, SIG_ALGO_ED25519};
 use geolattice_common::delegate_protocol::{DelegateCommand, DelegateReply};
 use geolattice_common::fora_gov::{
-    MediaRetirement, OverlayAction, OverlayCoModCert, PresidioEpochAdvance, PresidioPolicy,
-    RaidPowEpoch, SafetyModDelegation, SafetyModRevocation, MAX_SAFETY_MOD_QUORUM,
+    MediaRetirement, OverlayAction, OverlayCoModCert, PowSignalBallot, PowSignalDirection,
+    PowSignalParams, PowSignalScope, PresidioEpochAdvance, PresidioPolicy, RaidPowEpoch,
+    SafetyModDelegation, SafetyModRevocation, VitalityKind, VitalityPing, MAX_SAFETY_MOD_QUORUM,
 };
 use geolattice_common::media::{
     sanitize_exif, FullExifMetadata, MediaChunkKind, MAX_MEDIA_CHUNK_BYTES,
@@ -38,9 +39,11 @@ use geolattice_common::ranking::{
     QuorumVerdict, RankingConstants,
 };
 use geolattice_common::types::{
-    CoModCert, CoModRevocation, Coord, Geometry, LayerGenesis, MediaKind, MediaRef, ModAction,
-    ModFilterEvent, PointBody, PointHeader, PointImmutable, PowRatchetUpdate, ProvenanceTier,
-    SanitizedExif, SignedOwnerCanary, SuccessionSnapshot, WeightClass, MAX_LIGHT_POINT_BYTES,
+    ActiveShardEntry, AnnounceAuthority, AnnounceEntry, AnnounceRecord, AnnounceStatus, CoModCert,
+    CoModRevocation, CompactionAttestation, CompactionRecord, Coord, CounterClaim, Geometry,
+    LayerGenesis, MediaKind, MediaRef, ModAction, ModFilterEvent, OverflowEpochPointer, PointBody,
+    PointHeader, PointImmutable, PowRatchetUpdate, ProvenanceTier, RankClaim, SanitizedExif,
+    SignedOwnerCanary, SplitRecord, SuccessionSnapshot, WeightClass, MAX_LIGHT_POINT_BYTES,
 };
 use serde::{Deserialize, Serialize};
 
@@ -318,6 +321,135 @@ pub enum RpcRequest {
         reason: String,
         owner_pk_hex: String,
         owner_sig_hex: String,
+    },
+    /// Deterministically derive `MediaChunkContract v0.2` address from `(blob_hash, layer_id, owner_pk, quorum)`
+    /// so ANY third-party user can fetch and display photos attached by other authors without private maps!
+    DeriveMediaChunkContract {
+        media_chunk_wasm_hex: String,
+        blob_hash_hex: String,
+        layer_id_hex: String,
+        layer_owner_pk_hex: String,
+        #[serde(default)]
+        safety_mod_quorum: Option<u8>,
+    },
+    /// Deterministically derive `SpatialBucketContract` address from `(layer_id, cell, epoch, floor, owner_pk)`.
+    DeriveSpatialBucketContract {
+        spatial_bucket_wasm_hex: String,
+        layer_id_hex: String,
+        h3_cell_u64: String,
+        #[serde(default)]
+        epoch: u32,
+        floor_q8: u16,
+        layer_owner_pk_hex: String,
+    },
+    /// Deterministically derive `ShardManifestContract v0.2` address for a `layer_id` (`shard_key=0`).
+    DeriveShardManifestContract {
+        shard_manifest_wasm_hex: String,
+        layer_id_hex: String,
+    },
+    /// Step 1 of registering a geographic bucket shard in public `ShardManifestContract v0.2`.
+    PrepareActiveShardEntry {
+        layer_id_hex: String,
+        cell_u64: String,
+        epoch: u32,
+        floor_q8: u16,
+        declarer_pk_hex: String,
+        #[serde(default)]
+        pow_nonce: Option<u64>,
+    },
+    /// Step 2 of registering a geographic bucket shard in public `ShardManifestContract v0.2`.
+    FinalizeActiveShardManifest {
+        layer_id_hex: String,
+        cell_u64: String,
+        epoch: u32,
+        floor_q8: u16,
+        declarer_pk_hex: String,
+        pow_nonce: u64,
+        sig_hex: String,
+    },
+    /// Decode `ShardManifestState` CBOR into public active geographic shards.
+    DecodeShardManifestState {
+        state_hex: String,
+    },
+    /// Deterministically derive public `LdiAnnounceContract` address for `(tier, cell, epoch=0)`.
+    DeriveLdiAnnounceContract {
+        ldi_wasm_hex: String,
+        tier: u8,
+        center_lat_e7: i32,
+        center_lon_e7: i32,
+        #[serde(default)]
+        cell_u64_override: Option<String>,
+        #[serde(default)]
+        epoch: u32,
+    },
+    /// Step 1 of announcing a layer into public `LdiAnnounceContract`: returns `AnnounceEntry` signing bytes.
+    PrepareLdiAnnounce {
+        genesis_cbor_hex: String,
+        #[serde(default)]
+        epoch: u32,
+        seq: u64,
+        signer_pk_hex: String,
+        declared_day: u32,
+        #[serde(default)]
+        pt_bucket: u8,
+        #[serde(default)]
+        contrib_bucket: u8,
+        #[serde(default)]
+        entry_sig_hex: Option<String>,
+    },
+    /// Step 2 of announcing a layer into public `LdiAnnounceContract`: verifies sig + update PoW and emits params + 1-entry delta.
+    FinalizeLdiAnnounce {
+        genesis_cbor_hex: String,
+        #[serde(default)]
+        epoch: u32,
+        seq: u64,
+        signer_pk_hex: String,
+        declared_day: u32,
+        #[serde(default)]
+        pt_bucket: u8,
+        #[serde(default)]
+        contrib_bucket: u8,
+        entry_sig_hex: String,
+        update_pow_nonce: u64,
+    },
+    /// Decode public `LdiAnnounceState` CBOR into discoverable layers (deriving `LayerContract` IDs if `layer_wasm_hex` is given).
+    DecodeLdiAnnounceState {
+        state_hex: String,
+        #[serde(default)]
+        layer_wasm_hex: Option<String>,
+    },
+    /// Build a 1-ping `LdiAnnounceState` delta (containing the layer's `AnnounceRecord` + `VitalityPing` PoW).
+    BuildLdiVitalityPing {
+        record_cbor_hex: String,
+        layer_id_hex: String,
+        epoch_72h: u32,
+        kind: u8,
+        author_tag_hex: String,
+        #[serde(default)]
+        pow_nonce: Option<u64>,
+    },
+    /// Deterministically derive 72h `PowSignalContract` address (`Deboost` / `Defend`).
+    DerivePowSignalContract {
+        pow_signal_wasm_hex: String,
+        epoch_72h: u32,
+    },
+    /// Build a 1-ballot `PowSignalState` delta (or return challenge before solving PoW).
+    BuildPowSignalBallot {
+        epoch_72h: u32,
+        target_layer_id_hex: String,
+        direction: u8,
+        ballot_salt: u64,
+        #[serde(default)]
+        pow_nonce: Option<u64>,
+    },
+    /// Decode 72h `PowSignalState` CBOR into per-target `deboost_units` / `defend_units`.
+    DecodePowSignalState {
+        state_hex: String,
+        epoch_72h: u32,
+    },
+    /// Parse real JPEG EXIF `DateTimeOriginal` (tag 0x9003) in pure Rust/WASM (honest photo date extraction!).
+    ExtractExifCaptureDay {
+        image_hex: String,
     },
 }
 
@@ -1252,6 +1384,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 point_ratchet_ceiling_q8: u16,
                 q_succession_min: u32,
             }
+            let genesis_cbor = cbor_encode_canonical(&g)?;
             let params = LayerParamsWire {
                 genesis: g,
                 min_creation_pow_q8,
@@ -1278,6 +1411,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             Ok(serde_json::json!({
                 "layer_id_hex": lid.to_hex(),
                 "h3_cell_u64": cell.to_string(),
+                "genesis_cbor_hex": encode_hex(&genesis_cbor),
                 "params_hex": encode_hex(&params_cbor),
                 "state_hex": encode_hex(&state_cbor),
             }))
@@ -1907,7 +2041,876 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 "state_hex": encode_hex(&state_cbor),
             }))
         }
+        RpcRequest::DeriveMediaChunkContract {
+            media_chunk_wasm_hex,
+            blob_hash_hex,
+            layer_id_hex,
+            layer_owner_pk_hex,
+            safety_mod_quorum,
+        } => {
+            let wasm = decode_hex(&media_chunk_wasm_hex).map_err(|e| e.to_string())?;
+            let quorum = safety_mod_quorum.unwrap_or(1);
+            #[derive(Serialize)]
+            struct LayerRetirementBindingWire {
+                layer_id: Hash32,
+                layer_owner_pk: PubKey,
+                safety_mod_quorum: u8,
+            }
+            #[derive(Serialize)]
+            struct MediaChunkParamsWire {
+                expected_hash: Hash32,
+                kind: MediaChunkKind,
+                retirement_authority: Option<LayerRetirementBindingWire>,
+            }
+            let params = MediaChunkParamsWire {
+                expected_hash: parse_hash32(&blob_hash_hex)?,
+                kind: MediaChunkKind::DataChunk,
+                retirement_authority: Some(LayerRetirementBindingWire {
+                    layer_id: parse_hash32(&layer_id_hex)?,
+                    layer_owner_pk: parse_pubkey(&layer_owner_pk_hex)?,
+                    safety_mod_quorum: quorum,
+                }),
+            };
+            let params_cbor = cbor_encode_canonical(&params)?;
+            let (cid, key_hex) = derive_contract_id_and_key(&wasm, &params_cbor)?;
+            Ok(serde_json::json!({
+                "contract_id": cid,
+                "contract_key_hex": key_hex,
+                "params_hex": encode_hex(&params_cbor),
+            }))
+        }
+        RpcRequest::DeriveSpatialBucketContract {
+            spatial_bucket_wasm_hex,
+            layer_id_hex,
+            h3_cell_u64,
+            epoch,
+            floor_q8,
+            layer_owner_pk_hex,
+        } => {
+            let wasm = decode_hex(&spatial_bucket_wasm_hex).map_err(|e| e.to_string())?;
+            let cell: u64 = h3_cell_u64
+                .parse()
+                .map_err(|_| "invalid h3_cell_u64".to_string())?;
+            let mut owners = BTreeSet::new();
+            owners.insert(parse_pubkey(&layer_owner_pk_hex)?);
+            #[derive(Serialize)]
+            struct SpatialBucketParamsWire {
+                layer_id: Hash32,
+                h3_cell: u64,
+                epoch: u32,
+                floor_q8: u16,
+                min_created_ts: u64,
+                owner_set_snapshot: BTreeSet<PubKey>,
+                max_points: u32,
+                max_revisions: u32,
+            }
+            let params = SpatialBucketParamsWire {
+                layer_id: parse_hash32(&layer_id_hex)?,
+                h3_cell: cell,
+                epoch,
+                floor_q8,
+                min_created_ts: 0,
+                owner_set_snapshot: owners,
+                max_points: 360,
+                max_revisions: 180,
+            };
+            let params_cbor = cbor_encode_canonical(&params)?;
+            let (cid, key_hex) = derive_contract_id_and_key(&wasm, &params_cbor)?;
+            Ok(serde_json::json!({
+                "contract_id": cid,
+                "contract_key_hex": key_hex,
+                "params_hex": encode_hex(&params_cbor),
+            }))
+        }
+        RpcRequest::DeriveShardManifestContract {
+            shard_manifest_wasm_hex,
+            layer_id_hex,
+        } => {
+            let wasm = decode_hex(&shard_manifest_wasm_hex).map_err(|e| e.to_string())?;
+            let params_cbor = encode_shard_manifest_params(parse_hash32(&layer_id_hex)?)?;
+            let (cid, key_hex) = derive_contract_id_and_key(&wasm, &params_cbor)?;
+            Ok(serde_json::json!({
+                "contract_id": cid,
+                "contract_key_hex": key_hex,
+                "params_hex": encode_hex(&params_cbor),
+            }))
+        }
+        RpcRequest::PrepareActiveShardEntry {
+            layer_id_hex,
+            cell_u64,
+            epoch,
+            floor_q8,
+            declarer_pk_hex,
+            pow_nonce,
+        } => {
+            let entry = ActiveShardEntry {
+                layer_id: parse_hash32(&layer_id_hex)?,
+                cell: cell_u64.parse().map_err(|_| "invalid cell_u64".to_string())?,
+                epoch,
+                floor_q8,
+                declarer_pk: parse_pubkey(&declarer_pk_hex)?,
+                pow: PowProof {
+                    algo: POW_ALGO_BLAKE3,
+                    nonce: pow_nonce.unwrap_or(0),
+                },
+                sig_algo: SIG_ALGO_ED25519,
+                sig: Sig64::ZERO,
+            };
+            Ok(serde_json::json!({
+                "pow_challenge_hex": entry.pow_challenge().to_hex(),
+                "signing_bytes_hex": encode_hex(&entry.signing_bytes()),
+                "min_pow_q8": 12u16 * 256,
+            }))
+        }
+        RpcRequest::FinalizeActiveShardManifest {
+            layer_id_hex,
+            cell_u64,
+            epoch,
+            floor_q8,
+            declarer_pk_hex,
+            pow_nonce,
+            sig_hex,
+        } => {
+            let layer_id = parse_hash32(&layer_id_hex)?;
+            let cell: u64 = cell_u64.parse().map_err(|_| "invalid cell_u64".to_string())?;
+            let entry = ActiveShardEntry {
+                layer_id,
+                cell,
+                epoch,
+                floor_q8,
+                declarer_pk: parse_pubkey(&declarer_pk_hex)?,
+                pow: PowProof {
+                    algo: POW_ALGO_BLAKE3,
+                    nonce: pow_nonce,
+                },
+                sig_algo: SIG_ALGO_ED25519,
+                sig: parse_sig64(&sig_hex)?,
+            };
+            entry.verify_self(&layer_id, 12 * 256).map_err(|e| e.to_string())?;
+            let eid = entry.entry_id();
+            let params_cbor = encode_shard_manifest_params(layer_id)?;
+            #[derive(Serialize)]
+            struct ShardManifestStateDeltaWire {
+                compactions: BTreeMap<Hash32, ()>,
+                attestations: BTreeMap<Hash32, ()>,
+                overflows: BTreeMap<u32, ()>,
+                splits: BTreeMap<u32, ()>,
+                active_shards: BTreeMap<(u64, u32), ActiveShardEntry>,
+            }
+            let mut active_shards = BTreeMap::new();
+            active_shards.insert((cell, epoch), entry);
+            let state = ShardManifestStateDeltaWire {
+                compactions: BTreeMap::new(),
+                attestations: BTreeMap::new(),
+                overflows: BTreeMap::new(),
+                splits: BTreeMap::new(),
+                active_shards,
+            };
+            let state_cbor = cbor_encode_canonical(&state)?;
+            Ok(serde_json::json!({
+                "entry_id_hex": eid.to_hex(),
+                "params_hex": encode_hex(&params_cbor),
+                "state_delta_hex": encode_hex(&state_cbor),
+            }))
+        }
+        RpcRequest::DecodeShardManifestState { state_hex } => {
+            #[derive(Serialize, Deserialize)]
+            struct ShardManifestStateDec {
+                compactions: BTreeMap<Hash32, CompactionRecord>,
+                attestations: BTreeMap<Hash32, CompactionAttestation>,
+                overflows: BTreeMap<u32, OverflowEpochPointer>,
+                splits: BTreeMap<u32, SplitRecord>,
+                #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+                active_shards: BTreeMap<(u64, u32), ActiveShardEntry>,
+            }
+            let raw = decode_hex(&state_hex).map_err(|e| e.to_string())?;
+            let decoded: ShardManifestStateDec =
+                cbor_decode_strict(&raw).map_err(|e| format!("shard-manifest decode failed: {e}"))?;
+            let shards: Vec<_> = decoded
+                .active_shards
+                .values()
+                .map(|s| {
+                    serde_json::json!({
+                        "cell_u64": s.cell.to_string(),
+                        "epoch": s.epoch,
+                        "floor_q8": s.floor_q8,
+                        "declarer_pk_hex": s.declarer_pk.to_hex(),
+                    })
+                })
+                .collect();
+            Ok(serde_json::json!({
+                "active_shards": shards,
+            }))
+        }
+        RpcRequest::DeriveLdiAnnounceContract {
+            ldi_wasm_hex,
+            tier,
+            center_lat_e7,
+            center_lon_e7,
+            cell_u64_override,
+            epoch,
+        } => {
+            let wasm = decode_hex(&ldi_wasm_hex).map_err(|e| e.to_string())?;
+            let ldi_tier = parse_tier(tier)?;
+            let cell = match cell_u64_override {
+                Some(ref s) if !s.is_empty() => s.parse().map_err(|_| "invalid cell_u64".to_string())?,
+                _ => derive_geo_cell(center_lat_e7, center_lon_e7, ldi_tier),
+            };
+            let min_announce_pow_q8 = ldi_tier_floor_q8(ldi_tier);
+            let params_cbor = encode_ldi_announce_params(ldi_tier, cell, epoch, min_announce_pow_q8)?;
+            let (cid, key_hex) = derive_contract_id_and_key(&wasm, &params_cbor)?;
+            Ok(serde_json::json!({
+                "contract_id": cid,
+                "contract_key_hex": key_hex,
+                "params_hex": encode_hex(&params_cbor),
+                "cell_u64": cell.to_string(),
+                "min_announce_pow_q8": min_announce_pow_q8,
+                "min_update_pow_q8": 12u16 * 256,
+            }))
+        }
+        RpcRequest::PrepareLdiAnnounce {
+            genesis_cbor_hex,
+            epoch,
+            seq,
+            signer_pk_hex,
+            declared_day,
+            pt_bucket,
+            contrib_bucket,
+            entry_sig_hex,
+        } => {
+            let g_bytes = decode_hex(&genesis_cbor_hex).map_err(|e| e.to_string())?;
+            let genesis: LayerGenesis = cbor_decode_strict(&g_bytes).map_err(|e| e.to_string())?;
+            let cell = if genesis.ldi_tier == LdiTier::Global {
+                0
+            } else {
+                *genesis
+                    .zone_cells
+                    .iter()
+                    .next()
+                    .ok_or("genesis has empty zone_cells")?
+            };
+            let entry = AnnounceEntry {
+                tier: genesis.ldi_tier,
+                cell,
+                epoch,
+                layer_id: genesis.layer_id(),
+                weight_class: genesis.weight_class,
+                vocab_root: genesis.vocab_id,
+                seq,
+                status: AnnounceStatus::Active,
+                superseded_by: None,
+                claim: Some(RankClaim {
+                    pt_bucket,
+                    contrib_bucket,
+                    last_activity_day: declared_day,
+                    claimed_at_day: declared_day,
+                }),
+                signer_pk: parse_pubkey(&signer_pk_hex)?,
+                sig_algo: SIG_ALGO_ED25519,
+                sig: match entry_sig_hex {
+                    Some(ref s) if !s.is_empty() => parse_sig64(s)?,
+                    _ => Sig64::ZERO,
+                },
+            };
+            let signing_bytes_hex = encode_hex(&entry.signing_bytes());
+            let rec = AnnounceRecord {
+                entry,
+                genesis,
+                authority: AnnounceAuthority::Creator,
+                update_pow: PowProof {
+                    algo: POW_ALGO_BLAKE3,
+                    nonce: 0,
+                },
+            };
+            Ok(serde_json::json!({
+                "signing_bytes_hex": signing_bytes_hex,
+                "update_pow_challenge_hex": rec.update_pow_challenge().to_hex(),
+                "min_update_pow_q8": 12u16 * 256,
+                "cell_u64": cell.to_string(),
+            }))
+        }
+        RpcRequest::FinalizeLdiAnnounce {
+            genesis_cbor_hex,
+            epoch,
+            seq,
+            signer_pk_hex,
+            declared_day,
+            pt_bucket,
+            contrib_bucket,
+            entry_sig_hex,
+            update_pow_nonce,
+        } => {
+            let g_bytes = decode_hex(&genesis_cbor_hex).map_err(|e| e.to_string())?;
+            let genesis: LayerGenesis = cbor_decode_strict(&g_bytes).map_err(|e| e.to_string())?;
+            let lid = genesis.layer_id();
+            let tier = genesis.ldi_tier;
+            let cell = if tier == LdiTier::Global {
+                0
+            } else {
+                *genesis
+                    .zone_cells
+                    .iter()
+                    .next()
+                    .ok_or("genesis has empty zone_cells")?
+            };
+            let min_announce_pow_q8 = ldi_tier_floor_q8(tier);
+            let entry = AnnounceEntry {
+                tier,
+                cell,
+                epoch,
+                layer_id: lid,
+                weight_class: genesis.weight_class,
+                vocab_root: genesis.vocab_id,
+                seq,
+                status: AnnounceStatus::Active,
+                superseded_by: None,
+                claim: Some(RankClaim {
+                    pt_bucket,
+                    contrib_bucket,
+                    last_activity_day: declared_day,
+                    claimed_at_day: declared_day,
+                }),
+                signer_pk: parse_pubkey(&signer_pk_hex)?,
+                sig_algo: SIG_ALGO_ED25519,
+                sig: parse_sig64(&entry_sig_hex)?,
+            };
+            let rec = AnnounceRecord {
+                entry,
+                genesis,
+                authority: AnnounceAuthority::Creator,
+                update_pow: PowProof {
+                    algo: POW_ALGO_BLAKE3,
+                    nonce: update_pow_nonce,
+                },
+            };
+            rec.verify_self(
+                tier,
+                cell,
+                epoch,
+                0,
+                1,
+                min_announce_pow_q8,
+                12 * 256,
+                32,
+                32,
+            )
+            .map_err(|e| e.to_string())?;
+            let rec_cbor = cbor_encode_canonical(&rec)?;
+            let params_cbor = encode_ldi_announce_params(tier, cell, epoch, min_announce_pow_q8)?;
+            #[derive(Serialize)]
+            struct LdiAnnounceStateDeltaWire {
+                entries: BTreeMap<Hash32, AnnounceRecord>,
+                counter_claims: BTreeMap<(Hash32, PubKey), CounterClaim>,
+            }
+            let mut entries = BTreeMap::new();
+            entries.insert(lid, rec);
+            let state = LdiAnnounceStateDeltaWire {
+                entries,
+                counter_claims: BTreeMap::new(),
+            };
+            let state_cbor = cbor_encode_canonical(&state)?;
+            Ok(serde_json::json!({
+                "layer_id_hex": lid.to_hex(),
+                "record_cbor_hex": encode_hex(&rec_cbor),
+                "params_hex": encode_hex(&params_cbor),
+                "state_delta_hex": encode_hex(&state_cbor),
+            }))
+        }
+        RpcRequest::DecodeLdiAnnounceState {
+            state_hex,
+            layer_wasm_hex,
+        } => {
+            #[derive(Serialize, Deserialize)]
+            struct LdiAnnounceStateDec {
+                entries: BTreeMap<Hash32, AnnounceRecord>,
+                counter_claims: BTreeMap<(Hash32, PubKey), CounterClaim>,
+                #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+                vitality_pings: BTreeMap<(u32, Hash32, [u8; 16]), VitalityPing>,
+            }
+            let raw = decode_hex(&state_hex).map_err(|e| e.to_string())?;
+            let decoded: LdiAnnounceStateDec =
+                cbor_decode_strict(&raw).map_err(|e| format!("ldi-announce decode failed: {e}"))?;
+            let layer_wasm = match layer_wasm_hex {
+                Some(ref h) if !h.is_empty() => Some(decode_hex(h).map_err(|e| e.to_string())?),
+                _ => None,
+            };
+            let cfg = PowCurveConfig::default();
+            let mut out_entries = Vec::with_capacity(decoded.entries.len());
+            for (lid, rec) in &decoded.entries {
+                let mut vitality_score = 0u32;
+                for ((_, ping_lid, _), vp) in &decoded.vitality_pings {
+                    if ping_lid == lid {
+                        vitality_score = vitality_score.saturating_add(vp.kind.weight());
+                    }
+                }
+                let cell = rec.entry.cell;
+                let (center_lat, center_lon) = decode_geo_cell_center(cell, rec.genesis.ldi_tier);
+                let rec_cbor = cbor_encode_canonical(rec)?;
+                let mut layer_contract_id: Option<String> = None;
+                let mut layer_contract_key_hex: Option<String> = None;
+                if let Some(ref lw) = layer_wasm {
+                    #[derive(Serialize)]
+                    struct LayerParamsWire {
+                        genesis: LayerGenesis,
+                        min_creation_pow_q8: u16,
+                        point_ratchet_ceiling_q8: u16,
+                        q_succession_min: u32,
+                    }
+                    let min_pow =
+                        layer_creation_target_q8(rec.genesis.area_km2_e2, rec.genesis.ldi_tier, &cfg);
+                    let lp = LayerParamsWire {
+                        genesis: rec.genesis.clone(),
+                        min_creation_pow_q8: min_pow,
+                        point_ratchet_ceiling_q8: rec.genesis.point_pow_floor_q8.max(21 * 256),
+                        q_succession_min: 32,
+                    };
+                    if let Ok(lp_cbor) = cbor_encode_canonical(&lp) {
+                        if let Ok((cid, khex)) = derive_contract_id_and_key(lw, &lp_cbor) {
+                            layer_contract_id = Some(cid);
+                            layer_contract_key_hex = Some(khex);
+                        }
+                    }
+                }
+                out_entries.push(serde_json::json!({
+                    "layer_id_hex": lid.to_hex(),
+                    "creator_pk_hex": rec.genesis.creator_pk.to_hex(),
+                    "tier": rec.genesis.ldi_tier as u8,
+                    "cell_u64": cell.to_string(),
+                    "area_km2": (rec.genesis.area_km2_e2 as f64) / 100.0,
+                    "weight_class": match rec.genesis.weight_class {
+                        WeightClass::Light => "Light",
+                        WeightClass::Heavy => "Heavy",
+                    },
+                    "point_pow_floor_q8": rec.genesis.point_pow_floor_q8,
+                    "seq": rec.entry.seq,
+                    "status": rec.entry.status as u8,
+                    "vitality_score": vitality_score,
+                    "center_lat": center_lat,
+                    "center_lon": center_lon,
+                    "record_cbor_hex": encode_hex(&rec_cbor),
+                    "layer_contract_id": layer_contract_id,
+                    "layer_contract_key_hex": layer_contract_key_hex,
+                }));
+            }
+            Ok(serde_json::json!({
+                "entries": out_entries,
+                "vitality_ping_count": decoded.vitality_pings.len(),
+            }))
+        }
+        RpcRequest::BuildLdiVitalityPing {
+            record_cbor_hex,
+            layer_id_hex,
+            epoch_72h,
+            kind,
+            author_tag_hex,
+            pow_nonce,
+        } => {
+            let layer_id = parse_hash32(&layer_id_hex)?;
+            let tag_bytes = decode_hex(&author_tag_hex).map_err(|e| e.to_string())?;
+            let author_tag: [u8; 16] = tag_bytes
+                .try_into()
+                .map_err(|_| "author_tag_hex must be 16 bytes".to_string())?;
+            let vkind = match kind {
+                1 => VitalityKind::LayerVote,
+                2 => VitalityKind::PointStillValid,
+                _ => VitalityKind::FavoritePing,
+            };
+            let ping = VitalityPing {
+                layer_id,
+                epoch_72h,
+                kind: vkind,
+                author_tag,
+                pow: PowProof {
+                    algo: POW_ALGO_BLAKE3,
+                    nonce: pow_nonce.unwrap_or(0),
+                },
+            };
+            let challenge_hex = ping.pow_challenge().to_hex();
+            let min_pow_q8 = vkind.min_pow_q8();
+            if pow_nonce.is_none() {
+                return Ok(serde_json::json!({
+                    "pow_challenge_hex": challenge_hex,
+                    "min_pow_q8": min_pow_q8,
+                }));
+            }
+            ping.verify_self().map_err(|e| e.to_string())?;
+            let rec_bytes = decode_hex(&record_cbor_hex).map_err(|e| e.to_string())?;
+            let rec: AnnounceRecord = cbor_decode_strict(&rec_bytes).map_err(|e| e.to_string())?;
+            #[derive(Serialize)]
+            struct LdiVitalityDeltaWire {
+                entries: BTreeMap<Hash32, AnnounceRecord>,
+                counter_claims: BTreeMap<(Hash32, PubKey), CounterClaim>,
+                vitality_pings: BTreeMap<(u32, Hash32, [u8; 16]), VitalityPing>,
+            }
+            let mut entries = BTreeMap::new();
+            entries.insert(layer_id, rec);
+            let mut vitality_pings = BTreeMap::new();
+            vitality_pings.insert((epoch_72h, layer_id, author_tag), ping);
+            let state = LdiVitalityDeltaWire {
+                entries,
+                counter_claims: BTreeMap::new(),
+                vitality_pings,
+            };
+            let state_cbor = cbor_encode_canonical(&state)?;
+            Ok(serde_json::json!({
+                "state_delta_hex": encode_hex(&state_cbor),
+                "weight": vkind.weight(),
+            }))
+        }
+        RpcRequest::DerivePowSignalContract {
+            pow_signal_wasm_hex,
+            epoch_72h,
+        } => {
+            let wasm = decode_hex(&pow_signal_wasm_hex).map_err(|e| e.to_string())?;
+            let params = PowSignalParams {
+                scope: PowSignalScope::LdiLayer,
+                epoch_72h,
+                salt: *b"geolattice-sigv1",
+            };
+            let params_cbor = cbor_encode_canonical(&params)?;
+            let (cid, key_hex) = derive_contract_id_and_key(&wasm, &params_cbor)?;
+            Ok(serde_json::json!({
+                "contract_id": cid,
+                "contract_key_hex": key_hex,
+                "params_hex": encode_hex(&params_cbor),
+            }))
+        }
+        RpcRequest::BuildPowSignalBallot {
+            epoch_72h,
+            target_layer_id_hex,
+            direction,
+            ballot_salt,
+            pow_nonce,
+        } => {
+            let params = PowSignalParams {
+                scope: PowSignalScope::LdiLayer,
+                epoch_72h,
+                salt: *b"geolattice-sigv1",
+            };
+            let target_id = parse_hash32(&target_layer_id_hex)?;
+            let dir = if direction == 1 {
+                PowSignalDirection::Deboost
+            } else {
+                PowSignalDirection::Defend
+            };
+            let ballot = PowSignalBallot {
+                target_id,
+                direction: dir,
+                ballot_salt,
+                pow: PowProof {
+                    algo: POW_ALGO_BLAKE3,
+                    nonce: pow_nonce.unwrap_or(0),
+                },
+            };
+            let challenge_hex = ballot.challenge(&params).to_hex();
+            if pow_nonce.is_none() {
+                return Ok(serde_json::json!({
+                    "pow_challenge_hex": challenge_hex,
+                    "min_pow_q8": 18u16 * 256,
+                }));
+            }
+            ballot.verify_self(&params).map_err(|e| e.to_string())?;
+            let bid = ballot.ballot_id(&params);
+            let wu = ballot.work_units(&params);
+            #[derive(Default, Serialize)]
+            struct TargetBallotsWire {
+                deboost: BTreeMap<Hash32, PowSignalBallot>,
+                defend: BTreeMap<Hash32, PowSignalBallot>,
+            }
+            #[derive(Serialize)]
+            struct PowSignalStateWire {
+                targets: BTreeMap<Hash32, TargetBallotsWire>,
+            }
+            let mut tb = TargetBallotsWire::default();
+            match dir {
+                PowSignalDirection::Deboost => {
+                    tb.deboost.insert(bid, ballot);
+                }
+                PowSignalDirection::Defend => {
+                    tb.defend.insert(bid, ballot);
+                }
+            }
+            let mut targets = BTreeMap::new();
+            targets.insert(target_id, tb);
+            let state_cbor = cbor_encode_canonical(&PowSignalStateWire { targets })?;
+            let params_cbor = cbor_encode_canonical(&params)?;
+            Ok(serde_json::json!({
+                "ballot_id_hex": bid.to_hex(),
+                "work_units": wu,
+                "params_hex": encode_hex(&params_cbor),
+                "state_delta_hex": encode_hex(&state_cbor),
+            }))
+        }
+        RpcRequest::DecodePowSignalState {
+            state_hex,
+            epoch_72h,
+        } => {
+            let params = PowSignalParams {
+                scope: PowSignalScope::LdiLayer,
+                epoch_72h,
+                salt: *b"geolattice-sigv1",
+            };
+            #[derive(Serialize, Deserialize)]
+            struct TargetBallotsDec {
+                deboost: BTreeMap<Hash32, PowSignalBallot>,
+                defend: BTreeMap<Hash32, PowSignalBallot>,
+            }
+            #[derive(Serialize, Deserialize)]
+            struct PowSignalStateDec {
+                targets: BTreeMap<Hash32, TargetBallotsDec>,
+            }
+            let raw = decode_hex(&state_hex).map_err(|e| e.to_string())?;
+            let decoded: PowSignalStateDec =
+                cbor_decode_strict(&raw).map_err(|e| format!("pow-signal decode failed: {e}"))?;
+            let targets: Vec<_> = decoded
+                .targets
+                .iter()
+                .map(|(tid, tb)| {
+                    let deboost: u64 = tb.deboost.values().map(|b| b.work_units(&params)).sum();
+                    let defend: u64 = tb.defend.values().map(|b| b.work_units(&params)).sum();
+                    serde_json::json!({
+                        "target_id_hex": tid.to_hex(),
+                        "deboost_units": deboost,
+                        "defend_units": defend,
+                    })
+                })
+                .collect();
+            Ok(serde_json::json!({ "targets": targets }))
+        }
+        RpcRequest::ExtractExifCaptureDay { image_hex } => {
+            let bytes = decode_hex(&image_hex).map_err(|e| e.to_string())?;
+            match extract_jpeg_exif_datetime_original(&bytes) {
+                Some((day_utc, raw_dt)) => Ok(serde_json::json!({
+                    "capture_day_utc": day_utc,
+                    "raw_exif_datetime": raw_dt,
+                    "source": "exif_datetime_original",
+                })),
+                None => Ok(serde_json::json!({
+                    "capture_day_utc": null,
+                    "raw_exif_datetime": null,
+                    "source": "none",
+                })),
+            }
+        }
     }
+}
+
+fn derive_contract_id_and_key(wasm: &[u8], params_cbor: &[u8]) -> Result<(String, String), String> {
+    let container = ContractContainer::Wasm(ContractWasmAPIVersion::V1(WrappedContract::new(
+        ContractCode::from(wasm.to_vec()).into(),
+        Parameters::from(params_cbor.to_vec()),
+    )));
+    let key = container.key();
+    let key_bincode = bincode::serialize(&key).map_err(|e| e.to_string())?;
+    Ok((key.id().to_string(), encode_hex(&key_bincode)))
+}
+
+fn encode_shard_manifest_params(layer_id: Hash32) -> Result<Vec<u8>, String> {
+    #[derive(Serialize)]
+    struct ShardManifestParamsWire {
+        layer_id: Hash32,
+        shard_key: u64,
+        min_pow_q8: u16,
+        k_verify: u32,
+    }
+    cbor_encode_canonical(&ShardManifestParamsWire {
+        layer_id,
+        shard_key: 0,
+        min_pow_q8: 12 * 256,
+        k_verify: 3,
+    })
+}
+
+fn ldi_tier_floor_q8(tier: LdiTier) -> u16 {
+    match tier {
+        LdiTier::Global => 23 * 256,
+        LdiTier::Res0 => 21 * 256 + 128,
+        LdiTier::Res1 => 20 * 256,
+        LdiTier::Res2 => 18 * 256,
+    }
+}
+
+fn encode_ldi_announce_params(
+    tier: LdiTier,
+    cell: u64,
+    epoch: u32,
+    min_announce_pow_q8: u16,
+) -> Result<Vec<u8>, String> {
+    #[derive(Serialize)]
+    struct LdiAnnounceParamsWire {
+        tier: LdiTier,
+        cell: u64,
+        epoch: u32,
+        shard_id: u8,
+        shard_count: u8,
+        min_announce_pow_q8: u16,
+        min_update_pow_q8: u16,
+        min_counter_claim_pow_q8: u16,
+        q_succession_min: u32,
+        q_fork_min: u32,
+        max_entries: u32,
+        max_counter_claims: u32,
+    }
+    cbor_encode_canonical(&LdiAnnounceParamsWire {
+        tier,
+        cell,
+        epoch,
+        shard_id: 0,
+        shard_count: 1,
+        min_announce_pow_q8,
+        min_update_pow_q8: 12 * 256,
+        min_counter_claim_pow_q8: 14 * 256,
+        q_succession_min: 32,
+        q_fork_min: 32,
+        max_entries: 1024,
+        max_counter_claims: 1024,
+    })
+}
+
+fn decode_geo_cell_center(cell: u64, tier: LdiTier) -> (f64, f64) {
+    if tier == LdiTier::Global || cell == 0 {
+        return (20.0, 0.0);
+    }
+    let step_e7: i64 = match tier {
+        LdiTier::Global => 1,
+        LdiTier::Res0 => 100_000_000,
+        LdiTier::Res1 => 20_000_000,
+        LdiTier::Res2 => 5_000_000,
+    };
+    let lat_bin = ((cell >> 26) & 0x03ff_ffff) as i64;
+    let lon_bin = (cell & 0x03ff_ffff) as i64;
+    let lat = ((lat_bin * step_e7 + step_e7 / 2) - 900_000_000) as f64 / 1e7;
+    let lon = ((lon_bin * step_e7 + step_e7 / 2) - 1_800_000_000) as f64 / 1e7;
+    (lat.clamp(-85.0, 85.0), lon.clamp(-180.0, 180.0))
+}
+
+/// Pure-Rust JPEG EXIF APP1 parser extracting `DateTimeOriginal` (0x9003) / `DateTimeDigitized` (0x9004) / `DateTime` (0x0132).
+fn extract_jpeg_exif_datetime_original(bytes: &[u8]) -> Option<(u32, String)> {
+    if bytes.len() < 12 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut pos = 2usize;
+    while pos + 4 <= bytes.len() {
+        if bytes[pos] != 0xFF {
+            break;
+        }
+        let marker = bytes[pos + 1];
+        if marker == 0xDA || marker == 0xD9 {
+            break; // SOS or EOI
+        }
+        let seg_len = u16::from_be_bytes([bytes[pos + 2], bytes[pos + 3]]) as usize;
+        if seg_len < 2 || pos + 2 + seg_len > bytes.len() {
+            break;
+        }
+        if marker == 0xE1 && seg_len >= 16 && &bytes[pos + 4..pos + 10] == b"Exif\0\0" {
+            let tiff = &bytes[pos + 10..pos + 2 + seg_len];
+            if let Some(dt) = parse_tiff_exif_datetime(tiff) {
+                if let Some(day) = parse_exif_date_to_utc_day(&dt) {
+                    return Some((day, dt));
+                }
+            }
+        }
+        pos += 2 + seg_len;
+    }
+    None
+}
+
+fn parse_tiff_exif_datetime(tiff: &[u8]) -> Option<String> {
+    if tiff.len() < 8 {
+        return None;
+    }
+    let le = match &tiff[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let read_u16 = |off: usize| -> Option<u16> {
+        let s = tiff.get(off..off + 2)?;
+        Some(if le {
+            u16::from_le_bytes([s[0], s[1]])
+        } else {
+            u16::from_be_bytes([s[0], s[1]])
+        })
+    };
+    let read_u32 = |off: usize| -> Option<u32> {
+        let s = tiff.get(off..off + 4)?;
+        Some(if le {
+            u32::from_le_bytes([s[0], s[1], s[2], s[3]])
+        } else {
+            u32::from_be_bytes([s[0], s[1], s[2], s[3]])
+        })
+    };
+    if read_u16(2)? != 42 {
+        return None;
+    }
+    let ifd0_off = read_u32(4)? as usize;
+    let read_ifd_ascii = |ifd_off: usize, target_tag: u16| -> Option<String> {
+        let count = read_u16(ifd_off)? as usize;
+        for i in 0..count {
+            let ent = ifd_off + 2 + i * 12;
+            if ent + 12 > tiff.len() {
+                break;
+            }
+            let tag = read_u16(ent)?;
+            let typ = read_u16(ent + 2)?;
+            let len = read_u32(ent + 4)? as usize;
+            if tag == target_tag && typ == 2 && len >= 10 {
+                let data_off = if len <= 4 {
+                    ent + 8
+                } else {
+                    read_u32(ent + 8)? as usize
+                };
+                let slice = tiff.get(data_off..data_off + len)?;
+                let trimmed = slice.split(|&b| b == 0).next().unwrap_or(slice);
+                return std::str::from_utf8(trimmed).ok().map(|s| s.trim().to_string());
+            }
+        }
+        None
+    };
+    // Find ExifIFD pointer (tag 0x8769) in IFD0
+    let count0 = read_u16(ifd0_off)? as usize;
+    let mut exif_ifd_off: Option<usize> = None;
+    for i in 0..count0 {
+        let ent = ifd0_off + 2 + i * 12;
+        if ent + 12 > tiff.len() {
+            break;
+        }
+        if read_u16(ent)? == 0x8769 {
+            exif_ifd_off = Some(read_u32(ent + 8)? as usize);
+            break;
+        }
+    }
+    if let Some(ex_off) = exif_ifd_off {
+        if let Some(dt) = read_ifd_ascii(ex_off, 0x9003) {
+            return Some(dt);
+        }
+        if let Some(dt) = read_ifd_ascii(ex_off, 0x9004) {
+            return Some(dt);
+        }
+    }
+    read_ifd_ascii(ifd0_off, 0x0132)
+}
+
+/// Convert `"YYYY:MM:DD..."` to UTC days since 1970-01-01 (Howard Hinnant's exact civil-to-days algorithm).
+fn parse_exif_date_to_utc_day(s: &str) -> Option<u32> {
+    let b = s.as_bytes();
+    if b.len() < 10 || b[4] != b':' || b[7] != b':' {
+        return None;
+    }
+    let y: i64 = std::str::from_utf8(&b[0..4]).ok()?.parse().ok()?;
+    let m: i64 = std::str::from_utf8(&b[5..7]).ok()?.parse().ok()?;
+    let d: i64 = std::str::from_utf8(&b[8..10]).ok()?.parse().ok()?;
+    if !(1970..=2200).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y_adj = y - if m <= 2 { 1 } else { 0 };
+    let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
+    let yoe = (y_adj - era * 400) as u64;
+    let mp = (m + if m > 2 { -3 } else { 9 }) as u64;
+    let doy = (153 * mp + 2) / 5 + (d as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + (doe as i64) - 719468;
+    u32::try_from(days).ok()
 }
 
 mod opt_byte_vec_wire {

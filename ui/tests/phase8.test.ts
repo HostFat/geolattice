@@ -36,8 +36,9 @@ describe("Phase 8 — ModFilter, 1-Click Fork, OwnerCanary, PoW Report & Fail-So
     const wasm = await GeoLatticeWasm.fromBytes(wasmBytes);
     const layers = createInitialLayers();
     expect(layers.length).toBe(7);
-    const vatican = layers[0];
-    const paris = layers[6];
+    const vatican = layers.find((l) => l.name.startsWith("Vatican"))!;
+    const paris = layers.find((l) => l.name.startsWith("Paris"))!;
+    expect(layers[layers.length - 1].layerId).toBe(vatican.layerId);
 
     // 1. ModFilter composer Hide -> Time Machine hides target immediately
     const ev = appendModFilterEvent(vatican, {

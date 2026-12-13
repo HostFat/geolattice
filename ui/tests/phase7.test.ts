@@ -118,7 +118,9 @@ describe("Phase 7 — Offline Basemap, Opt-In GPS Rounding, Zoom Aggregation & T
   });
 
   it("replays ModFilter Hide/Unhide chronologically while keeping PermanentIllegalMedia ALWAYS blocked", () => {
-    const vatican = createInitialLayers()[0];
+    const allLayers = createInitialLayers();
+    const vatican = allLayers.find((l) => l.name.startsWith("Vatican"))!;
+    expect(allLayers[allLayers.length - 1].layerId).toBe(vatican.layerId);
     const badMediaHash = "deadbeef".repeat(8);
 
     // At t = NOW - 29d (after pt-vatican-04 created, BEFORE Hide at -28d):

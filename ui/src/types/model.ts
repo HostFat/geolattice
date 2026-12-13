@@ -32,6 +32,8 @@ export interface CivicMediaAttachment {
   sizeBytes: number;
   mimeType?: string;
   captureDayUtc?: number;
+  captureDateSource?: "exif_datetime_original" | "upload_day_utc";
+  rawExifDateTime?: string;
   freenetChunkContractId?: string;
   freenetChunkKeyHex?: string;
   coverHash?: string;
@@ -131,8 +133,17 @@ export interface CivicLayer {
   freenetModFilterKeyHex?: string;
   /** Real Freenet ContractInstanceId of parent layer (set ONLY when forking an already-published layer). */
   parentFreenetContractId?: string;
-  /** Live MediaChunkContract bindings keyed by `blobHash`. */
+  /** Live MediaChunkContract bindings keyed by `blobHash` (optional cache; also deterministically derivable!). */
   freenetMediaContracts?: Record<string, { contractId: string; keyHex: string; mimeType: string }>;
+  /** Public ShardManifestContract v0.2 binding (multi-user bucket discovery). */
+  freenetShardManifestContractId?: string;
+  freenetShardManifestKeyHex?: string;
+  /** Public LdiAnnounceContract binding + serialized genesis/record for VitalityPing & discovery. */
+  freenetLdiContractId?: string;
+  freenetLdiKeyHex?: string;
+  freenetLdiRecordCborHex?: string;
+  freenetGenesisCborHex?: string;
+  discoveredFromLdi?: boolean;
 }
 
 export function toCoordE7(c: Coord): { lat_e7: number; lon_e7: number } {
