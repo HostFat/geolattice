@@ -226,6 +226,7 @@ export class GeoLatticeWasm {
     authorSeedHex: string;
     latE7: number;
     lonE7: number;
+    geometry?: unknown;
     createdTs: number;
     provenance: 0 | 1 | 2 | 3 | 4;
     bodyText: string;
@@ -239,8 +240,9 @@ export class GeoLatticeWasm {
       vocab_id_hex: input.vocabIdHex,
       vocab_code: input.vocabCode,
       author_seed_hex: input.authorSeedHex,
-      lat_e7: input.latE7,
-      lon_e7: input.lonE7,
+      lat_e7: Math.round(input.latE7),
+      lon_e7: Math.round(input.lonE7),
+      geometry: input.geometry ?? null,
       created_ts: input.createdTs,
       provenance: input.provenance,
       body_text: input.bodyText,
@@ -428,6 +430,7 @@ export class GeoLatticeWasm {
     authorPkHex: string;
     latE7: number;
     lonE7: number;
+    geometry?: unknown;
     createdTs: number;
     provenance: number;
     bodyText: string;
@@ -456,6 +459,7 @@ export class GeoLatticeWasm {
       author_pk_hex: input.authorPkHex,
       lat_e7: Math.round(input.latE7),
       lon_e7: Math.round(input.lonE7),
+      geometry: input.geometry ?? null,
       created_ts: input.createdTs,
       provenance: input.provenance,
       body_text: input.bodyText,
@@ -476,6 +480,7 @@ export class GeoLatticeWasm {
     epoch?: number;
     latE7: number;
     lonE7: number;
+    geometry?: unknown;
     createdTs: number;
     provenance: number;
     bodyText: string;
@@ -513,6 +518,7 @@ export class GeoLatticeWasm {
       epoch: input.epoch ?? 0,
       lat_e7: Math.round(input.latE7),
       lon_e7: Math.round(input.lonE7),
+      geometry: input.geometry ?? null,
       created_ts: input.createdTs,
       provenance: input.provenance,
       body_text: input.bodyText,
@@ -536,6 +542,10 @@ export class GeoLatticeWasm {
       provenance: number;
       lat: number;
       lon: number;
+      geometry?:
+        | { kind: "Point"; coord: { lat: number; lon: number } }
+        | { kind: "LineString"; vertices: Array<{ lat: number; lon: number }>; directed: boolean }
+        | { kind: "Polygon"; outer: Array<{ lat: number; lon: number }> };
       body_text: string;
       tags: string[];
       dag_parents: string[];

@@ -13,7 +13,7 @@ import { RoundedGpsReading } from "../geo/gps";
 import { aggregateForZoom, CLUSTER_ZOOM_THRESHOLD, MapRenderItem } from "./aggregation";
 import { OFFLINE_LANDMASSES, REFERENCE_CITIES } from "./basemapData";
 import { GlMapRing, GlWorldMap, loadOfflineWorldMap } from "./glmapLoader";
-import { CivicPoint, Coord, PROVENANCE_COLORS } from "../types/model";
+import { CivicPoint, Coord, PointGeometry, PROVENANCE_COLORS } from "../types/model";
 
 export interface MapViewport {
   centerLat: number;
@@ -87,6 +87,7 @@ export class OfflineVectorMap {
   private lastItems: MapRenderItem[] = [];
   private worldMap: GlWorldMap | null = null;
   private hoverCoord: Coord | null = null;
+  private draftGeometry: PointGeometry | null = null;
 
   private dragging = false;
   private dragMoved = false;
@@ -118,6 +119,11 @@ export class OfflineVectorMap {
 
   getViewport(): MapViewport {
     return { ...this.vp };
+  }
+
+  setDraftGeometry(draft: PointGeometry | null): void {
+    this.draftGeometry = draft;
+    this.render();
   }
 
   getVisibleBounds(marginDeg = 0.25): { minLat: number; maxLat: number; minLon: number; maxLon: number } {
@@ -500,10 +506,104 @@ export class OfflineVectorMap {
       ctx.stroke();
     }
 
+    // 6b. Interactive Draft Geometry preview (Point crosshair / LineString / Polygon)
+    if (this.draftGeometry) {
+      this.drawDraftGeometry(w, h, this.draftGeometry);
+    }
+
     // 7. Dynamic metric scale bar + cursor coordinates (positioned cleanly above Time Machine)
     this.drawScaleAndHud(w, h);
 
     this.callbacks.onViewportChange(this.getViewport(), this.lastItems.length, clusterCount);
+  }
+
+  private drawDraftGeometry(w: number, h: number, draft: PointGeometry): void {
+    const ctx = this.ctx;
+    ctx.save();
+    if (draft.kind === "Point") {
+      const [dx, dy] = this.project(draft.coord.lon, draft.coord.lat, w, h);
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(dx, dy, 12, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(dx - 16, dy);
+      ctx.lineTo(dx + 16, dy);
+      ctx.moveTo(dx, dy - 16);
+      ctx.lineTo(dx, dy + 16);
+      ctx.stroke();
+      ctx.fillStyle = "#38bdf8";
+      ctx.beginPath();
+      ctx.arc(dx, dy, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (draft.kind === "LineString" && draft.vertices.length > 0) {
+      const verts = draft.vertices.map((v) => this.project(v.lon, v.lat, w, h));
+      if (verts.length >= 2) {
+        ctx.strokeStyle = "#38bdf8";
+        ctx.lineWidth = 3;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        verts.forEach(([sx, sy], idx) => {
+          if (idx === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        });
+        ctx.stroke();
+        ctx.setLineDash([]);
+        if (draft.directed) {
+          const [x1, y1] = verts[verts.length - 2];
+          const [x2, y2] = verts[verts.length - 1];
+          const ang = Math.atan2(y2 - y1, x2 - x1);
+          ctx.fillStyle = "#38bdf8";
+          ctx.beginPath();
+          ctx.moveTo(x2, y2);
+          ctx.lineTo(x2 - 10 * Math.cos(ang - 0.45), y2 - 10 * Math.sin(ang - 0.45));
+          ctx.lineTo(x2 - 10 * Math.cos(ang + 0.45), y2 - 10 * Math.sin(ang + 0.45));
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+      verts.forEach(([sx, sy], idx) => {
+        ctx.fillStyle = idx === 0 ? "#34d399" : "#38bdf8";
+        ctx.strokeStyle = "#0b1526";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      });
+    } else if (draft.kind === "Polygon" && draft.outer.length > 0) {
+      const verts = draft.outer.map((v) => this.project(v.lon, v.lat, w, h));
+      if (verts.length >= 2) {
+        ctx.beginPath();
+        verts.forEach(([sx, sy], idx) => {
+          if (idx === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        });
+        if (verts.length >= 3) {
+          ctx.closePath();
+          ctx.fillStyle = "rgba(56, 189, 248, 0.22)";
+          ctx.fill();
+        }
+        ctx.strokeStyle = "#38bdf8";
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([6, 4]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      verts.forEach(([sx, sy], idx) => {
+        ctx.fillStyle = idx === 0 ? "#34d399" : "#38bdf8";
+        ctx.strokeStyle = "#0b1526";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      });
+    }
+    ctx.restore();
   }
 
   private drawScaleAndHud(_w: number, h: number): void {

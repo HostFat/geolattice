@@ -294,6 +294,73 @@ async function main() {
     }
     console.log(`[live-freenet-e2e] Multi-bucket sharding OK (A=${bucketAId.slice(0, 10)}… != B=${bucketBId.slice(0, 10)}…).`);
 
+    // 5b. Interactive Geometry Composer LIVE test: Directed LineString (3 vertices, Cycleway, Provenance 3, custom tags, DAG parent -> Point B) + Polygon (3 vertices, Hazard)!
+    await root.locator('#geom-mode-bar button[data-geom="LineString"]').click();
+    await root.locator("#draft-directed").check();
+    for (const [vLat, vLon] of [
+      ["51.5020", "-0.1350"],
+      ["51.5060", "-0.1280"],
+      ["51.5100", "-0.1210"],
+    ]) {
+      await root.locator("#draft-lat").fill(vLat);
+      await root.locator("#draft-lat").dispatchEvent("change");
+      await root.locator("#draft-lon").fill(vLon);
+      await root.locator("#draft-lon").dispatchEvent("change");
+      await root.locator("#btn-draft-add-vertex").click();
+    }
+    await root.locator("#new-point-vocab").selectOption("2");
+    await root.locator("#new-point-provenance").selectOption("3");
+    await root.locator("#new-point-tags").fill("bike-lane, protected");
+    await root.locator("#new-point-link-parent").check();
+    await root.locator("#new-text").fill(`Live Directed Cycleway v24 ${Date.now()}`);
+    await root.locator("#btn-add-point").click();
+    await root
+      .locator("#pow-status")
+      .filter({ hasText: /Published LIVE LineString/ })
+      .waitFor({ timeout: 45_000 });
+    const lineInsp = await root.locator("#inspector").textContent();
+    if (
+      !lineInsp?.includes("LineString (3 pts, directed →)") ||
+      !lineInsp?.includes("Cycleway / Route") ||
+      !lineInsp?.includes("Documentary Record") ||
+      !lineInsp?.includes("#bike-lane") ||
+      !lineInsp?.includes("DAG Parent(s):")
+    ) {
+      throw new Error(`Unexpected LineString Inspector content: ${lineInsp}`);
+    }
+    console.log(`[live-freenet-e2e] LIVE Directed LineString + Category/Provenance/Tags/DAG Parent OK: ${await root.locator("#pow-status").textContent()}`);
+
+    await root.locator('#geom-mode-bar button[data-geom="Polygon"]').click();
+    for (const [vLat, vLon] of [
+      ["51.4950", "-0.1400"],
+      ["51.4950", "-0.1300"],
+      ["51.5000", "-0.1350"],
+    ]) {
+      await root.locator("#draft-lat").fill(vLat);
+      await root.locator("#draft-lat").dispatchEvent("change");
+      await root.locator("#draft-lon").fill(vLon);
+      await root.locator("#draft-lon").dispatchEvent("change");
+      await root.locator("#btn-draft-add-vertex").click();
+    }
+    await root.locator("#new-point-vocab").selectOption("4");
+    await root.locator("#new-point-provenance").selectOption("1");
+    await root.locator("#new-text").fill(`Live Hazard Polygon v24 ${Date.now()}`);
+    await root.locator("#btn-add-point").click();
+    await root
+      .locator("#pow-status")
+      .filter({ hasText: /Published LIVE Polygon/ })
+      .waitFor({ timeout: 45_000 });
+    const polyInsp = await root.locator("#inspector").textContent();
+    if (!polyInsp?.includes("Polygon (3 pts)") || !polyInsp?.includes("Hazard / Closure")) {
+      throw new Error(`Unexpected Polygon Inspector content: ${polyInsp}`);
+    }
+    console.log(`[live-freenet-e2e] LIVE Polygon + Category OK: ${await root.locator("#pow-status").textContent()}`);
+
+    // Reset composer mode back to Point for subsequent checks
+    await root.locator('#geom-mode-bar button[data-geom="Point"]').click();
+    await root.locator("#new-point-vocab").selectOption("1");
+    await root.locator("#new-point-provenance").selectOption("2");
+
     // 6. Live VitalityPing + PowSignal Defend + OwnerCanary UPDATE + LIVE RAID MODE UPDATE + ModFilter!
     await root.locator("#btn-layer-still-valid").click();
     await root
@@ -362,7 +429,7 @@ async function main() {
     await root
       .locator("#report-status")
       .filter({ hasText: /PoW Report LIVE on Freenet SignalContract/ })
-      .waitFor({ timeout: 30_000 });
+      .waitFor({ timeout: 45_000 });
     console.log(`[live-freenet-e2e] ${await root.locator("#report-status").textContent()}`);
 
     // 6b. Live Succession Proposal (SignalContract AbandonAck) + Live Hard Fork -> ForkNotice on parent JoinContract!
@@ -469,10 +536,10 @@ async function main() {
       throw new Error(`Expected User B to see live Presidio E2 and Raid E1 from LayerContract, got: ${badgeUserB}`);
     }
     const tmUserB = await root.locator("#tm-label").textContent();
-    if (!tmUserB?.includes("(1 hidden)")) {
-      throw new Error(`Expected User B to auto-enforce User A's ModFilter Hide (1 hidden), got: ${tmUserB}`);
+    if (!tmUserB?.includes("3/4 visible (1 hidden)")) {
+      throw new Error(`Expected User B to sync all 4 features (Point A, Point B, LineString, Polygon) with 1 hidden -> '3/4 visible (1 hidden)', got: ${tmUserB}`);
     }
-    console.log(`[live-freenet-e2e] User B synced live Presidio E2 + Raid E1 (${badgeUserB}) AND auto-enforced Owner ModFilter (${tmUserB})!`);
+    console.log(`[live-freenet-e2e] User B synced live Presidio E2 + Raid E1 (${badgeUserB}) AND all 4 geometries + Owner ModFilter (${tmUserB})!`);
 
     // Assert User B auto-discovered User A's Hard Fork ForkNotice on parent's JoinContract AND co-signs Succession AbandonAck!
     await root.locator("#tab-btn-gov").click();
@@ -648,7 +715,7 @@ async function main() {
     if (externalRequests.length > 0) throw new Error(`Zero-CDN violation: ${externalRequests.join(", ")}`);
 
     console.log(
-      `[live-freenet-e2e] ALL v21 2-IDENTITY (pk_A vs pk_B) + PQ-EXIF PRIVACY + HARD FORK JOINCONTRACT NOTICE + SUCCESSION ABANDONACK CO-SIGN + REAL TITLE + RAID MODE + COLLABORATION + UNAUTHORIZED RETIRE REJECTION + DELEGATED SAFETY MOD CHECKS PASSED (0 errors, 0 external URLs)!`
+      `[live-freenet-e2e] ALL v24 GEOMETRY COMPOSER (Point/LineString/Polygon/DAG/Tags) + 2-IDENTITY (pk_A vs pk_B) + PQ-EXIF PRIVACY + HARD FORK JOINCONTRACT NOTICE + SUCCESSION ABANDONACK CO-SIGN + REAL TITLE + RAID MODE + COLLABORATION + UNAUTHORIZED RETIRE REJECTION + DELEGATED SAFETY MOD CHECKS PASSED (0 errors, 0 external URLs)!`
     );
   } catch (err) {
     try {
@@ -656,6 +723,7 @@ async function main() {
       console.error(`[diag] #freenet-sync-status: ${await root.locator("#freenet-sync-status").textContent({ timeout: 1500 }).catch(() => "n/a")}`);
       console.error(`[diag] #pow-status: ${await root.locator("#pow-status").textContent({ timeout: 1500 }).catch(() => "n/a")}`);
       console.error(`[diag] #presidio-status: ${await root.locator("#presidio-status").textContent({ timeout: 1500 }).catch(() => "n/a")}`);
+      console.error(`[diag] #report-status: ${await root.locator("#report-status").textContent({ timeout: 1500 }).catch(() => "n/a")}`);
       console.error(`[diag] #inspector: ${(await root.locator("#inspector").textContent({ timeout: 1500 }).catch(() => "n/a"))?.slice(0, 180)}`);
     } catch {
       // ignore

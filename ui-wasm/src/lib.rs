@@ -115,6 +115,8 @@ pub enum RpcRequest {
         author_seed_hex: String,
         lat_e7: i32,
         lon_e7: i32,
+        #[serde(default)]
+        geometry: Option<GeometryRpcInput>,
         created_ts: u64,
         provenance: u8,
         body_text: String,
@@ -209,6 +211,8 @@ pub enum RpcRequest {
         author_pk_hex: String,
         lat_e7: i32,
         lon_e7: i32,
+        #[serde(default)]
+        geometry: Option<GeometryRpcInput>,
         created_ts: u64,
         provenance: u8,
         body_text: String,
@@ -233,6 +237,8 @@ pub enum RpcRequest {
         epoch: u32,
         lat_e7: i32,
         lon_e7: i32,
+        #[serde(default)]
+        geometry: Option<GeometryRpcInput>,
         created_ts: u64,
         provenance: u8,
         body_text: String,
@@ -892,14 +898,131 @@ fn build_layer_genesis_draft(
     }
 }
 
+#[derive(Clone, Debug, Deserialize)]
+pub struct CoordRpcInput {
+    pub lat_e7: i32,
+    pub lon_e7: i32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "kind")]
+pub enum GeometryRpcInput {
+    Point {
+        coord: CoordRpcInput,
+    },
+    LineString {
+        vertices: Vec<CoordRpcInput>,
+        #[serde(default)]
+        directed: bool,
+    },
+    Polygon {
+        outer: Vec<CoordRpcInput>,
+    },
+}
+
+fn parse_geometry_rpc(
+    geom_opt: Option<GeometryRpcInput>,
+    fallback_lat_e7: i32,
+    fallback_lon_e7: i32,
+) -> Result<(Geometry, i32, i32), String> {
+    let geom = match geom_opt {
+        None => {
+            let c = Coord {
+                lat_e7: fallback_lat_e7,
+                lon_e7: fallback_lon_e7,
+            };
+            if !c.is_valid() {
+                return Err("invalid WGS84 coordinate".into());
+            }
+            Geometry::Point(c)
+        }
+        Some(GeometryRpcInput::Point { coord }) => {
+            let c = Coord {
+                lat_e7: coord.lat_e7,
+                lon_e7: coord.lon_e7,
+            };
+            if !c.is_valid() {
+                return Err("invalid WGS84 coordinate".into());
+            }
+            Geometry::Point(c)
+        }
+        Some(GeometryRpcInput::LineString { vertices, directed }) => {
+            if vertices.len() < 2 || vertices.len() > 256 {
+                return Err("LineString requires between 2 and 256 vertices".into());
+            }
+            let mut out = Vec::with_capacity(vertices.len());
+            for v in vertices {
+                let c = Coord {
+                    lat_e7: v.lat_e7,
+                    lon_e7: v.lon_e7,
+                };
+                if !c.is_valid() {
+                    return Err("invalid LineString vertex coordinate".into());
+                }
+                out.push(c);
+            }
+            Geometry::LineString {
+                vertices: out,
+                directed,
+                vertex_ts: None,
+            }
+        }
+        Some(GeometryRpcInput::Polygon { outer }) => {
+            if outer.len() < 3 || outer.len() > 256 {
+                return Err("Polygon requires between 3 and 256 vertices".into());
+            }
+            let mut out = Vec::with_capacity(outer.len());
+            for v in outer {
+                let c = Coord {
+                    lat_e7: v.lat_e7,
+                    lon_e7: v.lon_e7,
+                };
+                if !c.is_valid() {
+                    return Err("invalid Polygon vertex coordinate".into());
+                }
+                out.push(c);
+            }
+            Geometry::Polygon {
+                outer: out,
+                holes: Vec::new(),
+            }
+        }
+    };
+    let (clat, clon) = geometry_centroid_e7(&geom);
+    Ok((geom, clat, clon))
+}
+
+fn geometry_centroid_e7(geom: &Geometry) -> (i32, i32) {
+    match geom {
+        Geometry::Point(c) => (c.lat_e7, c.lon_e7),
+        Geometry::LineString { vertices, .. } => {
+            if vertices.is_empty() {
+                return (0, 0);
+            }
+            let (slat, slon) = vertices
+                .iter()
+                .fold((0i64, 0i64), |(a, b), c| (a + c.lat_e7 as i64, b + c.lon_e7 as i64));
+            ((slat / vertices.len() as i64) as i32, (slon / vertices.len() as i64) as i32)
+        }
+        Geometry::Polygon { outer, .. } => {
+            if outer.is_empty() {
+                return (0, 0);
+            }
+            let (slat, slon) = outer
+                .iter()
+                .fold((0i64, 0i64), |(a, b), c| (a + c.lat_e7 as i64, b + c.lon_e7 as i64));
+            ((slat / outer.len() as i64) as i32, (slon / outer.len() as i64) as i32)
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_point_draft(
     layer_id: Hash32,
     vocab_id: Hash32,
     vocab_code: u16,
     author_pk: PubKey,
-    lat_e7: i32,
-    lon_e7: i32,
+    geom: Geometry,
     created_ts: u64,
     provenance: u8,
     body_text: String,
@@ -909,11 +1032,6 @@ fn build_point_draft(
     pow_nonce: u64,
     author_sig: Sig64,
 ) -> Result<PointImmutable, String> {
-    let coord = Coord { lat_e7, lon_e7 };
-    if !coord.is_valid() {
-        return Err("invalid WGS84 coordinate".into());
-    }
-    let geom = Geometry::Point(coord);
     let body = PointBody {
         body_text,
         secondary_tags,
@@ -1159,6 +1277,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             author_seed_hex,
             lat_e7,
             lon_e7,
+            geometry,
             created_ts,
             provenance,
             body_text,
@@ -1174,11 +1293,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             for h in &dag_parents_hex {
                 dag_parents.push(parse_hash32(h)?);
             }
-            let coord = Coord { lat_e7, lon_e7 };
-            if !coord.is_valid() {
-                return Err("invalid WGS84 coordinate".into());
-            }
-            let geom = Geometry::Point(coord);
+            let (geom, _, _) = parse_geometry_rpc(geometry, lat_e7, lon_e7)?;
             let body = PointBody {
                 secondary_tags,
                 body_text,
@@ -1670,6 +1785,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             author_pk_hex,
             lat_e7,
             lon_e7,
+            geometry,
             created_ts,
             provenance,
             body_text,
@@ -1679,15 +1795,15 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             pow_nonce,
         } => {
             let author_pk = parse_pubkey(&author_pk_hex)?;
-            let point_cell = derive_point_bucket_cell(lat_e7, lon_e7);
+            let (geom, clat_e7, clon_e7) = parse_geometry_rpc(geometry, lat_e7, lon_e7)?;
+            let point_cell = derive_point_bucket_cell(clat_e7, clon_e7);
             let media_refs = parse_media_refs(&media, point_cell)?;
             let pt = build_point_draft(
                 parse_hash32(&layer_id_hex)?,
                 parse_hash32(&vocab_id_hex)?,
                 vocab_code,
                 author_pk,
-                lat_e7,
-                lon_e7,
+                geom,
                 created_ts,
                 provenance,
                 body_text,
@@ -1724,6 +1840,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             epoch,
             lat_e7,
             lon_e7,
+            geometry,
             created_ts,
             provenance,
             body_text,
@@ -1738,11 +1855,12 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             let layer_id = parse_hash32(&layer_id_hex)?;
             let author_pk = parse_pubkey(&author_pk_hex)?;
             let owner_pk = parse_pubkey(&layer_owner_pk_hex)?;
+            let (geom, clat_e7, clon_e7) = parse_geometry_rpc(geometry, lat_e7, lon_e7)?;
             let cell: u64 = match h3_cell_u64 {
                 Some(ref s) if !s.is_empty() => {
                     s.parse().map_err(|_| "invalid h3_cell_u64".to_string())?
                 }
-                _ => derive_point_bucket_cell(lat_e7, lon_e7),
+                _ => derive_point_bucket_cell(clat_e7, clon_e7),
             };
             let media_refs = parse_media_refs(&media, cell)?;
             let sig = parse_sig64(&author_sig_hex)?;
@@ -1751,8 +1869,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 parse_hash32(&vocab_id_hex)?,
                 vocab_code,
                 author_pk,
-                lat_e7,
-                lon_e7,
+                geom,
                 created_ts,
                 provenance,
                 body_text,
@@ -1844,16 +1961,29 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 cbor_decode_strict(&raw).map_err(|e| format!("bucket decode failed: {e}"))?;
             let mut pts = Vec::with_capacity(decoded.points.len());
             for (pid, pt) in decoded.points {
-                let (lat, lon) = match &pt.geom {
-                    Geometry::Point(c) => (c.lat_e7 as f64 / 1e7, c.lon_e7 as f64 / 1e7),
-                    Geometry::LineString { vertices, .. } => vertices
-                        .first()
-                        .map(|c| (c.lat_e7 as f64 / 1e7, c.lon_e7 as f64 / 1e7))
-                        .unwrap_or((0.0, 0.0)),
-                    Geometry::Polygon { outer, .. } => outer
-                        .first()
-                        .map(|c| (c.lat_e7 as f64 / 1e7, c.lon_e7 as f64 / 1e7))
-                        .unwrap_or((0.0, 0.0)),
+                let (clat_e7, clon_e7) = geometry_centroid_e7(&pt.geom);
+                let lat = clat_e7 as f64 / 1e7;
+                let lon = clon_e7 as f64 / 1e7;
+                let geometry_json = match &pt.geom {
+                    Geometry::Point(c) => serde_json::json!({
+                        "kind": "Point",
+                        "coord": { "lat": c.lat_e7 as f64 / 1e7, "lon": c.lon_e7 as f64 / 1e7 },
+                    }),
+                    Geometry::LineString { vertices, directed, .. } => serde_json::json!({
+                        "kind": "LineString",
+                        "directed": directed,
+                        "vertices": vertices.iter().map(|c| serde_json::json!({
+                            "lat": c.lat_e7 as f64 / 1e7,
+                            "lon": c.lon_e7 as f64 / 1e7,
+                        })).collect::<Vec<_>>(),
+                    }),
+                    Geometry::Polygon { outer, .. } => serde_json::json!({
+                        "kind": "Polygon",
+                        "outer": outer.iter().map(|c| serde_json::json!({
+                            "lat": c.lat_e7 as f64 / 1e7,
+                            "lon": c.lon_e7 as f64 / 1e7,
+                        })).collect::<Vec<_>>(),
+                    }),
                 };
                 let media_json: Vec<_> = pt
                     .body
@@ -1879,6 +2009,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                     "provenance": pt.header.provenance as u8,
                     "lat": lat,
                     "lon": lon,
+                    "geometry": geometry_json,
                     "body_text": pt.body.body_text,
                     "tags": pt.body.secondary_tags,
                     "dag_parents": pt.header.dag_parents.iter().map(|h| h.to_hex()).collect::<Vec<_>>(),

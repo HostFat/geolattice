@@ -16,6 +16,15 @@ export const PROVENANCE_COLORS: Record<ProvenanceTier, string> = {
   4: "#a78bfa",
 };
 
+export const VOCAB_LABELS: Record<number, string> = {
+  1: "Civic Observation",
+  2: "Cycleway / Route",
+  3: "Accessibility / Ramp",
+  4: "Hazard / Closure",
+  5: "Documentary Evidence",
+  6: "Water / Shelter / Aid",
+};
+
 export interface Coord {
   lat: number;
   lon: number;
@@ -25,6 +34,37 @@ export type PointGeometry =
   | { kind: "Point"; coord: Coord }
   | { kind: "LineString"; vertices: Coord[]; directed: boolean }
   | { kind: "Polygon"; outer: Coord[] };
+
+export type GeometryRpcInput =
+  | { kind: "Point"; coord: { lat_e7: number; lon_e7: number } }
+  | { kind: "LineString"; vertices: Array<{ lat_e7: number; lon_e7: number }>; directed: boolean }
+  | { kind: "Polygon"; outer: Array<{ lat_e7: number; lon_e7: number }> };
+
+export function pointGeometryToRpc(g: PointGeometry): GeometryRpcInput {
+  if (g.kind === "Point") {
+    return {
+      kind: "Point",
+      coord: { lat_e7: Math.round(g.coord.lat * 1e7), lon_e7: Math.round(g.coord.lon * 1e7) },
+    };
+  }
+  if (g.kind === "LineString") {
+    return {
+      kind: "LineString",
+      directed: g.directed,
+      vertices: g.vertices.map((v) => ({
+        lat_e7: Math.round(v.lat * 1e7),
+        lon_e7: Math.round(v.lon * 1e7),
+      })),
+    };
+  }
+  return {
+    kind: "Polygon",
+    outer: g.outer.map((v) => ({
+      lat_e7: Math.round(v.lat * 1e7),
+      lon_e7: Math.round(v.lon * 1e7),
+    })),
+  };
+}
 
 export interface CivicMediaAttachment {
   blobHash: string;

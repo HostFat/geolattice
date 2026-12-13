@@ -51,9 +51,13 @@ import {
   CivicPoint,
   Coord,
   ModAction,
+  PointGeometry,
+  pointGeometryToRpc,
   PROVENANCE_LABELS,
+  ProvenanceTier,
   SuccessionProposalItem,
   toCoordE7,
+  VOCAB_LABELS,
 } from "./types/model";
 import { GeoLatticeWasm } from "./wasm/bridge";
 
@@ -246,22 +250,67 @@ async function bootstrap(): Promise<void> {
           </section>
 
           <section class="card" style="margin-top:10px;">
-            <h3>New Point (WASM BLAKE3 PoW + Ed25519)</h3>
+            <h3>New Feature (Point / Line / Polygon · BLAKE3 PoW)</h3>
+            <div class="row" style="margin-bottom:4px;">
+              <div class="bucket-bar" id="geom-mode-bar" title="Choose geometry type">
+                <button type="button" data-geom="Point" class="active">● Point</button>
+                <button type="button" data-geom="LineString">╱ Line</button>
+                <button type="button" data-geom="Polygon">⬠ Polygon</button>
+              </div>
+              <label id="draft-directed-wrap" style="display:none;align-items:center;gap:4px;font-size:11px;">
+                <input type="checkbox" id="draft-directed" />
+                Directed →
+              </label>
+            </div>
+            <div id="draft-multi-controls" style="display:none;margin-bottom:5px;">
+              <div class="row">
+                <button type="button" id="btn-draft-add-vertex" title="Append current lat/lon as vertex">+ Vertex</button>
+                <button type="button" id="btn-draft-undo" title="Remove last vertex">Undo</button>
+                <button type="button" id="btn-draft-clear" title="Clear all vertices">Clear</button>
+              </div>
+              <div id="draft-vertices-info" class="mono">0 vertices — click map or press + Vertex</div>
+            </div>
             <div class="row">
               <input type="text" id="new-text" placeholder="Civic observation (≤ 4 KiB CBOR)…" />
             </div>
-            <div class="row">
+            <div class="row" style="margin-top:4px;">
+              <select id="new-point-vocab" title="Category" style="flex:1;min-width:0;">
+                <option value="1" selected>${VOCAB_LABELS[1]}</option>
+                <option value="2">${VOCAB_LABELS[2]}</option>
+                <option value="3">${VOCAB_LABELS[3]}</option>
+                <option value="4">${VOCAB_LABELS[4]}</option>
+                <option value="5">${VOCAB_LABELS[5]}</option>
+                <option value="6">${VOCAB_LABELS[6]}</option>
+              </select>
+              <select id="new-point-provenance" title="Provenance Tier" style="flex:1;min-width:0;">
+                <option value="0">0 · ${PROVENANCE_LABELS[0]}</option>
+                <option value="1">1 · ${PROVENANCE_LABELS[1]}</option>
+                <option value="2" selected>2 · ${PROVENANCE_LABELS[2]}</option>
+                <option value="3">3 · ${PROVENANCE_LABELS[3]}</option>
+                <option value="4">4 · ${PROVENANCE_LABELS[4]}</option>
+              </select>
+            </div>
+            <div class="row" style="margin-top:4px;">
+              <input type="text" id="new-point-tags" placeholder="Tags (comma-separated, optional)…" style="font-size:11px;" />
+            </div>
+            <div class="row" style="margin-top:2px;">
+              <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
+                <input type="checkbox" id="new-point-link-parent" />
+                <span id="new-point-link-label">Reply / link to selected point (DAG parent)</span>
+              </label>
+            </div>
+            <div class="row" style="margin-top:4px;">
               <input type="number" id="draft-lat" step="0.0001" value="41.9029" title="Latitude" style="width:92px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:3px 6px;font-size:11px;" />
               <input type="number" id="draft-lon" step="0.0001" value="12.4534" title="Longitude" style="width:92px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:3px 6px;font-size:11px;" />
               <button id="btn-add-point" class="primary">Sign &amp; Add</button>
             </div>
             <div class="row" style="margin-top:4px;">
-              <input type="file" id="new-point-media" accept="image/*" style="font-size:11px;max-width:100%;" title="Optional photo (≤ 512 KiB, stored in MediaChunkContract v0.2)" />
+              <input type="file" id="new-point-media" accept="image/*,application/pdf,audio/*" style="font-size:11px;max-width:100%;" title="Optional photo, PDF, or audio (≤ 512 KiB, stored in MediaChunkContract v0.2)" />
             </div>
             <div class="row" style="margin-top:2px;">
               <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
                 <input type="checkbox" id="new-point-pq-exif" />
-                Attach PQ-encrypted EXIF envelope (ML-KEM-768 + X25519)
+                Attach PQ-encrypted EXIF envelope (ML-KEM-768 + X25519, photos)
               </label>
             </div>
             <div class="row" id="new-point-pq-recipient-row" style="display:none;margin-top:2px;">
@@ -447,6 +496,10 @@ async function bootstrap(): Promise<void> {
   let selectedPoint: CivicPoint | null = null;
   const initialCenter = layers[activeLayerIdx]?.center ?? { lat: 51.5074, lon: -0.1278 };
   let draftCoord: Coord = { ...initialCenter };
+  let draftGeomKind: "Point" | "LineString" | "Polygon" = "Point";
+  let draftVertices: Coord[] = [];
+  let draftDirected = false;
+  let mapInstance: OfflineVectorMap | null = null;
   let gpsState = createInitialGpsState();
   let wasm: GeoLatticeWasm | null = null;
   let freenetWs: FreenetWsClient | null = null;
@@ -480,6 +533,16 @@ async function bootstrap(): Promise<void> {
   const draftCoordEl = document.getElementById("draft-coord") as HTMLElement;
   const draftLatEl = document.getElementById("draft-lat") as HTMLInputElement;
   const draftLonEl = document.getElementById("draft-lon") as HTMLInputElement;
+  const geomModeBar = document.getElementById("geom-mode-bar") as HTMLElement;
+  const draftDirectedWrap = document.getElementById("draft-directed-wrap") as HTMLElement;
+  const draftDirectedEl = document.getElementById("draft-directed") as HTMLInputElement;
+  const draftMultiControls = document.getElementById("draft-multi-controls") as HTMLElement;
+  const draftVerticesInfo = document.getElementById("draft-vertices-info") as HTMLElement;
+  const newPointVocabEl = document.getElementById("new-point-vocab") as HTMLSelectElement;
+  const newPointProvenanceEl = document.getElementById("new-point-provenance") as HTMLSelectElement;
+  const newPointTagsEl = document.getElementById("new-point-tags") as HTMLInputElement;
+  const newPointLinkParentEl = document.getElementById("new-point-link-parent") as HTMLInputElement;
+  const newPointLinkLabelEl = document.getElementById("new-point-link-label") as HTMLElement;
   const newPointMediaEl = document.getElementById("new-point-media") as HTMLInputElement;
   const newPointPqExifEl = document.getElementById("new-point-pq-exif") as HTMLInputElement;
   const newPointPqRecipientRow = document.getElementById("new-point-pq-recipient-row") as HTMLElement;
@@ -562,11 +625,52 @@ async function bootstrap(): Promise<void> {
   const freenetSeedBox = document.getElementById("freenet-seed-box") as HTMLInputElement;
   const freenetImportWsFile = document.getElementById("freenet-import-ws-file") as HTMLInputElement;
 
+  function buildDraftGeometry(): PointGeometry {
+    if (draftGeomKind === "LineString") {
+      return {
+        kind: "LineString",
+        vertices: draftVertices.map((v) => ({ ...v })),
+        directed: draftDirected,
+      };
+    }
+    if (draftGeomKind === "Polygon") {
+      return {
+        kind: "Polygon",
+        outer: draftVertices.map((v) => ({ ...v })),
+      };
+    }
+    return { kind: "Point", coord: { ...draftCoord } };
+  }
+
+  function updateDraftGeometryUi(): void {
+    geomModeBar.querySelectorAll<HTMLButtonElement>("button[data-geom]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.geom === draftGeomKind);
+    });
+    const isMulti = draftGeomKind !== "Point";
+    draftMultiControls.style.display = isMulti ? "block" : "none";
+    draftDirectedWrap.style.display = draftGeomKind === "LineString" ? "flex" : "none";
+    if (draftGeomKind === "LineString") {
+      draftVerticesInfo.textContent = `${draftVertices.length} vertex(es) (min 2)${draftDirected ? " · directed →" : ""} — click map or + Vertex`;
+    } else if (draftGeomKind === "Polygon") {
+      draftVerticesInfo.textContent = `${draftVertices.length} vertex(es) (min 3, auto-closed) — click map or + Vertex`;
+    }
+    if (mapInstance) {
+      if (draftGeomKind === "Point") {
+        mapInstance.setDraftGeometry({ kind: "Point", coord: { ...draftCoord } });
+      } else if (draftVertices.length > 0) {
+        mapInstance.setDraftGeometry(buildDraftGeometry());
+      } else {
+        mapInstance.setDraftGeometry({ kind: "Point", coord: { ...draftCoord } });
+      }
+    }
+  }
+
   function setDraftCoord(c: Coord): void {
     draftCoord = { lat: Number(c.lat.toFixed(6)), lon: Number(c.lon.toFixed(6)) };
     draftLatEl.value = draftCoord.lat.toFixed(4);
     draftLonEl.value = draftCoord.lon.toFixed(4);
     draftCoordEl.textContent = `${draftCoord.lat.toFixed(4)}, ${draftCoord.lon.toFixed(4)}`;
+    updateDraftGeometryUi();
   }
   setDraftCoord(draftCoord);
   draftLatEl.addEventListener("change", () => {
@@ -574,6 +678,7 @@ async function bootstrap(): Promise<void> {
     if (Number.isFinite(lat) && lat >= -90 && lat <= 90) {
       draftCoord.lat = lat;
       draftCoordEl.textContent = `${draftCoord.lat.toFixed(4)}, ${draftCoord.lon.toFixed(4)}`;
+      updateDraftGeometryUi();
     }
   });
   draftLonEl.addEventListener("change", () => {
@@ -581,7 +686,44 @@ async function bootstrap(): Promise<void> {
     if (Number.isFinite(lon) && lon >= -180 && lon <= 180) {
       draftCoord.lon = lon;
       draftCoordEl.textContent = `${draftCoord.lat.toFixed(4)}, ${draftCoord.lon.toFixed(4)}`;
+      updateDraftGeometryUi();
     }
+  });
+
+  geomModeBar.querySelectorAll<HTMLButtonElement>("button[data-geom]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.geom as "Point" | "LineString" | "Polygon";
+      if (next !== "Point" && next !== "LineString" && next !== "Polygon") return;
+      draftGeomKind = next;
+      updateDraftGeometryUi();
+    });
+  });
+  draftDirectedEl.addEventListener("change", () => {
+    draftDirected = draftDirectedEl.checked;
+    updateDraftGeometryUi();
+  });
+  document.getElementById("btn-draft-add-vertex")?.addEventListener("click", () => {
+    if (draftVertices.length >= 256) {
+      powStatusEl.textContent = "Maximum 256 vertices reached.";
+      return;
+    }
+    const lat = Number(draftLatEl.value);
+    const lon = Number(draftLonEl.value);
+    const v: Coord =
+      Number.isFinite(lat) && Number.isFinite(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180
+        ? { lat: Number(lat.toFixed(6)), lon: Number(lon.toFixed(6)) }
+        : { ...draftCoord };
+    draftCoord = v;
+    draftVertices.push({ ...v });
+    updateDraftGeometryUi();
+  });
+  document.getElementById("btn-draft-undo")?.addEventListener("click", () => {
+    draftVertices.pop();
+    updateDraftGeometryUi();
+  });
+  document.getElementById("btn-draft-clear")?.addEventListener("click", () => {
+    draftVertices = [];
+    updateDraftGeometryUi();
   });
 
   function updatePersistenceNotice(): void {
@@ -1331,9 +1473,11 @@ async function bootstrap(): Promise<void> {
     selectedPoint = pt;
     const layer = layers[activeLayerIdx];
     if (!pt || !layer) {
+      newPointLinkLabelEl.textContent = "Reply / link to selected point (select one first)";
       inspector.innerHTML = `<span class="muted">No point selected.</span>`;
       return;
     }
+    newPointLinkLabelEl.textContent = `Reply / link to ${pt.pointId.slice(0, 12)}… (DAG parent)`;
     ensureLayerGovDefaults(layer, cutoffTs);
     modTargetPoint.value = pt.pointId;
     reportTargetPoint.value = pt.pointId;
@@ -1376,8 +1520,24 @@ async function bootstrap(): Promise<void> {
             if (cachedMedia?.retired) {
               return `<div class="denylist-box hard" data-media-retired="${m.blobHash}">Physically retired on Freenet MediaChunkContract v0.2 — bytes permanently erased (${cachedMedia.reason ?? "Safety Mod"}).</div>`;
             }
+            const isAudioMedia =
+              m.kind === "Audio" || (m.mimeType ?? "").toLowerCase().startsWith("audio/");
+            const isDocMedia =
+              m.kind === "Document" ||
+              m.mimeType === "application/pdf" ||
+              m.mimeType === "text/plain";
+            const docExt =
+              m.mimeType === "application/pdf"
+                ? ".pdf"
+                : m.mimeType === "text/plain"
+                  ? ".txt"
+                  : "";
             const liveImgHtml = cachedMedia?.url
-              ? `<div style="margin:6px 0;"><img data-live-media-img="${m.blobHash}" src="${cachedMedia.url}" alt="Live Freenet media" style="max-width:100%;max-height:180px;border-radius:6px;border:1px solid var(--panel-border);" /><div class="mono" style="color:var(--emerald);">Loaded live from MediaChunkContract (${chunkId?.slice(0, 12)}…)</div></div>`
+              ? isAudioMedia
+                ? `<div style="margin:6px 0;"><audio controls data-live-media-audio="${m.blobHash}" src="${cachedMedia.url}" style="width:100%;max-width:100%;"></audio><div class="mono" style="color:var(--emerald);">Loaded live audio from MediaChunkContract (${chunkId?.slice(0, 12)}…)</div></div>`
+                : isDocMedia
+                  ? `<div style="margin:6px 0;"><a data-live-media-doc="${m.blobHash}" href="${cachedMedia.url}" download="geolattice-${m.blobHash.slice(0, 10)}${docExt}" style="color:var(--accent);text-decoration:underline;">Download ${m.mimeType ?? "Document"} (${(m.sizeBytes / 1024).toFixed(1)} KB)</a><div class="mono" style="color:var(--emerald);">Loaded live document from MediaChunkContract (${chunkId?.slice(0, 12)}…)</div></div>`
+                  : `<div style="margin:6px 0;"><img data-live-media-img="${m.blobHash}" src="${cachedMedia.url}" alt="Live Freenet media" style="max-width:100%;max-height:180px;border-radius:6px;border:1px solid var(--panel-border);" /><div class="mono" style="color:var(--emerald);">Loaded live from MediaChunkContract (${chunkId?.slice(0, 12)}…)</div></div>`
               : chunkId || (freenetWs?.connected && layer.freenetLayerContractId)
                 ? `<div class="mono" data-live-media-loading="${m.blobHash}">Deriving &amp; loading live bytes from Freenet MediaChunkContract…</div>`
                 : "";
@@ -1420,11 +1580,28 @@ async function bootstrap(): Promise<void> {
       ? `<div class="mono" style="color:var(--amber);margin-top:4px;">Verified PoW reports: ${ptReports.length}</div>`
       : "";
 
+    const geomDesc =
+      pt.geometry.kind === "LineString"
+        ? `LineString (${pt.geometry.vertices.length} pts${pt.geometry.directed ? ", directed →" : ""})`
+        : pt.geometry.kind === "Polygon"
+          ? `Polygon (${pt.geometry.outer.length} pts)`
+          : "Point";
+    const escHtml = (s: string) =>
+      s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const tagsHtml = pt.tags.length
+      ? `<div class="mono" style="margin-top:2px;">Tags: ${pt.tags.map((t) => `#${escHtml(t)}`).join(" ")}</div>`
+      : "";
+    const parentsHtml = pt.dagParents.length
+      ? `<div class="mono" style="margin-top:2px;color:var(--accent);">DAG Parent(s): ${pt.dagParents.map((p) => escHtml(p.slice(0, 12)) + "…").join(", ")}</div>`
+      : "";
+
     inspector.innerHTML = `
-      <div><strong>${pt.categoryLabel}</strong> (${PROVENANCE_LABELS[pt.provenance]})</div>
+      <div><strong>${escHtml(pt.categoryLabel)}</strong> (${PROVENANCE_LABELS[pt.provenance]})</div>
       <div style="margin:6px 0;">${redacted.text}${redacted.redactedCount > 0 ? ` <span class="pill warn">${redacted.redactedCount} redacted</span>` : ""}</div>
       ${notesHtml}
-      <div class="mono">ID: ${pt.pointId} · ${dateStr} · ${pt.geometry.kind}</div>
+      <div class="mono">ID: ${pt.pointId} · ${dateStr} · ${geomDesc}</div>
+      ${tagsHtml}
+      ${parentsHtml}
       <div class="mono">Countersigns: ${pt.countersigns} · Still Valid: ${pt.stillValidCount ?? pt.countersigns} · Disputes: ${pt.disputes}</div>
       <div style="display:flex;gap:5px;flex-wrap:wrap;margin:6px 0;">
         <button id="btn-point-still-valid">✓ Still Valid (PoW)</button>
@@ -1712,11 +1889,18 @@ async function bootstrap(): Promise<void> {
         }
       },
       onMapClickCoord: (c) => {
-        const rounded = roundCoordinate(c, gpsState.mode);
-        setDraftCoord(rounded.rounded);
+        const rounded = roundCoordinate(c, gpsState.mode).rounded;
+        if (draftGeomKind === "LineString" || draftGeomKind === "Polygon") {
+          if (draftVertices.length < 256) {
+            draftVertices.push({ ...rounded });
+          }
+        }
+        setDraftCoord(rounded);
       },
     }
   );
+  mapInstance = map;
+  updateDraftGeometryUi();
 
   function refreshLayerView(): void {
     const layer = layers[activeLayerIdx];
@@ -1913,35 +2097,98 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  // Add signed point (Real UTC clock + Pre-PoW size guard BEFORE MediaChunk + EXIF DateTimeOriginal + ShardManifest!)
+  // Add signed feature (Point / LineString / Polygon + Category/Provenance/Tags/DAG + Image/PDF/Audio + Real UTC clock)
   document.getElementById("btn-add-point")?.addEventListener("click", async () => {
     if (!wasm) return;
     const text = newTextEl.value.trim() || "New civic observation";
     const layer = layers[activeLayerIdx];
     if (!layer) {
-      powStatusEl.textContent = "Create or unhide a layer first before adding a point.";
+      powStatusEl.textContent = "Create or unhide a layer first before adding a feature.";
       return;
     }
+    if (draftGeomKind === "LineString" && draftVertices.length < 2) {
+      powStatusEl.textContent = "LineString requires at least 2 vertices (click map or press + Vertex).";
+      return;
+    }
+    if (draftGeomKind === "Polygon" && draftVertices.length < 3) {
+      powStatusEl.textContent = "Polygon requires at least 3 vertices (click map or press + Vertex).";
+      return;
+    }
+
+    const draftGeometry = buildDraftGeometry();
+    const geomCenter: Coord = (() => {
+      if (draftGeometry.kind === "Point") return { ...draftGeometry.coord };
+      const pts = draftGeometry.kind === "LineString" ? draftGeometry.vertices : draftGeometry.outer;
+      let sumLat = 0;
+      let sumLon = 0;
+      for (const v of pts) {
+        sumLat += v.lat;
+        sumLon += v.lon;
+      }
+      return { lat: sumLat / pts.length, lon: sumLon / pts.length };
+    })();
+
+    const vocabCodeRaw = Number(newPointVocabEl.value);
+    const vocabCode = Number.isInteger(vocabCodeRaw) && vocabCodeRaw >= 1 && vocabCodeRaw <= 6 ? vocabCodeRaw : 1;
+    const provRaw = Number(newPointProvenanceEl.value);
+    const provenance: ProvenanceTier =
+      provRaw === 0 || provRaw === 1 || provRaw === 2 || provRaw === 3 || provRaw === 4 ? provRaw : 2;
+    const userTags = newPointTagsEl.value
+      .split(",")
+      .map((t) => t.trim().slice(0, 32))
+      .filter((t) => t.length > 0);
+    const buildTags = (baseTag: string): string[] =>
+      Array.from(new Set([baseTag, ...userTags])).slice(0, 8);
+    const dagParentsHex: string[] = [];
+    if (newPointLinkParentEl.checked && selectedPoint) {
+      if (/^[0-9a-f]{64}$/i.test(selectedPoint.pointId)) {
+        dagParentsHex.push(selectedPoint.pointId.toLowerCase());
+      } else {
+        dagParentsHex.push(
+          wasm.blake3Hex(bytesToHex(new TextEncoder().encode(selectedPoint.pointId)))
+        );
+      }
+    }
+
     const selectedFile = newPointMediaEl.files?.[0] ?? null;
     const attachPqExif = newPointPqExifEl.checked;
     const recipientBundleInput = newPointPqRecipientEl.value.trim().toLowerCase();
+    const isSelectedImage = selectedFile
+      ? (selectedFile.type || "").toLowerCase().startsWith("image/") ||
+        /\.(jpe?g|png|webp|gif|bmp)$/i.test(selectedFile.name)
+      : false;
+    const inferNonImageMime = (f: File): string => {
+      if (f.type && f.type.trim()) return f.type.trim().toLowerCase();
+      const lower = f.name.toLowerCase();
+      if (lower.endsWith(".pdf")) return "application/pdf";
+      if (lower.endsWith(".mp3")) return "audio/mpeg";
+      if (lower.endsWith(".ogg")) return "audio/ogg";
+      if (lower.endsWith(".wav")) return "audio/wav";
+      if (lower.endsWith(".webm")) return "audio/webm";
+      if (lower.endsWith(".txt")) return "text/plain";
+      return "application/octet-stream";
+    };
 
     if (freenetWs?.delegateReady && layer.freenetLayerContractId) {
-      powStatusEl.textContent = "Validating point size (MAX_LIGHT_POINT_BYTES) before media upload…";
+      powStatusEl.textContent = "Validating feature size (MAX_LIGHT_POINT_BYTES) before media upload…";
       try {
         const t0 = performance.now();
         const nowTs = liveNowTs();
+        const liveTags = buildTags("freenet-p2p");
 
         // Guard #13 fix: check MAX_LIGHT_POINT_BYTES (4096 B) BEFORE uploading any MediaChunk (zero orphan chunks!)
         freenetWs.precheckPointSize(layer, {
-          lat: draftCoord.lat,
-          lon: draftCoord.lon,
+          lat: geomCenter.lat,
+          lon: geomCenter.lon,
+          geometry: draftGeometry,
+          vocabCode,
+          provenance,
           createdTs: nowTs,
           bodyText: text,
-          tags: ["freenet-p2p"],
-          dagParentsHex: [],
+          tags: liveTags,
+          dagParentsHex,
           hasMediaPlaceholder: Boolean(selectedFile),
-          hasPqExifPlaceholder: Boolean(selectedFile) && attachPqExif,
+          hasPqExifPlaceholder: Boolean(selectedFile && isSelectedImage && attachPqExif),
         });
 
         const mediaRpcInputs: Array<{
@@ -1956,91 +2203,133 @@ async function bootstrap(): Promise<void> {
 
         if (selectedFile) {
           const rawBuf = new Uint8Array(await selectedFile.arrayBuffer());
-          powStatusEl.textContent = "Extracting EXIF DateTimeOriginal & stripping GPS/EXIF metadata…";
-          const prepPhoto = await sanitizeAndPreparePhoto(
-            rawBuf,
-            selectedFile.type || "image/jpeg",
-            nowTs,
-            wasm
-          );
+          if (isSelectedImage) {
+            powStatusEl.textContent = "Extracting EXIF DateTimeOriginal & stripping GPS/EXIF metadata…";
+            const prepPhoto = await sanitizeAndPreparePhoto(
+              rawBuf,
+              selectedFile.type || "image/jpeg",
+              nowTs,
+              wasm
+            );
 
-          const resizeTag = prepPhoto.wasResized
-            ? `resized ${(prepPhoto.originalSizeBytes / 1024).toFixed(0)}→${(prepPhoto.bytes.length / 1024).toFixed(0)} KB, `
-            : "";
-          const exifTag =
-            prepPhoto.captureDateSource === "exif_datetime_original"
-              ? `EXIF ${prepPhoto.rawExifDateTime} extracted & GPS/EXIF stripped`
-              : "no EXIF date -> upload day UTC, metadata stripped";
-          powStatusEl.textContent = `Publishing ${(prepPhoto.bytes.length / 1024).toFixed(1)} KB sanitized media (${resizeTag}${exifTag})…`;
-          const uploaded = await freenetWs.publishMediaChunk(layer, prepPhoto.bytes, prepPhoto.mimeType);
-          layer.freenetMediaContracts = layer.freenetMediaContracts ?? {};
-          layer.freenetMediaContracts[uploaded.blobHashHex] = {
-            contractId: uploaded.chunkContractId,
-            keyHex: uploaded.chunkKeyHex,
-            mimeType: uploaded.mimeType,
-          };
+            const resizeTag = prepPhoto.wasResized
+              ? `resized ${(prepPhoto.originalSizeBytes / 1024).toFixed(0)}→${(prepPhoto.bytes.length / 1024).toFixed(0)} KB, `
+              : "";
+            const exifTag =
+              prepPhoto.captureDateSource === "exif_datetime_original"
+                ? `EXIF ${prepPhoto.rawExifDateTime} extracted & GPS/EXIF stripped`
+                : "no EXIF date -> upload day UTC, metadata stripped";
+            powStatusEl.textContent = `Publishing ${(prepPhoto.bytes.length / 1024).toFixed(1)} KB sanitized media (${resizeTag}${exifTag})…`;
+            const uploaded = await freenetWs.publishMediaChunk(layer, prepPhoto.bytes, prepPhoto.mimeType);
+            layer.freenetMediaContracts = layer.freenetMediaContracts ?? {};
+            layer.freenetMediaContracts[uploaded.blobHashHex] = {
+              contractId: uploaded.chunkContractId,
+              keyHex: uploaded.chunkKeyHex,
+              mimeType: uploaded.mimeType,
+            };
 
-          let pqEnvelopeHash: string | undefined;
-          let pqEnvelopeHex: string | undefined;
-          if (attachPqExif) {
-            powStatusEl.textContent = "Sealing opt-in PQ EXIF envelope (ML-KEM-768 + X25519 + XChaCha20-Poly1305)…";
-            let recipientBundleCborHex = recipientBundleInput;
-            if (!recipientBundleCborHex) {
-              const myPqSeed = await resolveCurrentPqSeedHex();
-              recipientBundleCborHex = wasm.derivePqPublicBundle(myPqSeed).bundle_cbor_hex;
+            let pqEnvelopeHash: string | undefined;
+            let pqEnvelopeHex: string | undefined;
+            if (attachPqExif) {
+              powStatusEl.textContent = "Sealing opt-in PQ EXIF envelope (ML-KEM-768 + X25519 + XChaCha20-Poly1305)…";
+              let recipientBundleCborHex = recipientBundleInput;
+              if (!recipientBundleCborHex) {
+                const myPqSeed = await resolveCurrentPqSeedHex();
+                recipientBundleCborHex = wasm.derivePqPublicBundle(myPqSeed).bundle_cbor_hex;
+              }
+              const exifJson = buildPqExifMetadataJson({
+                sanitized: prepPhoto,
+                fileName: selectedFile.name,
+                coarseLat: geomCenter.lat,
+                coarseLon: geomCenter.lon,
+                sealedAtTs: nowTs,
+              });
+              const sealed = wasm.sealPqExifEnvelope({
+                recipientBundleCborHex,
+                plaintextJson: exifJson,
+                entropyHex: random32BytesHex(),
+                blobHashHex: uploaded.blobHashHex,
+              });
+              pqEnvelopeHash = sealed.envelope_hash_hex;
+              pqEnvelopeHex = sealed.envelope_cbor_hex;
+              layer.pqExifEnvelopes = layer.pqExifEnvelopes ?? {};
+              layer.pqExifEnvelopes[pqEnvelopeHash] = pqEnvelopeHex;
             }
-            const exifJson = buildPqExifMetadataJson({
-              sanitized: prepPhoto,
-              fileName: selectedFile.name,
-              coarseLat: draftCoord.lat,
-              coarseLon: draftCoord.lon,
-              sealedAtTs: nowTs,
-            });
-            const sealed = wasm.sealPqExifEnvelope({
-              recipientBundleCborHex,
-              plaintextJson: exifJson,
-              entropyHex: random32BytesHex(),
-              blobHashHex: uploaded.blobHashHex,
-            });
-            pqEnvelopeHash = sealed.envelope_hash_hex;
-            pqEnvelopeHex = sealed.envelope_cbor_hex;
-            layer.pqExifEnvelopes = layer.pqExifEnvelopes ?? {};
-            layer.pqExifEnvelopes[pqEnvelopeHash] = pqEnvelopeHex;
-          }
 
-          mediaRpcInputs.push({
-            blob_hash_hex: uploaded.blobHashHex,
-            mime_id: uploaded.mimeId,
-            size_bytes: uploaded.sizeBytes,
-            kind: 0,
-            capture_day_utc: prepPhoto.captureDayUtc,
-            exif_encrypted_hash_hex: pqEnvelopeHash ?? null,
-          });
-          uiMediaAttachments.push({
-            blobHash: uploaded.blobHashHex,
-            kind: "Image",
-            sizeBytes: uploaded.sizeBytes,
-            mimeType: uploaded.mimeType,
-            captureDayUtc: prepPhoto.captureDayUtc,
-            captureDateSource: prepPhoto.captureDateSource,
-            rawExifDateTime: prepPhoto.rawExifDateTime,
-            freenetChunkContractId: uploaded.chunkContractId,
-            freenetChunkKeyHex: uploaded.chunkKeyHex,
-            hasPqExif: Boolean(pqEnvelopeHex),
-            pqExifEnvelopeHash: pqEnvelopeHash,
-            pqExifEnvelopeHex: pqEnvelopeHex,
-          });
+            mediaRpcInputs.push({
+              blob_hash_hex: uploaded.blobHashHex,
+              mime_id: uploaded.mimeId,
+              size_bytes: uploaded.sizeBytes,
+              kind: 0,
+              capture_day_utc: prepPhoto.captureDayUtc,
+              exif_encrypted_hash_hex: pqEnvelopeHash ?? null,
+            });
+            uiMediaAttachments.push({
+              blobHash: uploaded.blobHashHex,
+              kind: "Image",
+              sizeBytes: uploaded.sizeBytes,
+              mimeType: uploaded.mimeType,
+              captureDayUtc: prepPhoto.captureDayUtc,
+              captureDateSource: prepPhoto.captureDateSource,
+              rawExifDateTime: prepPhoto.rawExifDateTime,
+              freenetChunkContractId: uploaded.chunkContractId,
+              freenetChunkKeyHex: uploaded.chunkKeyHex,
+              hasPqExif: Boolean(pqEnvelopeHex),
+              pqExifEnvelopeHash: pqEnvelopeHash,
+              pqExifEnvelopeHex: pqEnvelopeHex,
+            });
+          } else {
+            if (rawBuf.length === 0 || rawBuf.length > 512 * 1024) {
+              throw new Error(
+                `Attachment size ${(rawBuf.length / 1024).toFixed(1)} KiB exceeds MediaChunkContract limit (512 KiB).`
+              );
+            }
+            const resolvedMime = inferNonImageMime(selectedFile);
+            const isAudio = resolvedMime.startsWith("audio/");
+            const mediaKindNum = isAudio ? 1 : 3;
+            const mediaKindLabel: "Audio" | "Document" = isAudio ? "Audio" : "Document";
+            const uploadDayUtc = Math.floor(nowTs / 86_400);
+            powStatusEl.textContent = `Publishing ${(rawBuf.length / 1024).toFixed(1)} KB ${mediaKindLabel} (${resolvedMime}) to MediaChunkContract v0.2…`;
+            const uploaded = await freenetWs.publishMediaChunk(layer, rawBuf, resolvedMime);
+            layer.freenetMediaContracts = layer.freenetMediaContracts ?? {};
+            layer.freenetMediaContracts[uploaded.blobHashHex] = {
+              contractId: uploaded.chunkContractId,
+              keyHex: uploaded.chunkKeyHex,
+              mimeType: uploaded.mimeType,
+            };
+            mediaRpcInputs.push({
+              blob_hash_hex: uploaded.blobHashHex,
+              mime_id: uploaded.mimeId,
+              size_bytes: uploaded.sizeBytes,
+              kind: mediaKindNum,
+              capture_day_utc: uploadDayUtc,
+              exif_encrypted_hash_hex: null,
+            });
+            uiMediaAttachments.push({
+              blobHash: uploaded.blobHashHex,
+              kind: mediaKindLabel,
+              sizeBytes: uploaded.sizeBytes,
+              mimeType: uploaded.mimeType,
+              captureDayUtc: uploadDayUtc,
+              captureDateSource: "upload_day_utc",
+              freenetChunkContractId: uploaded.chunkContractId,
+              freenetChunkKeyHex: uploaded.chunkKeyHex,
+            });
+          }
         }
 
         const pub = await freenetWs.publishPointToBucket(
           layer,
           {
-            lat: draftCoord.lat,
-            lon: draftCoord.lon,
+            lat: geomCenter.lat,
+            lon: geomCenter.lon,
+            geometry: draftGeometry,
+            vocabCode,
+            provenance,
             createdTs: nowTs,
             bodyText: text,
-            tags: ["freenet-p2p"],
-            dagParentsHex: [],
+            tags: liveTags,
+            dagParentsHex,
             media: mediaRpcInputs,
           },
           (msg) => {
@@ -2099,7 +2388,7 @@ async function bootstrap(): Promise<void> {
         if (evictedByCap) {
           await persistWorkspace();
           refreshLayerView();
-          powStatusEl.textContent = `Warning: point ${pub.pointIdHex.slice(0, 12)}… was evicted by the 360-point cap on shard ${pub.pointCellU64.slice(-6)} (${authoritativeCount} pts on node).`;
+          powStatusEl.textContent = `Warning: feature ${pub.pointIdHex.slice(0, 12)}… was evicted by the 360-point cap on shard ${pub.pointCellU64.slice(-6)} (${authoritativeCount} pts on node).`;
           return;
         }
 
@@ -2111,15 +2400,14 @@ async function bootstrap(): Promise<void> {
             authorPk: pub.authorPkHex,
             authorLabel: `pk:${pub.authorPkHex.slice(0, 8)}`,
             createdTs: nowTs,
-            vocabCode: 1,
-            categoryLabel:
-              uiMediaAttachments.length > 0 ? "Freenet P2P observation + media" : "Freenet P2P observation",
-            provenance: 2,
+            vocabCode,
+            categoryLabel: VOCAB_LABELS[vocabCode] ?? "Civic Observation",
+            provenance,
             isEvent: false,
-            geometry: { kind: "Point", coord: { ...draftCoord } },
+            geometry: draftGeometry,
             bodyText: text,
-            tags: ["freenet-p2p"],
-            dagParents: [],
+            tags: liveTags,
+            dagParents: dagParentsHex,
             countersigns: 0,
             disputes: 0,
             media: uiMediaAttachments,
@@ -2140,16 +2428,20 @@ async function bootstrap(): Promise<void> {
         freenetContractIdInput.value = pub.bucketContractId;
         await persistWorkspace();
         newTextEl.value = "";
+        newPointTagsEl.value = "";
+        newPointLinkParentEl.checked = false;
         newPointMediaEl.value = "";
         newPointPqExifEl.checked = false;
         newPointPqRecipientEl.value = "";
         newPointPqRecipientRow.style.display = "none";
+        draftVertices = [];
+        updateDraftGeometryUi();
         const pqNote = uiMediaAttachments[0]?.hasPqExif ? " + PQ-EXIF sealed" : "";
         const mediaNote =
           uiMediaAttachments.length > 0
-            ? ` · MediaChunk=${uiMediaAttachments[0].freenetChunkContractId?.slice(0, 12)}… (${uiMediaAttachments[0].captureDateSource === "exif_datetime_original" ? `EXIF ${uiMediaAttachments[0].rawExifDateTime?.slice(0, 10)}` : "upload day UTC"}${pqNote})`
+            ? ` · MediaChunk=${uiMediaAttachments[0].freenetChunkContractId?.slice(0, 12)}… (${uiMediaAttachments[0].captureDateSource === "exif_datetime_original" ? `EXIF ${uiMediaAttachments[0].rawExifDateTime?.slice(0, 10)}` : uiMediaAttachments[0].kind}${pqNote})`
             : "";
-        powStatusEl.textContent = `Published LIVE (${pub.wasUpdate ? "1-pt UPDATE" : "PUT"}) in ${dtMs} ms · Bucket=${pub.bucketContractId} · cell=${pub.pointCellU64.slice(-6)} · point=${pub.pointIdHex.slice(0, 12)}… (${authoritativeCount} pts)${mediaNote}`;
+        powStatusEl.textContent = `Published LIVE ${draftGeometry.kind} (${pub.wasUpdate ? "1-pt UPDATE" : "PUT"}) in ${dtMs} ms · Bucket=${pub.bucketContractId} · cell=${pub.pointCellU64.slice(-6)} · point=${pub.pointIdHex.slice(0, 12)}… (${authoritativeCount} pts)${mediaNote}`;
         refreshLayerView();
         map.setSelectedPoint(created.pointId);
         renderInspector(created);
@@ -2163,69 +2455,89 @@ async function bootstrap(): Promise<void> {
     if (selectedFile) {
       try {
         const rawBuf = new Uint8Array(await selectedFile.arrayBuffer());
-        const prepPhoto = await sanitizeAndPreparePhoto(
-          rawBuf,
-          selectedFile.type || "image/jpeg",
-          cutoffTs,
-          wasm
-        );
-        const blobHash = wasm.blake3Hex(bytesToHex(prepPhoto.bytes));
-        let pqEnvelopeHash: string | undefined;
-        let pqEnvelopeHex: string | undefined;
-        if (attachPqExif) {
-          const recipientBundleCborHex =
-            recipientBundleInput ||
-            wasm.derivePqPublicBundle(await resolveCurrentPqSeedHex()).bundle_cbor_hex;
-          const exifJson = buildPqExifMetadataJson({
-            sanitized: prepPhoto,
-            fileName: selectedFile.name,
-            coarseLat: draftCoord.lat,
-            coarseLon: draftCoord.lon,
-            sealedAtTs: cutoffTs,
+        if (isSelectedImage) {
+          const prepPhoto = await sanitizeAndPreparePhoto(
+            rawBuf,
+            selectedFile.type || "image/jpeg",
+            cutoffTs,
+            wasm
+          );
+          const blobHash = wasm.blake3Hex(bytesToHex(prepPhoto.bytes));
+          let pqEnvelopeHash: string | undefined;
+          let pqEnvelopeHex: string | undefined;
+          if (attachPqExif) {
+            const recipientBundleCborHex =
+              recipientBundleInput ||
+              wasm.derivePqPublicBundle(await resolveCurrentPqSeedHex()).bundle_cbor_hex;
+            const exifJson = buildPqExifMetadataJson({
+              sanitized: prepPhoto,
+              fileName: selectedFile.name,
+              coarseLat: geomCenter.lat,
+              coarseLon: geomCenter.lon,
+              sealedAtTs: cutoffTs,
+            });
+            const sealed = wasm.sealPqExifEnvelope({
+              recipientBundleCborHex,
+              plaintextJson: exifJson,
+              entropyHex: random32BytesHex(),
+              blobHashHex: blobHash,
+            });
+            pqEnvelopeHash = sealed.envelope_hash_hex;
+            pqEnvelopeHex = sealed.envelope_cbor_hex;
+            layer.pqExifEnvelopes = layer.pqExifEnvelopes ?? {};
+            layer.pqExifEnvelopes[pqEnvelopeHash] = pqEnvelopeHex;
+          }
+          offlineMedia.push({
+            blobHash,
+            kind: "Image",
+            sizeBytes: prepPhoto.bytes.length,
+            mimeType: prepPhoto.mimeType,
+            captureDayUtc: prepPhoto.captureDayUtc,
+            captureDateSource: prepPhoto.captureDateSource,
+            rawExifDateTime: prepPhoto.rawExifDateTime,
+            hasPqExif: Boolean(pqEnvelopeHex),
+            pqExifEnvelopeHash: pqEnvelopeHash,
+            pqExifEnvelopeHex: pqEnvelopeHex,
           });
-          const sealed = wasm.sealPqExifEnvelope({
-            recipientBundleCborHex,
-            plaintextJson: exifJson,
-            entropyHex: random32BytesHex(),
-            blobHashHex: blobHash,
+        } else {
+          if (rawBuf.length === 0 || rawBuf.length > 512 * 1024) {
+            powStatusEl.textContent = `Attachment size ${(rawBuf.length / 1024).toFixed(1)} KiB exceeds 512 KiB limit.`;
+            return;
+          }
+          const resolvedMime = inferNonImageMime(selectedFile);
+          const isAudio = resolvedMime.startsWith("audio/");
+          const blobHash = wasm.blake3Hex(bytesToHex(rawBuf));
+          offlineMedia.push({
+            blobHash,
+            kind: isAudio ? "Audio" : "Document",
+            sizeBytes: rawBuf.length,
+            mimeType: resolvedMime,
+            captureDayUtc: Math.floor(cutoffTs / 86_400),
+            captureDateSource: "upload_day_utc",
           });
-          pqEnvelopeHash = sealed.envelope_hash_hex;
-          pqEnvelopeHex = sealed.envelope_cbor_hex;
-          layer.pqExifEnvelopes = layer.pqExifEnvelopes ?? {};
-          layer.pqExifEnvelopes[pqEnvelopeHash] = pqEnvelopeHex;
         }
-        offlineMedia.push({
-          blobHash,
-          kind: "Image",
-          sizeBytes: prepPhoto.bytes.length,
-          mimeType: prepPhoto.mimeType,
-          captureDayUtc: prepPhoto.captureDayUtc,
-          captureDateSource: prepPhoto.captureDateSource,
-          rawExifDateTime: prepPhoto.rawExifDateTime,
-          hasPqExif: Boolean(pqEnvelopeHex),
-          pqExifEnvelopeHash: pqEnvelopeHash,
-          pqExifEnvelopeHex: pqEnvelopeHex,
-        });
       } catch (err) {
-        powStatusEl.textContent = `Photo sanitization error: ${(err as Error).message}`;
+        powStatusEl.textContent = `Media preparation error: ${(err as Error).message}`;
         return;
       }
     }
 
-    const e7 = toCoordE7(draftCoord);
+    const offlineTags = buildTags("offline-preview");
+    const e7 = toCoordE7(geomCenter);
     const t0 = performance.now();
     const signed = wasm.createSignedPointCbor({
       layerIdHex: layer.layerId,
       vocabIdHex: "aa".repeat(32),
-      vocabCode: 1,
+      vocabCode,
       authorSeedHex: offlineSeedHex,
       latE7: e7.lat_e7,
       lonE7: e7.lon_e7,
+      geometry: pointGeometryToRpc(draftGeometry),
       createdTs: cutoffTs,
-      provenance: 2,
+      provenance,
       bodyText: text,
-      secondaryTags: ["offline-preview"],
-      dagParentsHex: [],
+      secondaryTags: offlineTags,
+      dagParentsHex,
       targetQ8: 10 * 256,
     });
     const dtMs = (performance.now() - t0).toFixed(1);
@@ -2235,14 +2547,14 @@ async function bootstrap(): Promise<void> {
       authorPk: signed.author_pk_hex,
       authorLabel: "local-preview",
       createdTs: cutoffTs,
-      vocabCode: 1,
-      categoryLabel: "Local preview observation",
-      provenance: 2,
+      vocabCode,
+      categoryLabel: VOCAB_LABELS[vocabCode] ?? "Civic Observation",
+      provenance,
       isEvent: false,
-      geometry: { kind: "Point", coord: { ...draftCoord } },
+      geometry: draftGeometry,
       bodyText: text,
-      tags: ["offline-preview"],
-      dagParents: [],
+      tags: offlineTags,
+      dagParents: dagParentsHex,
       countersigns: 0,
       disputes: 0,
       media: offlineMedia,
@@ -2250,11 +2562,15 @@ async function bootstrap(): Promise<void> {
     layer.points.push(created);
     await persistWorkspace();
     newTextEl.value = "";
+    newPointTagsEl.value = "";
+    newPointLinkParentEl.checked = false;
     newPointMediaEl.value = "";
     newPointPqExifEl.checked = false;
     newPointPqRecipientEl.value = "";
     newPointPqRecipientRow.style.display = "none";
-    powStatusEl.textContent = `Local preview signed in ${dtMs} ms · nonce=${signed.pow_nonce} · CBOR=${signed.cbor_bytes} B${offlineMedia[0]?.hasPqExif ? " · PQ-EXIF sealed" : ""} (publish layer for live Freenet bucket)`;
+    draftVertices = [];
+    updateDraftGeometryUi();
+    powStatusEl.textContent = `Local preview ${draftGeometry.kind} signed in ${dtMs} ms · nonce=${signed.pow_nonce} · CBOR=${signed.cbor_bytes} B${offlineMedia[0]?.hasPqExif ? " · PQ-EXIF sealed" : ""} (publish layer for live Freenet bucket)`;
     refreshLayerView();
     map.setSelectedPoint(created.pointId);
     renderInspector(created);

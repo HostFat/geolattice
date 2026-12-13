@@ -19,9 +19,13 @@ import {
   CivicMediaAttachment,
   CivicPoint,
   ForkNoticeItem,
+  geometryCentroid,
   ModAction,
+  PointGeometry,
+  pointGeometryToRpc,
   ProvenanceTier,
   SuccessionProposalItem,
+  VOCAB_LABELS,
 } from "../types/model";
 import { GeoLatticeWasm } from "../wasm/bridge";
 import { EXPECTED_CONTRACT_HASHES } from "./contractHashes.generated";
@@ -64,6 +68,12 @@ export function mimeTypeToId(mime: string): number {
   if (m.includes("jpeg") || m.includes("jpg")) return 2;
   if (m.includes("webp")) return 3;
   if (m.includes("gif")) return 4;
+  if (m.includes("pdf")) return 10;
+  if (m.includes("audio/mpeg") || m.includes("mp3")) return 20;
+  if (m.includes("audio/ogg") || m.includes("opus")) return 21;
+  if (m.includes("audio/webm")) return 22;
+  if (m.includes("audio/")) return 23;
+  if (m.includes("text/plain")) return 30;
   return 99;
 }
 
@@ -77,6 +87,18 @@ export function mimeIdToType(id: number): string {
       return "image/webp";
     case 4:
       return "image/gif";
+    case 10:
+      return "application/pdf";
+    case 20:
+      return "audio/mpeg";
+    case 21:
+      return "audio/ogg";
+    case 22:
+      return "audio/webm";
+    case 23:
+      return "audio/wav";
+    case 30:
+      return "text/plain";
     default:
       return "application/octet-stream";
   }
@@ -146,6 +168,7 @@ export interface DecodedBucketPoint {
   provenance: number;
   lat: number;
   lon: number;
+  geometry?: PointGeometry;
   body_text: string;
   tags: string[];
   dag_parents: string[];
@@ -176,6 +199,8 @@ export function decodedBucketPointToCivic(
       pqExifEnvelopeHex: pqHex,
     };
   });
+  const baseLabel = VOCAB_LABELS[p.vocab_code] ?? "Freenet P2P observation";
+  const geometry: PointGeometry = p.geometry ?? { kind: "Point", coord: { lat: p.lat, lon: p.lon } };
   return {
     pointId: p.point_id_hex,
     layerId: p.layer_id_hex,
@@ -183,10 +208,10 @@ export function decodedBucketPointToCivic(
     authorLabel: `pk:${p.author_pk_hex.slice(0, 8)}`,
     createdTs: p.created_ts,
     vocabCode: p.vocab_code,
-    categoryLabel: media.length > 0 ? "Freenet P2P observation + media" : "Freenet P2P observation",
+    categoryLabel: media.length > 0 ? `${baseLabel} + media` : baseLabel,
     provenance: Math.max(0, Math.min(4, p.provenance)) as ProvenanceTier,
     isEvent: false,
-    geometry: { kind: "Point", coord: { lat: p.lat, lon: p.lon } },
+    geometry,
     bodyText: p.body_text,
     tags: p.tags,
     dagParents: p.dag_parents,
@@ -1789,6 +1814,9 @@ export class FreenetWsClient {
     pointInput: {
       lat: number;
       lon: number;
+      geometry?: PointGeometry;
+      vocabCode?: number;
+      provenance?: ProvenanceTier;
       createdTs: number;
       bodyText: string;
       tags: string[];
@@ -1820,20 +1848,25 @@ export class FreenetWsClient {
     const authorPkHex = this.identityPublicKeyHex;
     const bucketWasmHex = await this.fetchVerifiedContractWasmHex("spatial-bucket");
     const vocabIdHex = this.wasm.blake3Hex(utf8ToHex(`geolattice:vocab:default:v1:${layer.name}`));
-    const latE7 = Math.round(pointInput.lat * 1e7);
-    const lonE7 = Math.round(pointInput.lon * 1e7);
+    const geomRpc = pointInput.geometry ? pointGeometryToRpc(pointInput.geometry) : undefined;
+    const centroid = pointInput.geometry ? geometryCentroid(pointInput.geometry) : { lat: pointInput.lat, lon: pointInput.lon };
+    const latE7 = Math.round(centroid.lat * 1e7);
+    const lonE7 = Math.round(centroid.lon * 1e7);
+    const vocabCode = pointInput.vocabCode ?? 1;
+    const provenance = pointInput.provenance ?? 2;
     const floorQ8 = layer.pointPowFloorQ8;
 
     // Step 1: Pre-PoW MAX_LIGHT_POINT_BYTES (4096 B) check + per-point shard cell derivation!
     const prep1 = this.wasm.preparePointForDelegate({
       layerIdHex: layer.layerId,
       vocabIdHex,
-      vocabCode: 1,
+      vocabCode,
       authorPkHex,
       latE7,
       lonE7,
+      geometry: geomRpc,
       createdTs: pointInput.createdTs,
-      provenance: 2,
+      provenance,
       bodyText: pointInput.bodyText,
       secondaryTags: pointInput.tags,
       dagParentsHex: pointInput.dagParentsHex,
@@ -1862,12 +1895,13 @@ export class FreenetWsClient {
     const prep2 = this.wasm.preparePointForDelegate({
       layerIdHex: layer.layerId,
       vocabIdHex,
-      vocabCode: 1,
+      vocabCode,
       authorPkHex,
       latE7,
       lonE7,
+      geometry: geomRpc,
       createdTs: pointInput.createdTs,
-      provenance: 2,
+      provenance,
       bodyText: pointInput.bodyText,
       secondaryTags: pointInput.tags,
       dagParentsHex: pointInput.dagParentsHex,
@@ -1880,15 +1914,16 @@ export class FreenetWsClient {
     const fin = this.wasm.finalizePointAndBucket({
       layerIdHex: layer.layerId,
       vocabIdHex,
-      vocabCode: 1,
+      vocabCode,
       authorPkHex,
       layerOwnerPkHex: layer.ownerPk,
       h3CellU64: pointCellU64,
       epoch,
       latE7,
       lonE7,
+      geometry: geomRpc,
       createdTs: pointInput.createdTs,
-      provenance: 2,
+      provenance,
       bodyText: pointInput.bodyText,
       secondaryTags: pointInput.tags,
       dagParentsHex: pointInput.dagParentsHex,
@@ -2197,6 +2232,9 @@ export class FreenetWsClient {
     pointInput: {
       lat: number;
       lon: number;
+      geometry?: PointGeometry;
+      vocabCode?: number;
+      provenance?: ProvenanceTier;
       createdTs: number;
       bodyText: string;
       tags: string[];
@@ -2207,6 +2245,8 @@ export class FreenetWsClient {
   ): { estimatedCborBytes: number; pointCellU64: string } {
     const authorPkHex = this.identityPublicKeyHex ?? "00".repeat(32);
     const vocabIdHex = this.wasm.blake3Hex(utf8ToHex(`geolattice:vocab:default:v1:${layer.name}`));
+    const geomRpc = pointInput.geometry ? pointGeometryToRpc(pointInput.geometry) : undefined;
+    const centroid = pointInput.geometry ? geometryCentroid(pointInput.geometry) : { lat: pointInput.lat, lon: pointInput.lon };
     const placeholderMedia = pointInput.hasMediaPlaceholder
       ? [
           {
@@ -2222,12 +2262,13 @@ export class FreenetWsClient {
     const prep = this.wasm.preparePointForDelegate({
       layerIdHex: layer.layerId,
       vocabIdHex,
-      vocabCode: 1,
+      vocabCode: pointInput.vocabCode ?? 1,
       authorPkHex,
-      latE7: Math.round(pointInput.lat * 1e7),
-      lonE7: Math.round(pointInput.lon * 1e7),
+      latE7: Math.round(centroid.lat * 1e7),
+      lonE7: Math.round(centroid.lon * 1e7),
+      geometry: geomRpc,
       createdTs: pointInput.createdTs,
-      provenance: 2,
+      provenance: pointInput.provenance ?? 2,
       bodyText: pointInput.bodyText,
       secondaryTags: pointInput.tags,
       dagParentsHex: pointInput.dagParentsHex,

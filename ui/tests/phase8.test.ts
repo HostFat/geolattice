@@ -334,4 +334,104 @@ describe("Phase 8 — ModFilter, 1-Click Fork, OwnerCanary, PoW Report & Fail-So
     expect(ackPrep.pow_challenge_hex.length).toBe(64);
     expect(ackPrep.min_pow_q8).toBe(12 * 256);
   });
+
+  it("encodes, validates, and roundtrips LineString (directed) and Polygon geometries with custom vocab/provenance/tags/DAG parents", async () => {
+    const wasmBytes = await readFile(resolve(process.cwd(), "public/geolattice_common.wasm"));
+    const wasm = await GeoLatticeWasm.fromBytes(wasmBytes);
+
+    const lineGeom = {
+      kind: "LineString" as const,
+      directed: true,
+      vertices: [
+        { lat_e7: Math.round(51.501 * 1e7), lon_e7: Math.round(-0.141 * 1e7) },
+        { lat_e7: Math.round(51.505 * 1e7), lon_e7: Math.round(-0.130 * 1e7) },
+        { lat_e7: Math.round(51.509 * 1e7), lon_e7: Math.round(-0.119 * 1e7) },
+      ],
+    };
+    const signedLine = wasm.createSignedPointCbor({
+      layerIdHex: "aa".repeat(32),
+      vocabIdHex: "bb".repeat(32),
+      vocabCode: 2,
+      authorSeedHex: "11".repeat(32),
+      latE7: Math.round(51.505 * 1e7),
+      lonE7: Math.round(-0.130 * 1e7),
+      geometry: lineGeom,
+      createdTs: 1_800_000_000,
+      provenance: 3,
+      bodyText: "Protected eastbound cycleway corridor",
+      secondaryTags: ["bike-lane", "freenet-p2p"],
+      dagParentsHex: ["cc".repeat(32)],
+      targetQ8: 8 * 256,
+    });
+    expect(signedLine.point_id_hex.length).toBe(64);
+    expect(signedLine.cbor_bytes).toBeGreaterThan(100);
+
+    const polyGeom = {
+      kind: "Polygon" as const,
+      outer: [
+        { lat_e7: Math.round(48.855 * 1e7), lon_e7: Math.round(2.345 * 1e7) },
+        { lat_e7: Math.round(48.855 * 1e7), lon_e7: Math.round(2.355 * 1e7) },
+        { lat_e7: Math.round(48.860 * 1e7), lon_e7: Math.round(2.355 * 1e7) },
+        { lat_e7: Math.round(48.860 * 1e7), lon_e7: Math.round(2.345 * 1e7) },
+      ],
+    };
+    const prepPoly = wasm.preparePointForDelegate({
+      layerIdHex: "aa".repeat(32),
+      vocabIdHex: "bb".repeat(32),
+      vocabCode: 4,
+      authorPkHex: signedLine.author_pk_hex,
+      latE7: Math.round(48.8575 * 1e7),
+      lonE7: Math.round(2.350 * 1e7),
+      geometry: polyGeom,
+      createdTs: 1_800_000_000,
+      provenance: 1,
+      bodyText: "Flooded riverfront zone",
+      secondaryTags: ["hazard", "zone"],
+      dagParentsHex: [signedLine.point_id_hex],
+    });
+    expect(prepPoly.pow_challenge_hex.length).toBe(64);
+    const polyCellCenter = wasm.decodePointCellCenter(prepPoly.point_cell_u64);
+    expect(Math.abs(polyCellCenter.lat - 48.8575)).toBeLessThan(0.06);
+    expect(Math.abs(polyCellCenter.lon - 2.35)).toBeLessThan(0.06);
+
+    // Invalid geometries (< 2 vertices for LineString, < 3 for Polygon) MUST fail-closed in WASM
+    expect(() =>
+      wasm.preparePointForDelegate({
+        layerIdHex: "aa".repeat(32),
+        vocabIdHex: "bb".repeat(32),
+        vocabCode: 2,
+        authorPkHex: signedLine.author_pk_hex,
+        latE7: 0,
+        lonE7: 0,
+        geometry: { kind: "LineString", directed: false, vertices: [{ lat_e7: 0, lon_e7: 0 }] },
+        createdTs: 1_800_000_000,
+        provenance: 2,
+        bodyText: "Bad line",
+        secondaryTags: [],
+        dagParentsHex: [],
+      })
+    ).toThrow();
+    expect(() =>
+      wasm.preparePointForDelegate({
+        layerIdHex: "aa".repeat(32),
+        vocabIdHex: "bb".repeat(32),
+        vocabCode: 4,
+        authorPkHex: signedLine.author_pk_hex,
+        latE7: 0,
+        lonE7: 0,
+        geometry: {
+          kind: "Polygon",
+          outer: [
+            { lat_e7: 0, lon_e7: 0 },
+            { lat_e7: 1000, lon_e7: 1000 },
+          ],
+        },
+        createdTs: 1_800_000_000,
+        provenance: 2,
+        bodyText: "Bad poly",
+        secondaryTags: [],
+        dagParentsHex: [],
+      })
+    ).toThrow();
+  });
 });
