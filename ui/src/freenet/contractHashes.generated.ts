@@ -2,6 +2,7 @@
 // DO NOT EDIT MANUALLY — run `node scripts/sync-contract-hashes.mjs` after updating contracts.
 
 export const EXPECTED_CONTRACT_HASHES: Record<string, string> = {
+  "join": "0443664feb492a0b5500f1bb9c8c72e72e20eb541a6b445723956756ac037849",
   "layer": "ddca8390da4a30e110c93b517a8cdbdd190c9e24c2345004a276c7e7e33dfd32",
   "ldi-announce": "73b3cd85a07a6bfe3a9aa8f7a00a882b74774e111e55b58c8ff73cc40b234007",
   "media-chunk": "b85a51a9a14ed0d013995b1622c58364383c92a3ed01eaa685e2ffdb935a74ef",

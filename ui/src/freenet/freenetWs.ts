@@ -14,7 +14,15 @@
  *   live image fetch (`GET`), and delegate-signed physical retirement (`UPDATE`, erasing bytes on-chain).
  */
 
-import { CivicLayer, CivicMediaAttachment, CivicPoint, ModAction, ProvenanceTier } from "../types/model";
+import {
+  CivicLayer,
+  CivicMediaAttachment,
+  CivicPoint,
+  ForkNoticeItem,
+  ModAction,
+  ProvenanceTier,
+  SuccessionProposalItem,
+} from "../types/model";
 import { GeoLatticeWasm } from "../wasm/bridge";
 import { EXPECTED_CONTRACT_HASHES } from "./contractHashes.generated";
 
@@ -126,6 +134,7 @@ export interface DecodedBucketMedia {
   size_bytes: number;
   kind: number;
   capture_day_utc?: number | null;
+  exif_encrypted_hash_hex?: string | null;
 }
 
 export interface DecodedBucketPoint {
@@ -146,11 +155,14 @@ export interface DecodedBucketPoint {
 export function decodedBucketPointToCivic(
   p: DecodedBucketPoint,
   bucketContractId?: string,
-  mediaBindings?: Record<string, { contractId: string; keyHex: string; mimeType: string }>
+  mediaBindings?: Record<string, { contractId: string; keyHex: string; mimeType: string }>,
+  pqExifEnvelopes?: Record<string, string>
 ): CivicPoint {
   const kindMap = ["Image", "Audio", "Video", "Document"] as const;
   const media: CivicMediaAttachment[] = (p.media ?? []).map((m) => {
     const binding = mediaBindings?.[m.blob_hash_hex];
+    const pqHash = m.exif_encrypted_hash_hex ?? undefined;
+    const pqHex = pqHash ? pqExifEnvelopes?.[pqHash] : undefined;
     return {
       blobHash: m.blob_hash_hex,
       kind: kindMap[m.kind] ?? "Image",
@@ -159,6 +171,9 @@ export function decodedBucketPointToCivic(
       captureDayUtc: m.capture_day_utc ?? undefined,
       freenetChunkContractId: binding?.contractId,
       freenetChunkKeyHex: binding?.keyHex,
+      hasPqExif: Boolean(pqHash || pqHex),
+      pqExifEnvelopeHash: pqHash,
+      pqExifEnvelopeHex: pqHex,
     };
   });
   return {
@@ -883,7 +898,10 @@ export class FreenetWsClient {
    * Deterministically discover & fetch the Layer Owner's `ModFilterContract v0.2`
    * (gives third-party readers both the real human-readable layer title/description AND Hide/Unhide events!).
    */
-  async discoverOwnerModFilter(layer: CivicLayer): Promise<{
+  async discoverOwnerModFilter(
+    layer: CivicLayer,
+    timeoutMs = 3_500
+  ): Promise<{
     contractId: string;
     keyHex: string;
     events: Array<{
@@ -921,7 +939,7 @@ export class FreenetWsClient {
       req.frame_hex,
       (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
       `get:mod-filter:${derived.contract_id.slice(0, 8)}`,
-      3_500
+      timeoutMs
     );
     const dec = this.wasm.decodeModFilterState(String(resp.state_hex ?? ""));
     const overlayNotes = dec.overlay_notes ?? [];
@@ -1183,7 +1201,7 @@ export class FreenetWsClient {
     };
   }
 
-  /** Deterministically discover & fetch a layer's public `SignalContract` (`Report` / `Countersign` / `Dispute`). */
+  /** Deterministically discover & fetch a layer's public `SignalContract` (`Report` / `Countersign` / `Dispute` / `AbandonAck`). */
   async discoverLayerSignals(layer: CivicLayer): Promise<{
     contractId: string;
     keyHex: string;
@@ -1197,6 +1215,7 @@ export class FreenetWsClient {
     }>;
     countersignCounts: Record<string, number>;
     disputeCounts: Record<string, number>;
+    successions: SuccessionProposalItem[];
   }> {
     await this.connect();
     const signalWasmHex = await this.fetchVerifiedContractWasmHex("signal");
@@ -1212,12 +1231,313 @@ export class FreenetWsClient {
       3_000
     );
     const dec = this.wasm.decodeSignalState(String(resp.state_hex ?? ""));
+    const successions: SuccessionProposalItem[] = (dec.successions ?? []).map((s) => ({
+      claimId: s.claim_id_hex,
+      candidatePk: s.candidate_pk_hex,
+      depth: s.depth,
+      ackCount: s.ack_count,
+      ackPks: s.ack_pks,
+      maxDeclaredDay: s.max_declared_day,
+      source: "signal",
+    }));
     return {
       contractId: derived.contract_id,
       keyHex: derived.contract_key_hex,
       reports: dec.reports,
       countersignCounts: dec.countersign_counts,
       disputeCounts: dec.dispute_counts,
+      successions,
+    };
+  }
+
+  /**
+   * Propose or co-sign a live Succession `AbandonAck` on the layer's deterministic `SignalContract`
+   * (`SignalKind::AbandonAck`, 12-bit PoW + Ed25519 signature, targeting canonical `claim_id`).
+   */
+  async publishSuccessionAck(
+    layer: CivicLayer,
+    input: {
+      claimIdHex?: string;
+      candidatePkHex: string;
+      depth: number;
+      seq: number;
+      declaredDay: number;
+    },
+    onProgress?: (checked: number) => void
+  ): Promise<{
+    signalIdHex: string;
+    claimIdHex: string;
+    candidatePkHex: string;
+    depth: number;
+    ackerPkHex: string;
+    signalContractId: string;
+    signalKeyHex: string;
+    powNonce: number;
+  }> {
+    if (!this.delegateReady || !this.identityPublicKeyHex) {
+      throw new Error("user-delegate not initialized");
+    }
+    const ackerPkHex = this.identityPublicKeyHex;
+    const candidatePkHex = input.candidatePkHex.trim().toLowerCase();
+    const claimIdHex =
+      input.claimIdHex && /^[0-9a-f]{64}$/i.test(input.claimIdHex)
+        ? input.claimIdHex.toLowerCase()
+        : this.wasm.computeSuccessionClaimId({
+            layerIdHex: layer.layerId,
+            depth: input.depth,
+            prevOwnerPkHex: layer.ownerPk,
+            lastCanarySeq: Math.max(1, layer.ownerCanarySeq ?? 1),
+            lastCanaryTs: Math.max(0, Math.floor(layer.ownerCanaryTs || 0)),
+            candidatePkHex,
+          }).claim_id_hex;
+
+    const prep1 = this.wasm.prepareSuccessionAck({
+      layerIdHex: layer.layerId,
+      claimIdHex,
+      candidatePkHex,
+      depth: input.depth,
+      ackerPkHex,
+      seq: input.seq,
+      declaredDay: input.declaredDay,
+    });
+    const powNonce = await solvePowAsync(
+      this.wasm,
+      prep1.pow_challenge_hex,
+      prep1.min_pow_q8,
+      onProgress
+    );
+    const prep2 = this.wasm.prepareSuccessionAck({
+      layerIdHex: layer.layerId,
+      claimIdHex,
+      candidatePkHex,
+      depth: input.depth,
+      ackerPkHex,
+      seq: input.seq,
+      declaredDay: input.declaredDay,
+      powNonce,
+    });
+    const sig = await this.signWithDelegate(prep2.signing_bytes_hex);
+    const fin = this.wasm.finalizeSuccessionAck({
+      layerIdHex: layer.layerId,
+      claimIdHex,
+      candidatePkHex,
+      depth: input.depth,
+      ackerPkHex,
+      seq: input.seq,
+      declaredDay: input.declaredDay,
+      powNonce,
+      sigHex: sig.signatureHex,
+    });
+
+    const signalWasmHex = await this.fetchVerifiedContractWasmHex("signal");
+    const derived = this.wasm.deriveSignalContract({
+      signalWasmHex,
+      layerIdHex: layer.layerId,
+    });
+
+    if (layer.freenetSignalContractId && layer.freenetSignalKeyHex) {
+      try {
+        const upd = this.wasm.freenetEncodeUpdateContract(
+          layer.freenetSignalKeyHex,
+          fin.state_delta_hex
+        );
+        await this.sendFrameSerialized(
+          upd.frame_hex,
+          (m) => m.kind === "update_response" && m.contract_id === layer.freenetSignalContractId,
+          `update:succession-ack:${derived.contract_id.slice(0, 8)}`
+        );
+        return {
+          signalIdHex: fin.signal_id_hex,
+          claimIdHex: fin.claim_id_hex,
+          candidatePkHex,
+          depth: input.depth,
+          ackerPkHex,
+          signalContractId: derived.contract_id,
+          signalKeyHex: derived.contract_key_hex,
+          powNonce,
+        };
+      } catch {
+        // fallback to PUT (creates or CRDT-merges)
+      }
+    }
+
+    const put = this.wasm.freenetEncodePutContract({
+      wasmHex: signalWasmHex,
+      paramsHex: fin.params_hex,
+      stateHex: fin.state_delta_hex,
+      subscribe: true,
+    });
+    const resp = await this.sendFrameSerialized(
+      put.frame_hex,
+      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      `put:succession-ack:${put.contract_id.slice(0, 8)}`
+    );
+    return {
+      signalIdHex: fin.signal_id_hex,
+      claimIdHex: fin.claim_id_hex,
+      candidatePkHex,
+      depth: input.depth,
+      ackerPkHex,
+      signalContractId: String(resp.contract_id ?? put.contract_id),
+      signalKeyHex: put.contract_key_hex,
+      powNonce,
+    };
+  }
+
+  /**
+   * Publish a signed + 12-bit PoW `ForkNotice` to the parent layer's deterministic `JoinContract`
+   * so all users inspecting the parent layer discover the Hard Fork on Freenet!
+   */
+  async publishForkNotice(
+    parentLayerIdHex: string,
+    forkGenesisCborHex: string,
+    forkGenesisTs: number,
+    opts?: {
+      declaredDay?: number;
+      existingJoinContractId?: string;
+      existingJoinKeyHex?: string;
+      onProgress?: (checked: number) => void;
+    }
+  ): Promise<{
+    noticeIdHex: string;
+    joinIdHex: string;
+    joinContractId: string;
+    joinKeyHex: string;
+    forkLayerIdHex: string;
+    signerPkHex: string;
+    declaredDay: number;
+    powNonce: number;
+  }> {
+    if (!this.delegateReady || !this.identityPublicKeyHex) {
+      throw new Error("user-delegate not initialized");
+    }
+    const joinWasmHex = await this.fetchVerifiedContractWasmHex("join");
+    const derived = this.wasm.deriveJoinContract({
+      joinWasmHex,
+      parentLayerIdHex,
+    });
+    const prep1 = this.wasm.prepareForkNotice({
+      parentLayerIdHex,
+      forkGenesisCborHex,
+      forkGenesisTs,
+      declaredDay: opts?.declaredDay,
+    });
+    const powNonce = await solvePowAsync(
+      this.wasm,
+      prep1.pow_challenge_hex,
+      prep1.min_pow_q8,
+      opts?.onProgress
+    );
+    const prep2 = this.wasm.prepareForkNotice({
+      parentLayerIdHex,
+      forkGenesisCborHex,
+      forkGenesisTs,
+      declaredDay: prep1.declared_day,
+      powNonce,
+    });
+    const sig = await this.signWithDelegate(prep2.signing_bytes_hex);
+    const fin = this.wasm.finalizeJoinForkNotice({
+      parentLayerIdHex,
+      forkGenesisCborHex,
+      forkGenesisTs,
+      declaredDay: prep1.declared_day,
+      powNonce,
+      sigHex: sig.signatureHex,
+    });
+
+    if (opts?.existingJoinContractId && opts?.existingJoinKeyHex) {
+      try {
+        const upd = this.wasm.freenetEncodeUpdateContract(
+          opts.existingJoinKeyHex,
+          fin.state_delta_hex
+        );
+        await this.sendFrameSerialized(
+          upd.frame_hex,
+          (m) => m.kind === "update_response" && m.contract_id === opts.existingJoinContractId,
+          `update:join-fork:${derived.contract_id.slice(0, 8)}`
+        );
+        return {
+          noticeIdHex: fin.notice_id_hex,
+          joinIdHex: fin.join_id_hex,
+          joinContractId: derived.contract_id,
+          joinKeyHex: derived.contract_key_hex,
+          forkLayerIdHex: fin.fork_layer_id_hex,
+          signerPkHex: prep2.signer_pk_hex,
+          declaredDay: prep1.declared_day,
+          powNonce,
+        };
+      } catch {
+        // fallback to PUT
+      }
+    }
+
+    const put = this.wasm.freenetEncodePutContract({
+      wasmHex: joinWasmHex,
+      paramsHex: fin.params_hex,
+      stateHex: fin.state_delta_hex,
+      subscribe: true,
+    });
+    const resp = await this.sendFrameSerialized(
+      put.frame_hex,
+      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      `put:join-fork:${put.contract_id.slice(0, 8)}`
+    );
+    return {
+      noticeIdHex: fin.notice_id_hex,
+      joinIdHex: fin.join_id_hex,
+      joinContractId: String(resp.contract_id ?? put.contract_id),
+      joinKeyHex: put.contract_key_hex,
+      forkLayerIdHex: fin.fork_layer_id_hex,
+      signerPkHex: prep2.signer_pk_hex,
+      declaredDay: prep1.declared_day,
+      powNonce,
+    };
+  }
+
+  /** Deterministically discover live `ForkNotice`s targeting `layer` from its `JoinContract`! */
+  async discoverForkNotices(layer: CivicLayer): Promise<{
+    joinContractId: string;
+    joinKeyHex: string;
+    forkNotices: ForkNoticeItem[];
+    memberCount: number;
+  }> {
+    await this.connect();
+    const joinWasmHex = await this.fetchVerifiedContractWasmHex("join");
+    const layerWasmHex = await this.fetchVerifiedContractWasmHex("layer");
+    const derived = this.wasm.deriveJoinContract({
+      joinWasmHex,
+      parentLayerIdHex: layer.layerId,
+    });
+    const req = this.wasm.freenetEncodeGetContract(derived.contract_id, true);
+    const resp = await this.sendFrameSerialized(
+      req.frame_hex,
+      (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
+      `get:join:${derived.contract_id.slice(0, 8)}`,
+      1_800
+    );
+    const dec = this.wasm.decodeJoinState(String(resp.state_hex ?? ""), layerWasmHex);
+    const forkNotices: ForkNoticeItem[] = dec.fork_notices.map((n) => ({
+      noticeId: n.notice_id_hex,
+      parentLayerId: n.parent_layer_id_hex,
+      forkLayerId: n.fork_layer_id_hex,
+      signerPk: n.signer_pk_hex,
+      forkGenesisTs: n.fork_genesis_ts,
+      declaredDay: n.declared_day,
+      parentSnapshotTips: n.parent_snapshot_tips_hex,
+      hasQuorumFallback: n.has_quorum_fallback,
+      tier: n.tier,
+      areaKm2: n.area_km2,
+      centerLat: n.center_lat,
+      centerLon: n.center_lon,
+      forkGenesisCborHex: n.fork_genesis_cbor_hex,
+      forkLayerContractId: n.fork_layer_contract_id ?? undefined,
+      forkLayerContractKeyHex: n.fork_layer_contract_key_hex ?? undefined,
+    }));
+    return {
+      joinContractId: derived.contract_id,
+      joinKeyHex: derived.contract_key_hex,
+      forkNotices,
+      memberCount: dec.member_count,
     };
   }
 
@@ -1479,6 +1799,7 @@ export class FreenetWsClient {
         size_bytes: number;
         kind?: number;
         capture_day_utc?: number | null;
+        exif_encrypted_hash_hex?: string | null;
       }>;
     },
     onProgress?: (msg: string) => void
@@ -1628,11 +1949,12 @@ export class FreenetWsClient {
     };
   }
 
-  /** Fetch & subscribe to any contract, decoding `SpatialBucketState`, `LayerState`, `ModFilterState`, or `MediaChunkState`. */
+  /** Fetch & subscribe to any contract, decoding `SpatialBucketState`, `LayerState`, `ModFilterState`, `MediaChunkState`, `SignalState`, or `JoinState`. */
   async getAndDecodeContract(
     contractId: string,
     mediaBindings?: Record<string, { contractId: string; keyHex: string; mimeType: string }>,
-    subscribe = true
+    subscribe = true,
+    pqExifEnvelopes?: Record<string, string>
   ): Promise<{
     contractId: string;
     stateBytes: number;
@@ -1649,6 +1971,7 @@ export class FreenetWsClient {
       revoked: boolean;
       delegation_cbor_hex: string;
     }> | null;
+    decodedLayerSuccessions: SuccessionProposalItem[] | null;
     decodedModFilter: {
       events: Array<{
         rev: number;
@@ -1690,6 +2013,11 @@ export class FreenetWsClient {
       countersign_counts: Record<string, number>;
       dispute_counts: Record<string, number>;
       total_signals: number;
+      successions: SuccessionProposalItem[];
+    } | null;
+    decodedJoinNotices: {
+      forkNotices: ForkNoticeItem[];
+      memberCount: number;
     } | null;
   }> {
     await this.connect();
@@ -1720,6 +2048,7 @@ export class FreenetWsClient {
       revoked: boolean;
       delegation_cbor_hex: string;
     }> | null = null;
+    let decodedLayerSuccessions: SuccessionProposalItem[] | null = null;
     let decodedModFilter: {
       events: Array<{
         rev: number;
@@ -1761,11 +2090,18 @@ export class FreenetWsClient {
       countersign_counts: Record<string, number>;
       dispute_counts: Record<string, number>;
       total_signals: number;
+      successions: SuccessionProposalItem[];
+    } | null = null;
+    let decodedJoinNotices: {
+      forkNotices: ForkNoticeItem[];
+      memberCount: number;
     } | null = null;
 
     try {
       const b = this.wasm.decodeSpatialBucketState(stateHex);
-      decodedBucketPoints = b.points.map((p) => decodedBucketPointToCivic(p, cid, mediaBindings));
+      decodedBucketPoints = b.points.map((p) =>
+        decodedBucketPointToCivic(p, cid, mediaBindings, pqExifEnvelopes)
+      );
     } catch {
       try {
         const l = this.wasm.decodeLayerState(stateHex);
@@ -1773,6 +2109,16 @@ export class FreenetWsClient {
         decodedLayerRaid = l.raid_pow_epoch ?? null;
         decodedLayerPresidioEpoch = l.presidio_epoch ?? null;
         decodedLayerSafetyMods = l.safety_mods ?? null;
+        decodedLayerSuccessions = (l.successions ?? []).map((s) => ({
+          claimId: s.claim_id_hex,
+          candidatePk: s.candidate_pk_hex,
+          depth: s.depth,
+          ackCount: s.ack_count,
+          ackPks: s.ack_pks,
+          source: "layer",
+          totalWeight: s.total_weight,
+          prevOwnerPk: s.prev_owner_pk_hex,
+        }));
       } catch {
         try {
           decodedModFilter = this.wasm.decodeModFilterState(stateHex);
@@ -1781,9 +2127,48 @@ export class FreenetWsClient {
             decodedMediaChunk = this.wasm.decodeMediaChunkState(stateHex);
           } catch {
             try {
-              decodedSignals = this.wasm.decodeSignalState(stateHex);
+              const s = this.wasm.decodeSignalState(stateHex);
+              decodedSignals = {
+                reports: s.reports,
+                countersign_counts: s.countersign_counts,
+                dispute_counts: s.dispute_counts,
+                total_signals: s.total_signals,
+                successions: (s.successions ?? []).map((x) => ({
+                  claimId: x.claim_id_hex,
+                  candidatePk: x.candidate_pk_hex,
+                  depth: x.depth,
+                  ackCount: x.ack_count,
+                  ackPks: x.ack_pks,
+                  maxDeclaredDay: x.max_declared_day,
+                  source: "signal",
+                })),
+              };
             } catch {
-              // other contract state format
+              try {
+                const j = this.wasm.decodeJoinState(stateHex);
+                decodedJoinNotices = {
+                  memberCount: j.member_count,
+                  forkNotices: j.fork_notices.map((n) => ({
+                    noticeId: n.notice_id_hex,
+                    parentLayerId: n.parent_layer_id_hex,
+                    forkLayerId: n.fork_layer_id_hex,
+                    signerPk: n.signer_pk_hex,
+                    forkGenesisTs: n.fork_genesis_ts,
+                    declaredDay: n.declared_day,
+                    parentSnapshotTips: n.parent_snapshot_tips_hex,
+                    hasQuorumFallback: n.has_quorum_fallback,
+                    tier: n.tier,
+                    areaKm2: n.area_km2,
+                    centerLat: n.center_lat,
+                    centerLon: n.center_lon,
+                    forkGenesisCborHex: n.fork_genesis_cbor_hex,
+                    forkLayerContractId: n.fork_layer_contract_id ?? undefined,
+                    forkLayerContractKeyHex: n.fork_layer_contract_key_hex ?? undefined,
+                  })),
+                };
+              } catch {
+                // other contract state format
+              }
             }
           }
         }
@@ -1798,9 +2183,11 @@ export class FreenetWsClient {
       decodedLayerRaid,
       decodedLayerPresidioEpoch,
       decodedLayerSafetyMods,
+      decodedLayerSuccessions,
       decodedModFilter,
       decodedMediaChunk,
       decodedSignals,
+      decodedJoinNotices,
     };
   }
 
@@ -1815,6 +2202,7 @@ export class FreenetWsClient {
       tags: string[];
       dagParentsHex: string[];
       hasMediaPlaceholder?: boolean;
+      hasPqExifPlaceholder?: boolean;
     }
   ): { estimatedCborBytes: number; pointCellU64: string } {
     const authorPkHex = this.identityPublicKeyHex ?? "00".repeat(32);
@@ -1827,6 +2215,7 @@ export class FreenetWsClient {
             size_bytes: 1024,
             kind: 0,
             capture_day_utc: Math.floor(pointInput.createdTs / 86_400),
+            exif_encrypted_hash_hex: pointInput.hasPqExifPlaceholder ? "bb".repeat(32) : null,
           },
         ]
       : [];

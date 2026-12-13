@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Strict 2-Identity Multi-User + Privacy + Scalability Live Freenet WebContainer E2E (v14)
+ * Strict 2-Identity Multi-User + Privacy + Scalability + Governance Live Freenet WebContainer E2E (v21)
  * inside Freenet's opaque sandboxed iframe (`http://127.0.0.1:7509/v1/contract/web/<CONTRACT_ID>/`).
  *
  * Proves end-to-end:
@@ -9,26 +9,31 @@
  *    `LayerContract v0.2` (`OwnerCanary seq=1`) + public `LdiAnnounceContract` + signed `LAYER_META`
  *    title/description in Owner's `ModFilterContract v0.2`!
  * 3. Pre-PoW `MAX_LIGHT_POINT_BYTES` guard rejects oversized text BEFORE uploading any MediaChunk.
- * 4. EXIF PRIVACY PROOF: Real JPEG with embedded EXIF `DateTimeOriginal = "2026:11:20 14:30:00"` +
- *    sensitive COM GPS string uploaded -> UI extracts `2026-11-20` AND live `GET` on `MediaChunkContract`
- *    proves ZERO EXIF/GPS bytes exist on Freenet (`exif=none`)!
+ * 4. EXIF PRIVACY + OPT-IN PQ EXIF PROOF (`ML-KEM-768 + X25519 + XChaCha20-Poly1305`):
+ *    Real JPEG with embedded EXIF `DateTimeOriginal = "2026:11:20 14:30:00"` + sensitive COM GPS string
+ *    uploaded WITH `#new-point-pq-exif` CHECKED -> UI extracts `2026-11-20`, live `GET` on
+ *    `MediaChunkContract` proves ZERO EXIF/GPS bytes exist on Freenet (`exif=none`), AND
+ *    `Decrypt PQ EXIF` in Inspector opens the ML-KEM-768 + X25519 envelope cleanly!
  * 5. Multi-bucket sharding: Point B (~14 km away) publishes to distinct Shard B + registers in `ShardManifestContract`.
  * 6. Live Evergreen `VitalityPing`, live 72h `PowSignal` (`Defend`), live `OwnerCanary` `UPDATE`,
  *    live **`Raid Mode (+2 bits)` `UPDATE`** on `LayerContract v0.2` (verified via `GET` `raid_epoch=1`),
- *    and live `ModFilter` `Hide` (`UPDATE`)!
+ *    live `ModFilter` `Hide` (`UPDATE`), live **`Succession` proposal** (`SignalContract` `AbandonAck`),
+ *    and live **Hard Fork -> `ForkNotice`** published to parent's deterministic `JoinContract`!
  * 7. TRUE 2-IDENTITY MULTI-USER TEST (`pk_A` -> `pk_B`, `pk_B != pk_A`):
  *    Exports `pk_A`'s seed, switches delegate to a fresh random 2nd identity `pk_B` (`Import Seed`),
  *    resets workspace to the 7 clean demo layers (zero private maps!), clicks `Discover LDI`:
  *    - Discovers User A's layer WITH its **real human-readable title** (`uniqueLayerName`), NOT `"Freenet Layer ..."`!
  *    - Auto-discovers User A's `Raid Mode E1` + `ModFilter` + both shards from `ShardManifestContract`!
+ *    - Auto-discovers User A's Hard Fork **`ForkNotice`** from parent's `JoinContract`!
+ *    - Auto-discovers User A's live **Succession proposal** and co-signs **`AbandonAck`** as `pk_B` (`acks=2`)!
  *    - Renders User A's EXIF-stripped photo (`<img>`, `2026-11-20`) via deterministic `MediaChunkContract` derivation!
  *    - **REFUSED** from overwriting User A's layer (`Publish Layer (PUT)` blocked)!
  *    - **REJECTED BY FREENET NODE** when `pk_B` attempts `Physically Retire` on `pk_A`'s photo (`Media retirement error`)!
  *    - **COLLABORATES** by adding a new 19-bit Raid-Mode point signed by `pk_B` into `pk_A`'s layer!
  * 8. SEED MIGRATION / RESTORE (`pk_B` -> `pk_A`):
- *    Restores `pk_A` via `Import Seed`, reloads, verifies `pk_A` survives reload and now **SUCCEEDS**
+ *    Owner delegates `pk_B` as Safety Mod -> `pk_B` survives reload, sees `acks=2` & `ForkNotice`, and now **SUCCEEDS**
  *    in `Physically Retire` -> live `GET` confirms `retired=true, bytes=0, exif=none`!
- *    Plus confirmed Workspace Export/Import + 0 console/page errors & 0 external CDN URLs.
+ *    Plus Owner SafetyMod revocation, confirmed Workspace Export/Import, 0 console/page errors & 0 external CDN URLs.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -181,7 +186,7 @@ async function main() {
     }
 
     // 2. Identity A creates & publishes a unique Res2 layer at London -> LayerContract + LDI + LAYER_META!
-    const uniqueLayerName = `London Civic v14 ${Date.now()}`;
+    const uniqueLayerName = `London Civic v21 ${Date.now()}`;
     await root.locator("#btn-new-layer-open").click();
     await root.locator("#nl-name").fill(uniqueLayerName);
     await root.locator("#nl-desc").fill("Verified multi-user civic map with EXIF-stripped photo proofs");
@@ -216,7 +221,8 @@ async function main() {
       .waitFor({ timeout: 10_000 });
     console.log(`[live-freenet-e2e] Pre-PoW MAX_LIGHT_POINT_BYTES guard OK.`);
 
-    // 4. User A uploads Point A with EXIF DateTimeOriginal + GPS secret -> verify EXIF extracted AND stripped on Freenet!
+    // 4. User A uploads Point A with EXIF DateTimeOriginal + GPS secret + OPT-IN PQ EXIF (ML-KEM-768 + X25519)
+    //    -> verify EXIF extracted, public MediaChunkContract STILL has exif=none, AND Decrypt PQ EXIF opens envelope!
     const photoProofText = `EXIF Stripped Proof ${Date.now()}`;
     await root.locator("#draft-lat").fill("51.5074");
     await root.locator("#draft-lat").dispatchEvent("change");
@@ -228,16 +234,28 @@ async function main() {
       mimeType: "image/jpeg",
       buffer: makeExifJpegBuffer("2026:11:20 14:30:00"),
     });
+    await root.locator("#new-point-pq-exif").check();
     await root.locator("#btn-add-point").click();
     await root
       .locator("#pow-status")
-      .filter({ hasText: /Published LIVE.*EXIF 2026:11:20/ })
+      .filter({ hasText: /Published LIVE.*EXIF 2026:11:20.*\+ PQ-EXIF sealed/ })
       .waitFor({ timeout: 45_000 });
     const ptAStatus = await root.locator("#pow-status").textContent();
     const bucketAId = await root.locator("#freenet-contract-id").inputValue();
     const pointAId = await root.locator("#mod-target-point").inputValue();
-    console.log(`[live-freenet-e2e] Point A (${pointAId.slice(0, 12)}…) + EXIF-stripped MediaChunk + ShardManifest OK: ${ptAStatus}`);
+    console.log(`[live-freenet-e2e] Point A (${pointAId.slice(0, 12)}…) + EXIF-stripped MediaChunk + PQ-EXIF + ShardManifest OK: ${ptAStatus}`);
     await root.locator("img[data-live-media-img]").waitFor({ timeout: 20_000 });
+
+    // Verify Decrypt PQ EXIF in Inspector opens the ML-KEM-768 + X25519 + XChaCha20-Poly1305 envelope!
+    const openPqBtn = root.locator("button[data-open-pq-exif]").first();
+    await openPqBtn.waitFor({ timeout: 10_000 });
+    const pqBlobHash = await openPqBtn.getAttribute("data-open-pq-exif");
+    await openPqBtn.click();
+    const pqOutEl = root.locator(`[data-pq-exif-output="${pqBlobHash}"]`);
+    await pqOutEl
+      .filter({ hasText: /PQ EXIF Decrypted:.*2026:11:20 14:30:00.*exif-gps-evidence\.jpg/ })
+      .waitFor({ timeout: 15_000 });
+    console.log(`[live-freenet-e2e] PQ EXIF DECRYPT OK IN INSPECTOR: ${await pqOutEl.textContent()}`);
 
     // Export User A's workspace quickly to grab the exact MediaChunkContract ID and verify exif=none on Freenet!
     const [dlA] = await Promise.all([
@@ -347,6 +365,44 @@ async function main() {
       .waitFor({ timeout: 30_000 });
     console.log(`[live-freenet-e2e] ${await root.locator("#report-status").textContent()}`);
 
+    // 6b. Live Succession Proposal (SignalContract AbandonAck) + Live Hard Fork -> ForkNotice on parent JoinContract!
+    await root.locator("#tab-btn-gov").click();
+    await root.locator("#btn-propose-succession").click();
+    await root
+      .locator("#succession-status")
+      .filter({ hasText: /Succession proposal LIVE on Freenet.*acks=1/ })
+      .waitFor({ timeout: 30_000 });
+    const succRowA = root.locator("#succession-list [data-succession-claim]").first();
+    await succRowA.waitFor({ timeout: 10_000 });
+    const successionClaimId = await succRowA.getAttribute("data-succession-claim");
+    if (!successionClaimId || !/^[0-9a-f]{64}$/i.test(successionClaimId)) {
+      throw new Error(`Invalid successionClaimId: ${successionClaimId}`);
+    }
+    console.log(`[live-freenet-e2e] Live Succession proposed by pk_A (claim=${successionClaimId.slice(0, 12)}…): ${await root.locator("#succession-status").textContent()}`);
+
+    // Live Hard Fork -> automatically announces signed + PoW ForkNotice to parent's deterministic JoinContract!
+    const forkLayerName = `Forked Civic v21 ${Date.now()}`;
+    await root.locator("#fork-name").fill(forkLayerName);
+    await root.locator("#btn-hard-fork").click();
+    await root
+      .locator("#fork-status")
+      .filter({ hasText: /Hard Fork created/ })
+      .waitFor({ timeout: 10_000 });
+    console.log(`[live-freenet-e2e] ${await root.locator("#fork-status").textContent()}`);
+
+    await root.locator("#tab-btn-explore").click();
+    await root.locator("#btn-freenet-put-layer").click();
+    await root
+      .locator("#freenet-sync-status")
+      .filter({ hasText: /Published LIVE on Freenet!.*ForkNotice=[1-9A-HJ-NP-Za-km-z]{8,}/ })
+      .waitFor({ timeout: 90_000 });
+    const forkPutTxt = await root.locator("#freenet-sync-status").textContent();
+    const forkLayerIdPrefix = forkPutTxt?.match(/layerId=([0-9a-f]{12})/i)?.[1];
+    if (!forkLayerIdPrefix) {
+      throw new Error(`Missing fork layerId prefix in PUT status: ${forkPutTxt}`);
+    }
+    console.log(`[live-freenet-e2e] Hard Fork + ForkNotice LIVE on parent JoinContract (fork=${forkLayerIdPrefix}…): ${forkPutTxt}`);
+
     // =========================================================================
     // 7. TRUE 2-IDENTITY MULTI-USER SWITCH: Switch delegate from pk_A -> pk_B!
     // =========================================================================
@@ -417,6 +473,32 @@ async function main() {
       throw new Error(`Expected User B to auto-enforce User A's ModFilter Hide (1 hidden), got: ${tmUserB}`);
     }
     console.log(`[live-freenet-e2e] User B synced live Presidio E2 + Raid E1 (${badgeUserB}) AND auto-enforced Owner ModFilter (${tmUserB})!`);
+
+    // Assert User B auto-discovered User A's Hard Fork ForkNotice on parent's JoinContract AND co-signs Succession AbandonAck!
+    await root.locator("#tab-btn-gov").click();
+    const forkNoticeRowB = root
+      .locator("#fork-notices-list [data-fork-notice]")
+      .filter({ hasText: new RegExp(`Fork ${forkLayerIdPrefix}`, "i") })
+      .first();
+    await forkNoticeRowB.waitFor({ timeout: 15_000 });
+    console.log(`[live-freenet-e2e] User B auto-discovered Hard Fork ForkNotice on parent JoinContract: ${await forkNoticeRowB.textContent()}`);
+
+    const succRowB = root.locator(`#succession-list [data-succession-claim="${successionClaimId}"]`);
+    await succRowB.waitFor({ timeout: 15_000 });
+    const succRowBTxtBefore = await succRowB.textContent();
+    if (!succRowBTxtBefore?.includes("acks=1")) {
+      throw new Error(`Expected User B to sync acks=1 before co-sign, got: ${succRowBTxtBefore}`);
+    }
+    await root.locator(`button[data-ack-claim="${successionClaimId}"]`).click();
+    await root
+      .locator("#succession-status")
+      .filter({ hasText: /AbandonAck LIVE on Freenet SignalContract.*acks=2/ })
+      .waitFor({ timeout: 30_000 });
+    await succRowB
+      .filter({ hasText: /acks=2 \(you acked\)/ })
+      .waitFor({ timeout: 10_000 });
+    console.log(`[live-freenet-e2e] User B co-signed Succession AbandonAck LIVE on Freenet (acks=2): ${await root.locator("#succession-status").textContent()}`);
+    await root.locator("#tab-btn-explore").click();
 
     // Assert User B is REFUSED from overwriting User A's layer with Publish Layer (PUT)!
     await root.locator("#btn-freenet-put-layer").click();
@@ -566,7 +648,7 @@ async function main() {
     if (externalRequests.length > 0) throw new Error(`Zero-CDN violation: ${externalRequests.join(", ")}`);
 
     console.log(
-      `[live-freenet-e2e] ALL v14 2-IDENTITY (pk_A vs pk_B) + EXIF PRIVACY + REAL TITLE + RAID MODE + COLLABORATION + UNAUTHORIZED RETIRE REJECTION + OWNER RETIRE CHECKS PASSED (0 errors, 0 external URLs)!`
+      `[live-freenet-e2e] ALL v21 2-IDENTITY (pk_A vs pk_B) + PQ-EXIF PRIVACY + HARD FORK JOINCONTRACT NOTICE + SUCCESSION ABANDONACK CO-SIGN + REAL TITLE + RAID MODE + COLLABORATION + UNAUTHORIZED RETIRE REJECTION + DELEGATED SAFETY MOD CHECKS PASSED (0 errors, 0 external URLs)!`
     );
   } catch (err) {
     try {

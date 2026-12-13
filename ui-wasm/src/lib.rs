@@ -16,7 +16,8 @@ use freenet_stdlib::prelude::{
     WrappedState,
 };
 use geolattice_common::canonical::{
-    cbor_decode_strict, cbor_encode_canonical, decode_hex, encode_hex, Hash32, PubKey, Sig64,
+    cbor_decode_strict, cbor_encode_canonical, decode_hex, encode_hex, CanonicalWriter, Hash32,
+    PubKey, Sig64,
 };
 use geolattice_common::crypto::{public_key_from_seed, sign_ed25519, SIG_ALGO_ED25519};
 use geolattice_common::delegate_protocol::{DelegateCommand, DelegateReply};
@@ -27,7 +28,8 @@ use geolattice_common::fora_gov::{
     VitalityPing, MAX_SAFETY_MOD_QUORUM,
 };
 use geolattice_common::media::{
-    sanitize_exif, FullExifMetadata, MediaChunkKind, MAX_MEDIA_CHUNK_BYTES,
+    sanitize_exif, FullExifMetadata, MediaChunkKind, PqExifEnvelope, PqPublicKeyBundle,
+    MAX_MEDIA_CHUNK_BYTES,
 };
 use geolattice_common::pow::{
     layer_creation_target_q8, solve_pow, verify_pow, LdiTier, PowCurveConfig, PowProof,
@@ -41,11 +43,12 @@ use geolattice_common::ranking::{
 };
 use geolattice_common::types::{
     ActiveShardEntry, AnnounceAuthority, AnnounceEntry, AnnounceRecord, AnnounceStatus, CoModCert,
-    CoModRevocation, CompactionAttestation, CompactionRecord, Coord, CounterClaim, Geometry,
-    LayerGenesis, MediaKind, MediaRef, ModAction, ModFilterEvent, OverflowEpochPointer, PointBody,
-    PointHeader, PointImmutable, PowRatchetUpdate, ProvenanceTier, RankClaim, SanitizedExif,
-    SignalKind, SignalRecord, SignedOwnerCanary, SplitRecord, SuccessionSnapshot, WeightClass,
-    MAX_LIGHT_POINT_BYTES,
+    CoModRevocation, CompactionAttestation, CompactionRecord, Coord, CounterClaim,
+    ForkNoticeRecord, Geometry, JoinMemberEntry, JoinMode, LayerGenesis, MediaKind, MediaRef,
+    ModAction, ModFilterEvent, OverflowEpochPointer, PointBody, PointHeader, PointImmutable,
+    PowRatchetUpdate, ProvenanceTier, RankClaim, SanitizedExif, SignalKind, SignalRecord,
+    SignedOwnerCanary, SplitRecord, SuccessionSnapshot, WeightClass, MAX_LIGHT_POINT_BYTES,
+    MAX_SUCCESSION_DEPTH,
 };
 use serde::{Deserialize, Serialize};
 
@@ -550,6 +553,8 @@ pub enum RpcRequest {
         declared_day: u32,
         reason_code: u16,
         #[serde(default)]
+        payload_hash_hex: Option<String>,
+        #[serde(default)]
         pow_nonce: Option<u64>,
     },
     /// Step 2 of delegate-signed + PoW `SignalRecord`: verifies PoW + Ed25519 sig and emits `SignalContract` delta.
@@ -561,6 +566,8 @@ pub enum RpcRequest {
         seq: u64,
         declared_day: u32,
         reason_code: u16,
+        #[serde(default)]
+        payload_hash_hex: Option<String>,
         pow_nonce: u64,
         sig_hex: String,
     },
@@ -596,6 +603,93 @@ pub enum RpcRequest {
         owner_pk_hex: String,
         sig_hex: String,
     },
+    /// Deterministically derive a parent layer's public `OpenWithPow` `JoinContract` address for Hard Fork discovery.
+    DeriveJoinContract {
+        join_wasm_hex: String,
+        parent_layer_id_hex: String,
+    },
+    /// Step 1 of delegate-signed + PoW `ForkNoticeRecord` for `JoinContract`.
+    PrepareForkNotice {
+        parent_layer_id_hex: String,
+        fork_genesis_cbor_hex: String,
+        fork_genesis_ts: u64,
+        #[serde(default)]
+        declared_day: Option<u32>,
+        #[serde(default)]
+        pow_nonce: Option<u64>,
+    },
+    /// Step 2 of delegate-signed + PoW `ForkNoticeRecord`: verifies self and emits `JoinParams` + 1-notice `JoinState` delta.
+    FinalizeJoinForkNotice {
+        parent_layer_id_hex: String,
+        fork_genesis_cbor_hex: String,
+        fork_genesis_ts: u64,
+        #[serde(default)]
+        declared_day: Option<u32>,
+        pow_nonce: u64,
+        sig_hex: String,
+    },
+    /// Decode a `JoinState` CBOR from Freenet `GetResponse` or `UpdateNotification` into discovered `fork_notices`.
+    DecodeJoinState {
+        state_hex: String,
+        #[serde(default)]
+        layer_wasm_hex: Option<String>,
+    },
+    /// Compute canonical deterministic `SuccessionSnapshot::claim_id()` for a succession proposal.
+    ComputeSuccessionClaimId {
+        layer_id_hex: String,
+        depth: u8,
+        prev_owner_pk_hex: String,
+        last_canary_seq: u64,
+        last_canary_ts: u64,
+        candidate_pk_hex: String,
+    },
+    /// Step 1 of delegate-signed + 12-bit PoW `SignalKind::AbandonAck` for live multi-user succession co-signing on `SignalContract`.
+    PrepareSuccessionAck {
+        layer_id_hex: String,
+        claim_id_hex: String,
+        candidate_pk_hex: String,
+        depth: u8,
+        acker_pk_hex: String,
+        seq: u64,
+        declared_day: u32,
+        #[serde(default)]
+        pow_nonce: Option<u64>,
+    },
+    /// Step 2 of delegate-signed + 12-bit PoW `SignalKind::AbandonAck`: verifies self and emits `SignalContract` delta.
+    FinalizeSuccessionAck {
+        layer_id_hex: String,
+        claim_id_hex: String,
+        candidate_pk_hex: String,
+        depth: u8,
+        acker_pk_hex: String,
+        seq: u64,
+        declared_day: u32,
+        pow_nonce: u64,
+        sig_hex: String,
+    },
+    /// Verify a full-quorum offline-verifiable `SuccessionSnapshot` CBOR and emit a `LayerState` delta for `LayerContract v0.2`.
+    FinalizeLayerSuccessionUpdate {
+        snapshot_cbor_hex: String,
+        min_point_pow_q8: u16,
+        q_succession_min: u32,
+    },
+    /// Deterministically derive a recipient's hybrid PQ public bundle (`ML-KEM-768 + X25519`) from a 32-byte seed.
+    DerivePqPublicBundle {
+        seed_hex: String,
+    },
+    /// Seal EXIF metadata JSON to a recipient's `PqPublicKeyBundle` using `ML-KEM-768 + X25519 + XChaCha20-Poly1305`.
+    SealPqExifEnvelope {
+        recipient_bundle_cbor_hex: String,
+        plaintext_json: String,
+        entropy_hex: String,
+        #[serde(default)]
+        blob_hash_hex: Option<String>,
+    },
+    /// Open a `PqExifEnvelope` CBOR using the recipient's 32-byte master seed.
+    OpenPqExifEnvelope {
+        recipient_seed_hex: String,
+        envelope_cbor_hex: String,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -607,6 +701,8 @@ pub struct MediaRefRpcInput {
     pub kind: u8,
     #[serde(default)]
     pub capture_day_utc: Option<u32>,
+    #[serde(default)]
+    pub exif_encrypted_hash_hex: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -709,6 +805,12 @@ fn parse_media_refs(
             2 => MediaKind::Video,
             _ => MediaKind::Document,
         };
+        let exif_encrypted_hash = m
+            .exif_encrypted_hash_hex
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(parse_hash32)
+            .transpose()?;
         out.push(MediaRef {
             blob_hash: bh,
             original_hash: bh,
@@ -721,7 +823,7 @@ fn parse_media_refs(
                 orientation: 1,
                 coarse_cell: Some(coarse_cell),
             }),
-            exif_encrypted_hash: None,
+            exif_encrypted_hash,
             c2pa_sidecar_hash: None,
             perceptual_hash: None,
             duration_ms: None,
@@ -1764,6 +1866,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                             "size_bytes": m.size_bytes,
                             "kind": m.kind as u8,
                             "capture_day_utc": m.exif_public.and_then(|e| e.capture_day_utc),
+                            "exif_encrypted_hash_hex": m.exif_encrypted_hash.map(|h| h.to_hex()),
                         })
                     })
                     .collect();
@@ -1848,12 +1951,34 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                     }))
                 })
                 .collect();
+            let successions: Vec<_> = decoded
+                .successions
+                .iter()
+                .filter_map(|(cid, snap)| {
+                    let snap_cbor = cbor_encode_canonical(snap).ok()?;
+                    let total_weight: u32 = snap.acks.values().map(|a| a.base_weight()).sum();
+                    let ack_pks: Vec<String> = snap.acks.keys().map(|pk| pk.to_hex()).collect();
+                    Some(serde_json::json!({
+                        "claim_id_hex": cid.to_hex(),
+                        "prev_owner_pk_hex": snap.prev_owner_pk.to_hex(),
+                        "candidate_pk_hex": snap.new_owner_pk.to_hex(),
+                        "depth": snap.depth,
+                        "last_canary_seq": snap.last_canary_seq,
+                        "last_canary_ts": snap.last_canary_ts,
+                        "ack_count": ack_pks.len(),
+                        "total_weight": total_weight,
+                        "ack_pks": ack_pks,
+                        "snapshot_cbor_hex": encode_hex(&snap_cbor),
+                    }))
+                })
+                .collect();
             Ok(serde_json::json!({
                 "canaries": canaries,
                 "co_mod_count": decoded.co_mod_certs.len(),
                 "raid_pow_epoch": raid_json,
                 "presidio_epoch": presidio_epoch,
                 "safety_mods": safety_mods,
+                "successions": successions,
             }))
         }
         RpcRequest::PrepareOwnerCanary {
@@ -3271,6 +3396,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             seq,
             declared_day,
             reason_code,
+            payload_hash_hex,
             pow_nonce,
         } => {
             let sk = parse_signal_kind(&kind)?;
@@ -3279,6 +3405,11 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             } else {
                 12 * 256
             };
+            let payload_hash = payload_hash_hex
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(parse_hash32)
+                .transpose()?;
             let rec = SignalRecord {
                 layer_id: parse_hash32(&layer_id_hex)?,
                 kind: sk,
@@ -3287,7 +3418,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 seq,
                 declared_day,
                 reason_code,
-                payload_hash: None,
+                payload_hash,
                 pow: PowProof {
                     algo: POW_ALGO_BLAKE3,
                     nonce: pow_nonce.unwrap_or(0),
@@ -3309,11 +3440,17 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             seq,
             declared_day,
             reason_code,
+            payload_hash_hex,
             pow_nonce,
             sig_hex,
         } => {
             let layer_id = parse_hash32(&layer_id_hex)?;
             let sk = parse_signal_kind(&kind)?;
+            let payload_hash = payload_hash_hex
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(parse_hash32)
+                .transpose()?;
             let rec = SignalRecord {
                 layer_id,
                 kind: sk,
@@ -3322,7 +3459,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 seq,
                 declared_day,
                 reason_code,
-                payload_hash: None,
+                payload_hash,
                 pow: PowProof {
                     algo: POW_ALGO_BLAKE3,
                     nonce: pow_nonce,
@@ -3352,12 +3489,20 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             struct SignalStateDec {
                 signals: BTreeMap<(u8, Hash32, PubKey), SignalRecord>,
             }
+            #[derive(Default)]
+            struct SuccessionSignalAcc {
+                candidate_pk_hex: Option<String>,
+                depth: u8,
+                ack_pks: BTreeSet<String>,
+                max_declared_day: u32,
+            }
             let raw = decode_hex(&state_hex).map_err(|e| e.to_string())?;
             let decoded: SignalStateDec =
                 cbor_decode_strict(&raw).map_err(|e| format!("signal decode failed: {e}"))?;
             let mut reports = Vec::new();
             let mut countersign_counts: BTreeMap<String, u32> = BTreeMap::new();
             let mut dispute_counts: BTreeMap<String, u32> = BTreeMap::new();
+            let mut succession_map: BTreeMap<Hash32, SuccessionSignalAcc> = BTreeMap::new();
             for rec in decoded.signals.values() {
                 let tid = rec.target_id.to_hex();
                 match rec.kind {
@@ -3377,13 +3522,39 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                     SignalKind::Dispute => {
                         *dispute_counts.entry(tid).or_insert(0) += 1;
                     }
+                    SignalKind::AbandonAck => {
+                        let entry = succession_map.entry(rec.target_id).or_default();
+                        if entry.candidate_pk_hex.is_none() {
+                            entry.candidate_pk_hex = rec.payload_hash.map(|h| h.to_hex());
+                        }
+                        if entry.depth == 0 {
+                            entry.depth = (rec.reason_code.clamp(1, MAX_SUCCESSION_DEPTH as u16)) as u8;
+                        }
+                        entry.ack_pks.insert(rec.author_pk.to_hex());
+                        entry.max_declared_day = entry.max_declared_day.max(rec.declared_day);
+                    }
                     _ => {}
                 }
             }
+            let successions: Vec<_> = succession_map
+                .into_iter()
+                .map(|(cid, acc)| {
+                    let ack_pks: Vec<String> = acc.ack_pks.into_iter().collect();
+                    serde_json::json!({
+                        "claim_id_hex": cid.to_hex(),
+                        "candidate_pk_hex": acc.candidate_pk_hex.unwrap_or_default(),
+                        "depth": if acc.depth == 0 { 1 } else { acc.depth },
+                        "ack_count": ack_pks.len(),
+                        "ack_pks": ack_pks,
+                        "max_declared_day": acc.max_declared_day,
+                    })
+                })
+                .collect();
             Ok(serde_json::json!({
                 "reports": reports,
                 "countersign_counts": countersign_counts,
                 "dispute_counts": dispute_counts,
+                "successions": successions,
                 "total_signals": decoded.signals.len(),
             }))
         }
@@ -3505,7 +3676,473 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 "state_hex": encode_hex(&state_cbor),
             }))
         }
+        RpcRequest::DeriveJoinContract {
+            join_wasm_hex,
+            parent_layer_id_hex,
+        } => {
+            let wasm = decode_hex(&join_wasm_hex).map_err(|e| e.to_string())?;
+            let parent_layer_id = parse_hash32(&parent_layer_id_hex)?;
+            let (params, join_id) = canonical_fork_join_params(parent_layer_id);
+            let params_cbor = cbor_encode_canonical(&params)?;
+            let (cid, key_hex) = derive_contract_id_and_key(&wasm, &params_cbor)?;
+            Ok(serde_json::json!({
+                "contract_id": cid,
+                "contract_key_hex": key_hex,
+                "params_hex": encode_hex(&params_cbor),
+                "join_id_hex": join_id.to_hex(),
+                "min_proposal_pow_q8": params.min_proposal_pow_q8,
+                "min_genesis_pow_q8": params.min_genesis_pow_q8,
+            }))
+        }
+        RpcRequest::PrepareForkNotice {
+            parent_layer_id_hex,
+            fork_genesis_cbor_hex,
+            fork_genesis_ts,
+            declared_day,
+            pow_nonce,
+        } => {
+            let parent_layer_id = parse_hash32(&parent_layer_id_hex)?;
+            let g_bytes = decode_hex(&fork_genesis_cbor_hex).map_err(|e| e.to_string())?;
+            let fork_genesis: LayerGenesis = cbor_decode_strict(&g_bytes)
+                .map_err(|e| format!("invalid fork_genesis CBOR: {e}"))?;
+            let fork_layer_id = fork_genesis.layer_id();
+            if fork_genesis.parent_layer_id != Some(parent_layer_id) {
+                return Err("fork_genesis.parent_layer_id does not match parent_layer_id_hex".into());
+            }
+            if parent_layer_id == fork_layer_id {
+                return Err("fork_layer_id must differ from parent_layer_id".into());
+            }
+            let (params, join_id) = canonical_fork_join_params(parent_layer_id);
+            let day = declared_day.unwrap_or_else(|| (fork_genesis_ts / 86_400) as u32);
+            let signer_pk = fork_genesis.creator_pk;
+            let notice = ForkNoticeRecord {
+                join_id,
+                parent_layer_id,
+                fork_layer_id,
+                fork_genesis,
+                fork_genesis_ts,
+                quorum_fallback: None,
+                declared_day: day,
+                signer_pk,
+                pow: PowProof {
+                    algo: POW_ALGO_BLAKE3,
+                    nonce: pow_nonce.unwrap_or(0),
+                },
+                sig_algo: SIG_ALGO_ED25519,
+                sig: Sig64::ZERO,
+            };
+            Ok(serde_json::json!({
+                "join_id_hex": join_id.to_hex(),
+                "parent_layer_id_hex": parent_layer_id.to_hex(),
+                "fork_layer_id_hex": fork_layer_id.to_hex(),
+                "signer_pk_hex": signer_pk.to_hex(),
+                "declared_day": day,
+                "pow_challenge_hex": notice.pow_challenge().to_hex(),
+                "signing_bytes_hex": encode_hex(&notice.signing_bytes()),
+                "min_pow_q8": params.min_proposal_pow_q8,
+            }))
+        }
+        RpcRequest::FinalizeJoinForkNotice {
+            parent_layer_id_hex,
+            fork_genesis_cbor_hex,
+            fork_genesis_ts,
+            declared_day,
+            pow_nonce,
+            sig_hex,
+        } => {
+            let parent_layer_id = parse_hash32(&parent_layer_id_hex)?;
+            let g_bytes = decode_hex(&fork_genesis_cbor_hex).map_err(|e| e.to_string())?;
+            let fork_genesis: LayerGenesis = cbor_decode_strict(&g_bytes)
+                .map_err(|e| format!("invalid fork_genesis CBOR: {e}"))?;
+            let fork_layer_id = fork_genesis.layer_id();
+            let signer_pk = fork_genesis.creator_pk;
+            let (params, join_id) = canonical_fork_join_params(parent_layer_id);
+            let day = declared_day.unwrap_or_else(|| (fork_genesis_ts / 86_400) as u32);
+            let notice = ForkNoticeRecord {
+                join_id,
+                parent_layer_id,
+                fork_layer_id,
+                fork_genesis,
+                fork_genesis_ts,
+                quorum_fallback: None,
+                declared_day: day,
+                signer_pk,
+                pow: PowProof {
+                    algo: POW_ALGO_BLAKE3,
+                    nonce: pow_nonce,
+                },
+                sig_algo: SIG_ALGO_ED25519,
+                sig: parse_sig64(&sig_hex)?,
+            };
+            notice
+                .verify_self(
+                    &join_id,
+                    params.min_proposal_pow_q8,
+                    params.min_genesis_pow_q8,
+                    params.q_notice_min,
+                )
+                .map_err(|e| e.to_string())?;
+            let nid = notice.notice_id();
+            let params_cbor = cbor_encode_canonical(&params)?;
+
+            #[derive(Serialize)]
+            struct JoinStateDeltaWire {
+                members: BTreeMap<Hash32, JoinMemberEntry>,
+                fork_notices: BTreeMap<(Hash32, Hash32), ForkNoticeRecord>,
+            }
+            let mut fork_notices = BTreeMap::new();
+            fork_notices.insert((parent_layer_id, fork_layer_id), notice);
+            let state_cbor = cbor_encode_canonical(&JoinStateDeltaWire {
+                members: BTreeMap::new(),
+                fork_notices,
+            })?;
+            Ok(serde_json::json!({
+                "notice_id_hex": nid.to_hex(),
+                "join_id_hex": join_id.to_hex(),
+                "parent_layer_id_hex": parent_layer_id.to_hex(),
+                "fork_layer_id_hex": fork_layer_id.to_hex(),
+                "params_hex": encode_hex(&params_cbor),
+                "state_delta_hex": encode_hex(&state_cbor),
+            }))
+        }
+        RpcRequest::DecodeJoinState {
+            state_hex,
+            layer_wasm_hex,
+        } => {
+            #[derive(Serialize, Deserialize)]
+            struct JoinStateDec {
+                members: BTreeMap<Hash32, JoinMemberEntry>,
+                fork_notices: BTreeMap<(Hash32, Hash32), ForkNoticeRecord>,
+            }
+            let raw = decode_hex(&state_hex).map_err(|e| e.to_string())?;
+            let decoded: JoinStateDec =
+                cbor_decode_strict(&raw).map_err(|e| format!("join decode failed: {e}"))?;
+            let layer_wasm = match layer_wasm_hex {
+                Some(ref h) if !h.is_empty() => Some(decode_hex(h).map_err(|e| e.to_string())?),
+                _ => None,
+            };
+            let cfg = PowCurveConfig::default();
+            let mut notices = Vec::with_capacity(decoded.fork_notices.len());
+            for notice in decoded.fork_notices.values() {
+                let cell = if notice.fork_genesis.ldi_tier == LdiTier::Global {
+                    0
+                } else {
+                    *notice.fork_genesis.zone_cells.iter().next().unwrap_or(&0)
+                };
+                let (center_lat, center_lon) =
+                    decode_geo_cell_center(cell, notice.fork_genesis.ldi_tier);
+                let g_cbor = cbor_encode_canonical(&notice.fork_genesis)?;
+                let mut fork_layer_contract_id: Option<String> = None;
+                let mut fork_layer_contract_key_hex: Option<String> = None;
+                if let Some(ref lw) = layer_wasm {
+                    #[derive(Serialize)]
+                    struct LayerParamsWire {
+                        genesis: LayerGenesis,
+                        min_creation_pow_q8: u16,
+                        point_ratchet_ceiling_q8: u16,
+                        q_succession_min: u32,
+                    }
+                    let min_pow = layer_creation_target_q8(
+                        notice.fork_genesis.area_km2_e2,
+                        notice.fork_genesis.ldi_tier,
+                        &cfg,
+                    );
+                    let lp = LayerParamsWire {
+                        genesis: notice.fork_genesis.clone(),
+                        min_creation_pow_q8: min_pow,
+                        point_ratchet_ceiling_q8: notice
+                            .fork_genesis
+                            .point_pow_floor_q8
+                            .max(21 * 256),
+                        q_succession_min: 32,
+                    };
+                    if let Ok(lp_cbor) = cbor_encode_canonical(&lp) {
+                        if let Ok((cid, khex)) = derive_contract_id_and_key(lw, &lp_cbor) {
+                            fork_layer_contract_id = Some(cid);
+                            fork_layer_contract_key_hex = Some(khex);
+                        }
+                    }
+                }
+                notices.push(serde_json::json!({
+                    "notice_id_hex": notice.notice_id().to_hex(),
+                    "parent_layer_id_hex": notice.parent_layer_id.to_hex(),
+                    "fork_layer_id_hex": notice.fork_layer_id.to_hex(),
+                    "signer_pk_hex": notice.signer_pk.to_hex(),
+                    "fork_genesis_ts": notice.fork_genesis_ts,
+                    "declared_day": notice.declared_day,
+                    "parent_snapshot_tips_hex": notice
+                        .fork_genesis
+                        .parent_snapshot_tips
+                        .iter()
+                        .map(|h| h.to_hex())
+                        .collect::<Vec<_>>(),
+                    "has_quorum_fallback": notice.quorum_fallback.is_some(),
+                    "tier": notice.fork_genesis.ldi_tier as u8,
+                    "area_km2": (notice.fork_genesis.area_km2_e2 as f64) / 100.0,
+                    "center_lat": center_lat,
+                    "center_lon": center_lon,
+                    "fork_genesis_cbor_hex": encode_hex(&g_cbor),
+                    "fork_layer_contract_id": fork_layer_contract_id,
+                    "fork_layer_contract_key_hex": fork_layer_contract_key_hex,
+                }));
+            }
+            Ok(serde_json::json!({
+                "fork_notices": notices,
+                "member_count": decoded.members.len(),
+            }))
+        }
+        RpcRequest::ComputeSuccessionClaimId {
+            layer_id_hex,
+            depth,
+            prev_owner_pk_hex,
+            last_canary_seq,
+            last_canary_ts,
+            candidate_pk_hex,
+        } => {
+            if depth == 0 || depth > MAX_SUCCESSION_DEPTH {
+                return Err("succession depth must be in 1..=3".into());
+            }
+            let prev_owner_pk = parse_pubkey(&prev_owner_pk_hex)?;
+            let new_owner_pk = parse_pubkey(&candidate_pk_hex)?;
+            let snap = SuccessionSnapshot {
+                layer_id: parse_hash32(&layer_id_hex)?,
+                depth,
+                prev_owner_pk,
+                last_canary_seq,
+                last_canary_ts,
+                new_owner_pk,
+                acks: BTreeMap::new(),
+            };
+            Ok(serde_json::json!({
+                "claim_id_hex": snap.claim_id().to_hex(),
+                "depth": depth,
+                "prev_owner_pk_hex": prev_owner_pk.to_hex(),
+                "candidate_pk_hex": new_owner_pk.to_hex(),
+            }))
+        }
+        RpcRequest::PrepareSuccessionAck {
+            layer_id_hex,
+            claim_id_hex,
+            candidate_pk_hex,
+            depth,
+            acker_pk_hex,
+            seq,
+            declared_day,
+            pow_nonce,
+        } => {
+            if depth == 0 || depth > MAX_SUCCESSION_DEPTH {
+                return Err("succession depth must be in 1..=3".into());
+            }
+            let candidate_pk = parse_pubkey(&candidate_pk_hex)?;
+            let rec = SignalRecord {
+                layer_id: parse_hash32(&layer_id_hex)?,
+                kind: SignalKind::AbandonAck,
+                target_id: parse_hash32(&claim_id_hex)?,
+                author_pk: parse_pubkey(&acker_pk_hex)?,
+                seq,
+                declared_day,
+                reason_code: depth as u16,
+                payload_hash: Some(Hash32(candidate_pk.0)),
+                pow: PowProof {
+                    algo: POW_ALGO_BLAKE3,
+                    nonce: pow_nonce.unwrap_or(0),
+                },
+                sig_algo: SIG_ALGO_ED25519,
+                sig: Sig64::ZERO,
+            };
+            Ok(serde_json::json!({
+                "pow_challenge_hex": rec.pow_challenge().to_hex(),
+                "signing_bytes_hex": encode_hex(&rec.signing_bytes()),
+                "min_pow_q8": 12u16 * 256,
+            }))
+        }
+        RpcRequest::FinalizeSuccessionAck {
+            layer_id_hex,
+            claim_id_hex,
+            candidate_pk_hex,
+            depth,
+            acker_pk_hex,
+            seq,
+            declared_day,
+            pow_nonce,
+            sig_hex,
+        } => {
+            if depth == 0 || depth > MAX_SUCCESSION_DEPTH {
+                return Err("succession depth must be in 1..=3".into());
+            }
+            let layer_id = parse_hash32(&layer_id_hex)?;
+            let claim_id = parse_hash32(&claim_id_hex)?;
+            let candidate_pk = parse_pubkey(&candidate_pk_hex)?;
+            let rec = SignalRecord {
+                layer_id,
+                kind: SignalKind::AbandonAck,
+                target_id: claim_id,
+                author_pk: parse_pubkey(&acker_pk_hex)?,
+                seq,
+                declared_day,
+                reason_code: depth as u16,
+                payload_hash: Some(Hash32(candidate_pk.0)),
+                pow: PowProof {
+                    algo: POW_ALGO_BLAKE3,
+                    nonce: pow_nonce,
+                },
+                sig_algo: SIG_ALGO_ED25519,
+                sig: parse_sig64(&sig_hex)?,
+            };
+            rec.verify_self(&layer_id, 12 * 256, 14 * 256)
+                .map_err(|e| e.to_string())?;
+            let sid = rec.signal_id();
+            let params_cbor = encode_signal_params(layer_id)?;
+            #[derive(Serialize)]
+            struct SignalStateDeltaWire {
+                signals: BTreeMap<(u8, Hash32, PubKey), SignalRecord>,
+            }
+            let mut signals = BTreeMap::new();
+            signals.insert(rec.slot_key(), rec);
+            let state_cbor = cbor_encode_canonical(&SignalStateDeltaWire { signals })?;
+            Ok(serde_json::json!({
+                "signal_id_hex": sid.to_hex(),
+                "claim_id_hex": claim_id.to_hex(),
+                "params_hex": encode_hex(&params_cbor),
+                "state_delta_hex": encode_hex(&state_cbor),
+            }))
+        }
+        RpcRequest::FinalizeLayerSuccessionUpdate {
+            snapshot_cbor_hex,
+            min_point_pow_q8,
+            q_succession_min,
+        } => {
+            let raw = decode_hex(&snapshot_cbor_hex).map_err(|e| e.to_string())?;
+            let snap: SuccessionSnapshot = cbor_decode_strict(&raw)
+                .map_err(|e| format!("invalid SuccessionSnapshot CBOR: {e}"))?;
+            let total_weight = snap
+                .verify_offline(&snap.layer_id, min_point_pow_q8, q_succession_min)
+                .map_err(|e| e.to_string())?;
+            let cid = snap.claim_id();
+            let candidate_pk_hex = snap.new_owner_pk.to_hex();
+            let depth = snap.depth;
+            let ack_count = snap.acks.len();
+            #[derive(Serialize)]
+            struct LayerStateSuccessionDeltaWire {
+                canaries: BTreeMap<PubKey, SignedOwnerCanary>,
+                co_mod_certs: BTreeMap<Hash32, ()>,
+                co_mod_revocations: BTreeMap<Hash32, ()>,
+                pow_ratchets: BTreeMap<u32, ()>,
+                successions: BTreeMap<Hash32, SuccessionSnapshot>,
+            }
+            let mut successions = BTreeMap::new();
+            successions.insert(cid, snap);
+            let state_cbor = cbor_encode_canonical(&LayerStateSuccessionDeltaWire {
+                canaries: BTreeMap::new(),
+                co_mod_certs: BTreeMap::new(),
+                co_mod_revocations: BTreeMap::new(),
+                pow_ratchets: BTreeMap::new(),
+                successions,
+            })?;
+            Ok(serde_json::json!({
+                "claim_id_hex": cid.to_hex(),
+                "candidate_pk_hex": candidate_pk_hex,
+                "depth": depth,
+                "ack_count": ack_count,
+                "total_weight": total_weight,
+                "state_hex": encode_hex(&state_cbor),
+            }))
+        }
+        RpcRequest::DerivePqPublicBundle { seed_hex } => {
+            let seed = parse_hash32(&seed_hex)?.0;
+            let bundle = pq_derive_public_bundle(&seed);
+            let bundle_cbor = cbor_encode_canonical(&bundle)?;
+            Ok(serde_json::json!({
+                "bundle_cbor_hex": encode_hex(&bundle_cbor),
+                "bundle_hash_hex": bundle.bundle_hash().to_hex(),
+                "x25519_pk_hex": encode_hex(&bundle.x25519_pk),
+                "mlkem768_ek_bytes": bundle.mlkem768_ek.len(),
+            }))
+        }
+        RpcRequest::SealPqExifEnvelope {
+            recipient_bundle_cbor_hex,
+            plaintext_json,
+            entropy_hex,
+            blob_hash_hex,
+        } => {
+            let b_bytes = decode_hex(&recipient_bundle_cbor_hex).map_err(|e| e.to_string())?;
+            let recipient: PqPublicKeyBundle = cbor_decode_strict(&b_bytes)
+                .map_err(|e| format!("invalid PqPublicKeyBundle CBOR: {e}"))?;
+            let entropy = parse_hash32(&entropy_hex)?.0;
+            let blob_hash = match blob_hash_hex {
+                Some(ref h) if !h.is_empty() => parse_hash32(h)?,
+                _ => Hash32(*blake3::hash(plaintext_json.as_bytes()).as_bytes()),
+            };
+            let env = pq_seal_exif(&recipient, blob_hash, plaintext_json.as_bytes(), &entropy)
+                .map_err(|e| e.to_string())?;
+            let env_cbor = cbor_encode_canonical(&env)?;
+            Ok(serde_json::json!({
+                "envelope_cbor_hex": encode_hex(&env_cbor),
+                "envelope_hash_hex": env.envelope_hash().to_hex(),
+                "blob_hash_hex": env.blob_hash.to_hex(),
+                "recipient_bundle_hash_hex": env.recipient_bundle_hash.to_hex(),
+                "mlkem768_ct_bytes": env.mlkem768_ct.len(),
+                "envelope_bytes": env_cbor.len(),
+            }))
+        }
+        RpcRequest::OpenPqExifEnvelope {
+            recipient_seed_hex,
+            envelope_cbor_hex,
+        } => {
+            let seed = parse_hash32(&recipient_seed_hex)?.0;
+            let e_bytes = decode_hex(&envelope_cbor_hex).map_err(|e| e.to_string())?;
+            let env: PqExifEnvelope = cbor_decode_strict(&e_bytes)
+                .map_err(|e| format!("invalid PqExifEnvelope CBOR: {e}"))?;
+            let opened = pq_open_exif(&seed, &env).map_err(|e| e.to_string())?;
+            let plaintext_json = String::from_utf8(opened)
+                .map_err(|_| "decrypted PQ EXIF payload is not valid UTF-8".to_string())?;
+            Ok(serde_json::json!({
+                "plaintext_json": plaintext_json,
+                "blob_hash_hex": env.blob_hash.to_hex(),
+                "envelope_hash_hex": env.envelope_hash().to_hex(),
+            }))
+        }
     }
+}
+
+#[derive(Serialize)]
+struct JoinParamsWire {
+    curator_pk: PubKey,
+    title_hash: Hash32,
+    mode: JoinMode,
+    min_proposal_pow_q8: u16,
+    min_genesis_pow_q8: u16,
+    q_notice_min: u32,
+    max_members: u32,
+    max_fork_notices: u32,
+}
+
+fn canonical_fork_join_params(parent_layer_id: Hash32) -> (JoinParamsWire, Hash32) {
+    let curator_pk = PubKey(blake3::derive_key(
+        "geolattice:fork-join-curator:v1",
+        parent_layer_id.as_bytes(),
+    ));
+    let title_hash = Hash32(blake3::derive_key(
+        "geolattice:fork-join-title:v1",
+        parent_layer_id.as_bytes(),
+    ));
+    let mode = JoinMode::OpenWithPow;
+    let mut w = CanonicalWriter::with_domain(b"geolattice:join-id:v1");
+    w.write_fixed(curator_pk.as_bytes());
+    w.write_fixed(title_hash.as_bytes());
+    w.write_u8(mode as u8);
+    let join_id = w.hash_blake3();
+    let params = JoinParamsWire {
+        curator_pk,
+        title_hash,
+        mode,
+        min_proposal_pow_q8: 12 * 256,
+        min_genesis_pow_q8: 18 * 256,
+        q_notice_min: 16,
+        max_members: 1_024,
+        max_fork_notices: 256,
+    };
+    (params, join_id)
 }
 
 fn parse_signal_kind(s: &str) -> Result<SignalKind, String> {
@@ -3515,6 +4152,8 @@ fn parse_signal_kind(s: &str) -> Result<SignalKind, String> {
         "Report" => Ok(SignalKind::Report),
         "VoteUp" => Ok(SignalKind::VoteUp),
         "VoteDown" => Ok(SignalKind::VoteDown),
+        "AbandonAck" => Ok(SignalKind::AbandonAck),
+        "ForkMigrationAck" => Ok(SignalKind::ForkMigrationAck),
         _ => Err(format!("unsupported signal kind: {s}")),
     }
 }
@@ -3870,5 +4509,301 @@ mod tests {
         );
         assert!(r3.contains(r#""status":"ok""#), "{r3}");
         assert!(r3.contains(r#""point_id_hex""#), "{r3}");
+    }
+
+    fn rpc_ok(req: serde_json::Value) -> serde_json::Value {
+        let raw = dispatch_rpc_str(&req.to_string());
+        let parsed: serde_json::Value = serde_json::from_str(&raw).expect("valid json");
+        assert_eq!(parsed["status"], "ok", "rpc failed: {raw}");
+        parsed["result"].clone()
+    }
+
+    #[test]
+    fn rpc_fork_notice_join_contract_roundtrip() {
+        let parent_id = Hash32([0xaa; 32]);
+        let forker_seed = [0x33u8; 32];
+        let forker_pk = public_key_from_seed(&forker_seed);
+
+        // Build a valid 18-bit PoW fork LayerGenesis referencing parent_id
+        let mut fork_g = LayerGenesis {
+            version: 1,
+            creator_pk: forker_pk,
+            zone_cells: BTreeSet::from([derive_geo_cell(515_074_000, -1_278_000, LdiTier::Res2)]),
+            area_km2_e2: 2_500,
+            ldi_tier: LdiTier::Res2,
+            weight_class: WeightClass::Light,
+            vocab_id: Hash32([0xbb; 32]),
+            point_pow_floor_q8: 17 * 256,
+            co_mod_activation_points: 50,
+            abandonment_grace_days: 30,
+            parent_layer_id: Some(parent_id),
+            parent_snapshot_tips: vec![Hash32([0x99; 32])],
+            inherited_filter_ref: None,
+            creation_pow: PowProof::default(),
+            sig_algo: SIG_ALGO_ED25519,
+            creator_sig: Sig64::ZERO,
+        };
+        fork_g.creation_pow =
+            solve_pow(&fork_g.pow_challenge(), 18 * 256, 0, 5_000_000).expect("18-bit genesis PoW");
+        fork_g.creator_sig = sign_ed25519(&forker_seed, &fork_g.signing_bytes()).1;
+        let fork_genesis_cbor_hex = encode_hex(&cbor_encode_canonical(&fork_g).unwrap());
+
+        // DeriveJoinContract is deterministic across independent calls
+        let d1 = rpc_ok(serde_json::json!({
+            "op": "derive_join_contract",
+            "join_wasm_hex": "0061736d01000000",
+            "parent_layer_id_hex": parent_id.to_hex(),
+        }));
+        let d2 = rpc_ok(serde_json::json!({
+            "op": "derive_join_contract",
+            "join_wasm_hex": "0061736d01000000",
+            "parent_layer_id_hex": parent_id.to_hex(),
+        }));
+        assert_eq!(d1["contract_id"], d2["contract_id"]);
+        assert_eq!(d1["join_id_hex"], d2["join_id_hex"]);
+        assert_eq!(d1["min_proposal_pow_q8"], 12 * 256);
+
+        // PrepareForkNotice step 1 -> solve 12-bit PoW -> step 2 -> sign -> FinalizeJoinForkNotice
+        let prep1 = rpc_ok(serde_json::json!({
+            "op": "prepare_fork_notice",
+            "parent_layer_id_hex": parent_id.to_hex(),
+            "fork_genesis_cbor_hex": fork_genesis_cbor_hex,
+            "fork_genesis_ts": 1_800_100_000u64,
+        }));
+        let ch = parse_hash32(prep1["pow_challenge_hex"].as_str().unwrap()).unwrap();
+        let min_pow = prep1["min_pow_q8"].as_u64().unwrap() as u16;
+        let proof = solve_pow(&ch, min_pow, 0, 500_000).expect("12-bit fork notice PoW");
+
+        let prep2 = rpc_ok(serde_json::json!({
+            "op": "prepare_fork_notice",
+            "parent_layer_id_hex": parent_id.to_hex(),
+            "fork_genesis_cbor_hex": fork_genesis_cbor_hex,
+            "fork_genesis_ts": 1_800_100_000u64,
+            "pow_nonce": proof.nonce,
+        }));
+        let sign_bytes = decode_hex(prep2["signing_bytes_hex"].as_str().unwrap()).unwrap();
+        let sig = sign_ed25519(&forker_seed, &sign_bytes).1;
+
+        let fin = rpc_ok(serde_json::json!({
+            "op": "finalize_join_fork_notice",
+            "parent_layer_id_hex": parent_id.to_hex(),
+            "fork_genesis_cbor_hex": fork_genesis_cbor_hex,
+            "fork_genesis_ts": 1_800_100_000u64,
+            "pow_nonce": proof.nonce,
+            "sig_hex": encode_hex(sig.as_bytes()),
+        }));
+        assert_eq!(fin["params_hex"], d1["params_hex"]);
+        assert_eq!(fin["fork_layer_id_hex"], fork_g.layer_id().to_hex());
+
+        let dec = rpc_ok(serde_json::json!({
+            "op": "decode_join_state",
+            "state_hex": fin["state_delta_hex"],
+            "layer_wasm_hex": "0061736d01000000",
+        }));
+        let notices = dec["fork_notices"].as_array().unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0]["parent_layer_id_hex"], parent_id.to_hex());
+        assert_eq!(notices[0]["fork_layer_id_hex"], fork_g.layer_id().to_hex());
+        assert_eq!(notices[0]["signer_pk_hex"], forker_pk.to_hex());
+        assert!(notices[0]["fork_layer_contract_id"].as_str().is_some());
+    }
+
+    #[test]
+    fn rpc_succession_signal_acks_and_layer_snapshot() {
+        let layer_id = Hash32([0xcc; 32]);
+        let owner_seed = [0x11u8; 32];
+        let cand_seed = [0x22u8; 32];
+        let acker_b_seed = [0x44u8; 32];
+        let owner_pk = public_key_from_seed(&owner_seed);
+        let cand_pk = public_key_from_seed(&cand_seed);
+        let acker_b_pk = public_key_from_seed(&acker_b_seed);
+
+        let cid_res = rpc_ok(serde_json::json!({
+            "op": "compute_succession_claim_id",
+            "layer_id_hex": layer_id.to_hex(),
+            "depth": 1,
+            "prev_owner_pk_hex": owner_pk.to_hex(),
+            "last_canary_seq": 1,
+            "last_canary_ts": 1_800_000_000u64,
+            "candidate_pk_hex": cand_pk.to_hex(),
+        }));
+        let claim_id_hex = cid_res["claim_id_hex"].as_str().unwrap().to_string();
+
+        // Two users (cand_seed and acker_b_seed) co-sign AbandonAck on SignalContract
+        #[derive(Serialize, Deserialize)]
+        struct SignalStateWire {
+            signals: BTreeMap<(u8, Hash32, PubKey), SignalRecord>,
+        }
+        let mut merged = SignalStateWire {
+            signals: BTreeMap::new(),
+        };
+        for (seed, pk) in [(&cand_seed, cand_pk), (&acker_b_seed, acker_b_pk)] {
+            let p1 = rpc_ok(serde_json::json!({
+                "op": "prepare_succession_ack",
+                "layer_id_hex": layer_id.to_hex(),
+                "claim_id_hex": claim_id_hex,
+                "candidate_pk_hex": cand_pk.to_hex(),
+                "depth": 1,
+                "acker_pk_hex": pk.to_hex(),
+                "seq": 1,
+                "declared_day": 20_840,
+            }));
+            let ch = parse_hash32(p1["pow_challenge_hex"].as_str().unwrap()).unwrap();
+            let proof = solve_pow(&ch, p1["min_pow_q8"].as_u64().unwrap() as u16, 0, 500_000)
+                .expect("12-bit ack PoW");
+            let p2 = rpc_ok(serde_json::json!({
+                "op": "prepare_succession_ack",
+                "layer_id_hex": layer_id.to_hex(),
+                "claim_id_hex": claim_id_hex,
+                "candidate_pk_hex": cand_pk.to_hex(),
+                "depth": 1,
+                "acker_pk_hex": pk.to_hex(),
+                "seq": 1,
+                "declared_day": 20_840,
+                "pow_nonce": proof.nonce,
+            }));
+            let sbytes = decode_hex(p2["signing_bytes_hex"].as_str().unwrap()).unwrap();
+            let sig = sign_ed25519(seed, &sbytes).1;
+            let fin = rpc_ok(serde_json::json!({
+                "op": "finalize_succession_ack",
+                "layer_id_hex": layer_id.to_hex(),
+                "claim_id_hex": claim_id_hex,
+                "candidate_pk_hex": cand_pk.to_hex(),
+                "depth": 1,
+                "acker_pk_hex": pk.to_hex(),
+                "seq": 1,
+                "declared_day": 20_840,
+                "pow_nonce": proof.nonce,
+                "sig_hex": encode_hex(sig.as_bytes()),
+            }));
+            let delta_raw = decode_hex(fin["state_delta_hex"].as_str().unwrap()).unwrap();
+            let delta: SignalStateWire = cbor_decode_strict(&delta_raw).unwrap();
+            for (k, v) in delta.signals {
+                merged.signals.insert(k, v);
+            }
+        }
+        let merged_hex = encode_hex(&cbor_encode_canonical(&merged).unwrap());
+        let dec_sig = rpc_ok(serde_json::json!({
+            "op": "decode_signal_state",
+            "state_hex": merged_hex,
+        }));
+        let succs = dec_sig["successions"].as_array().unwrap();
+        assert_eq!(succs.len(), 1);
+        assert_eq!(succs[0]["claim_id_hex"], claim_id_hex);
+        assert_eq!(succs[0]["candidate_pk_hex"], cand_pk.to_hex());
+        assert_eq!(succs[0]["ack_count"], 2);
+
+        // Also test full-quorum SuccessionSnapshot -> FinalizeLayerSuccessionUpdate -> DecodeLayerState
+        use geolattice_common::types::WeightedAck;
+        let mut snap = SuccessionSnapshot {
+            layer_id,
+            depth: 1,
+            prev_owner_pk: owner_pk,
+            last_canary_seq: 1,
+            last_canary_ts: 1_800_000_000,
+            new_owner_pk: cand_pk,
+            acks: BTreeMap::new(),
+        };
+        let cid = snap.claim_id();
+        assert_eq!(cid.to_hex(), claim_id_hex);
+        let headers: Vec<PointHeader> = (0..7u64)
+            .map(|i| {
+                let mut h = PointHeader {
+                    layer_id,
+                    author_pk: acker_b_pk,
+                    created_ts: 1_799_000_000 + i * 50_000,
+                    dag_parents: Vec::new(),
+                    vocab_id: Hash32([0xaa; 32]),
+                    vocab_code: 1,
+                    provenance: ProvenanceTier::DirectObservation,
+                    initial_state_code: 0,
+                    geom_hash: Hash32([0x10; 32]),
+                    body_hash: Hash32([0x20; 32]),
+                    pow: PowProof::default(),
+                    sig_algo: SIG_ALGO_ED25519,
+                    author_sig: Sig64::ZERO,
+                };
+                h.pow = solve_pow(&h.pow_challenge(), 6 * 256, 0, 50_000).unwrap();
+                h.author_sig = sign_ed25519(&acker_b_seed, &h.signing_bytes()).1;
+                h
+            })
+            .collect();
+        let mut wack = WeightedAck {
+            claim_id: cid,
+            layer_id,
+            observed_canary_seq: 1,
+            acker_pk: acker_b_pk,
+            evidence_headers: headers,
+            declared_day: 20_840,
+            pow: PowProof::default(),
+            sig_algo: SIG_ALGO_ED25519,
+            sig: Sig64::ZERO,
+        };
+        wack.sig = sign_ed25519(&acker_b_seed, &wack.signing_bytes()).1;
+        snap.acks.insert(acker_b_pk, wack);
+        let snap_hex = encode_hex(&cbor_encode_canonical(&snap).unwrap());
+
+        let fin_layer = rpc_ok(serde_json::json!({
+            "op": "finalize_layer_succession_update",
+            "snapshot_cbor_hex": snap_hex,
+            "min_point_pow_q8": 6 * 256,
+            "q_succession_min": 4,
+        }));
+        assert_eq!(fin_layer["total_weight"], 4);
+
+        let dec_layer = rpc_ok(serde_json::json!({
+            "op": "decode_layer_state",
+            "state_hex": fin_layer["state_hex"],
+        }));
+        let lsucc = dec_layer["successions"].as_array().unwrap();
+        assert_eq!(lsucc.len(), 1);
+        assert_eq!(lsucc[0]["claim_id_hex"], claim_id_hex);
+        assert_eq!(lsucc[0]["candidate_pk_hex"], cand_pk.to_hex());
+        assert_eq!(lsucc[0]["ack_count"], 1);
+        assert_eq!(lsucc[0]["total_weight"], 4);
+    }
+
+    #[test]
+    fn rpc_pq_exif_derive_seal_open_roundtrip() {
+        let seed_hex = "11".repeat(32);
+        let wrong_seed_hex = "99".repeat(32);
+        let entropy_hex = "22".repeat(32);
+        let blob_hash_hex = "33".repeat(32);
+        let plaintext = r#"{"date":"2026:11:20 14:30:00","camera":"Pixel","lat":51.5074,"lon":-0.1278}"#;
+
+        let pub_b = rpc_ok(serde_json::json!({
+            "op": "derive_pq_public_bundle",
+            "seed_hex": seed_hex,
+        }));
+        assert_eq!(pub_b["mlkem768_ek_bytes"], 1184);
+
+        let sealed = rpc_ok(serde_json::json!({
+            "op": "seal_pq_exif_envelope",
+            "recipient_bundle_cbor_hex": pub_b["bundle_cbor_hex"],
+            "plaintext_json": plaintext,
+            "entropy_hex": entropy_hex,
+            "blob_hash_hex": blob_hash_hex,
+        }));
+        assert_eq!(sealed["mlkem768_ct_bytes"], 1088);
+        assert_eq!(sealed["blob_hash_hex"], blob_hash_hex);
+
+        let opened = rpc_ok(serde_json::json!({
+            "op": "open_pq_exif_envelope",
+            "recipient_seed_hex": seed_hex,
+            "envelope_cbor_hex": sealed["envelope_cbor_hex"],
+        }));
+        assert_eq!(opened["plaintext_json"], plaintext);
+        assert_eq!(opened["blob_hash_hex"], blob_hash_hex);
+
+        // Wrong seed MUST fail cleanly
+        let bad_raw = dispatch_rpc_str(
+            &serde_json::json!({
+                "op": "open_pq_exif_envelope",
+                "recipient_seed_hex": wrong_seed_hex,
+                "envelope_cbor_hex": sealed["envelope_cbor_hex"],
+            })
+            .to_string(),
+        );
+        assert!(bad_raw.contains(r#""status":"err""#), "{bad_raw}");
     }
 }

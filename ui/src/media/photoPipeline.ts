@@ -26,6 +26,51 @@ export interface SanitizedPhotoResult {
   wasResized: boolean;
 }
 
+export interface PqExifMetadataPayload {
+  schema: "geolattice.pq_exif.v1";
+  captureDayUtc: number;
+  captureDateSource: "exif_datetime_original" | "upload_day_utc";
+  rawExifDateTime: string | null;
+  orientation: number;
+  mimeType: string;
+  originalSizeBytes: number;
+  sanitizedSizeBytes: number;
+  fileName: string | null;
+  coarseLat: number;
+  coarseLon: number;
+  sealedAtTs: number;
+}
+
+/**
+ * Build the structured private EXIF metadata JSON to seal inside an opt-in
+ * `PqExifEnvelope` (`ML-KEM-768 + X25519 + XChaCha20-Poly1305`).
+ * Public `MediaChunkContract` bytes remain 100% EXIF/GPS-stripped (`exif=none`).
+ */
+export function buildPqExifMetadataJson(input: {
+  sanitized: SanitizedPhotoResult;
+  fileName?: string;
+  coarseLat: number;
+  coarseLon: number;
+  orientation?: number;
+  sealedAtTs: number;
+}): string {
+  const payload: PqExifMetadataPayload = {
+    schema: "geolattice.pq_exif.v1",
+    captureDayUtc: input.sanitized.captureDayUtc,
+    captureDateSource: input.sanitized.captureDateSource,
+    rawExifDateTime: input.sanitized.rawExifDateTime ?? null,
+    orientation: input.orientation ?? 1,
+    mimeType: input.sanitized.mimeType,
+    originalSizeBytes: input.sanitized.originalSizeBytes,
+    sanitizedSizeBytes: input.sanitized.bytes.length,
+    fileName: input.fileName ? input.fileName.slice(0, 120) : null,
+    coarseLat: Number(input.coarseLat.toFixed(4)),
+    coarseLon: Number(input.coarseLon.toFixed(4)),
+    sealedAtTs: input.sealedAtTs,
+  };
+  return JSON.stringify(payload);
+}
+
 /**
  * Pure byte-level JPEG metadata stripper: removes ALL APP1..APP15 (EXIF/GPS/XMP/IPTC)
  * and COM (0xFFFE) segments, preserving SOI, DQT, DHT, SOF, DRI, SOS image scan & EOI.

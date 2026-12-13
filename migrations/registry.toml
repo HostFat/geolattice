@@ -245,3 +245,11 @@ stdlib = "0.12.3"
 code_hash = "11f262e8dd43c3dc645d81ea69adcb54a2ff1cd3f7fd7600d9d81e18f4fe57a3"
 recorded_at = "2026-12-13"
 note = "v0.1.0 rebuilt with updated common for live browser P2P SignalContract (PoW Report / Countersign / Dispute)"
+
+[[entry]]
+component = "join"
+generation = 2
+stdlib = "0.12.3"
+code_hash = "0443664feb492a0b5500f1bb9c8c72e72e20eb541a6b445723956756ac037849"
+recorded_at = "2026-12-13"
+note = "v0.1.0 rebuilt with updated common for live browser P2P JoinContract (OpenWithPow parent fork_notices index)"

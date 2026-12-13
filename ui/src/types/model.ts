@@ -38,6 +38,8 @@ export interface CivicMediaAttachment {
   freenetChunkKeyHex?: string;
   coverHash?: string;
   hasPqExif?: boolean;
+  pqExifEnvelopeHash?: string;
+  pqExifEnvelopeHex?: string;
   hasC2pa?: boolean;
   durationMs?: number;
   denylistSeverity?: "soft" | "hard";
@@ -75,6 +77,36 @@ export interface ModFilterEventItem {
   targetMediaHash?: string;
   action: ModAction;
   reason: string;
+}
+
+export interface ForkNoticeItem {
+  noticeId: string;
+  parentLayerId: string;
+  forkLayerId: string;
+  signerPk: string;
+  forkGenesisTs: number;
+  declaredDay: number;
+  parentSnapshotTips: string[];
+  hasQuorumFallback: boolean;
+  tier: number;
+  areaKm2: number;
+  centerLat: number;
+  centerLon: number;
+  forkGenesisCborHex: string;
+  forkLayerContractId?: string;
+  forkLayerContractKeyHex?: string;
+}
+
+export interface SuccessionProposalItem {
+  claimId: string;
+  candidatePk: string;
+  depth: number;
+  ackCount: number;
+  ackPks: string[];
+  maxDeclaredDay?: number;
+  source: "signal" | "layer";
+  totalWeight?: number;
+  prevOwnerPk?: string;
 }
 
 export interface CivicLayer {
@@ -160,6 +192,14 @@ export interface CivicLayer {
   freenetLdiRecordCborHex?: string;
   freenetGenesisCborHex?: string;
   discoveredFromLdi?: boolean;
+  /** Deterministic JoinContract binding & discovered live ForkNotices targeting this layer. */
+  freenetJoinContractId?: string;
+  freenetJoinKeyHex?: string;
+  forkNotices?: ForkNoticeItem[];
+  /** Live Succession proposals synced from SignalContract (AbandonAck) + finalized LayerContract v0.2 snapshots. */
+  successions?: SuccessionProposalItem[];
+  /** Compact local/delegate cache of sealed PQ EXIF envelopes keyed by envelope_hash_hex. */
+  pqExifEnvelopes?: Record<string, string>;
 }
 
 export function toCoordE7(c: Coord): { lat_e7: number; lon_e7: number } {

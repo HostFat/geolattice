@@ -26,7 +26,7 @@ import {
   submitPowSignalBallot,
 } from "../src/governance/zeroCreator";
 import { bytesToHex } from "../src/freenet/freenetWs";
-import { sanitizeAndPreparePhoto } from "../src/media/photoPipeline";
+import { buildPqExifMetadataJson, sanitizeAndPreparePhoto } from "../src/media/photoPipeline";
 import { decodeGlMap } from "../src/map/glmapLoader";
 import { createInitialLayers, DEMO_NOW_TS } from "../src/state/sampleData";
 import { evaluateTimeMachine } from "../src/state/timeMachine";
@@ -226,5 +226,112 @@ describe("Phase 8 — ModFilter, 1-Click Fork, OwnerCanary, PoW Report & Fail-So
     const center = wasm.decodePointCellCenter(prep.point_cell_u64);
     expect(Math.abs(center.lat - 51.5074)).toBeLessThan(0.06);
     expect(Math.abs(center.lon - -0.1278)).toBeLessThan(0.06);
+  });
+
+  it("seals and opens opt-in PQ EXIF (ML-KEM-768 + X25519) while keeping public bytes exif=none, plus JoinContract & Succession claim RPCs", async () => {
+    const wasmBytes = await readFile(resolve(process.cwd(), "public/geolattice_common.wasm"));
+    const wasm = await GeoLatticeWasm.fromBytes(wasmBytes);
+
+    // 1. Minimal JPEG with EXIF DateTimeOriginal + GPS comment -> public bytes MUST stay exif=none
+    const dtBytes = new TextEncoder().encode("2026:12:01 09:15:00\0");
+    const tiff = new Uint8Array(64);
+    tiff.set([0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00], 0);
+    tiff.set([0x01, 0x00], 8);
+    tiff.set([0x69, 0x87, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00, 0x1a, 0x00, 0x00, 0x00], 10);
+    tiff.set([0x01, 0x00], 26);
+    tiff.set([0x03, 0x90, 0x02, 0x00, 0x14, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00], 28);
+    tiff.set(dtBytes, 44);
+    const app1Payload = new Uint8Array(6 + tiff.length);
+    app1Payload.set([0x45, 0x78, 0x69, 0x66, 0x00, 0x00], 0);
+    app1Payload.set(tiff, 6);
+    const app1Len = app1Payload.length + 2;
+    const rawJpeg = new Uint8Array([
+      0xff, 0xd8,
+      0xff, 0xe1, (app1Len >> 8) & 0xff, app1Len & 0xff, ...app1Payload,
+      0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, 0x7f,
+      0xff, 0xd9,
+    ]);
+
+    const sanitized = await sanitizeAndPreparePhoto(rawJpeg, "image/jpeg", 1_800_000_000, wasm);
+    expect(wasm.extractExifCaptureDay(bytesToHex(sanitized.bytes)).source).toBe("none");
+    const blobHashHex = wasm.blake3Hex(bytesToHex(sanitized.bytes));
+
+    // 2. Derive recipient ML-KEM-768 + X25519 bundle, seal EXIF JSON bound to blobHashHex, and open
+    const ownerSeedHex = "42".repeat(32);
+    const wrongSeedHex = "99".repeat(32);
+    const bundle = wasm.derivePqPublicBundle(ownerSeedHex);
+    expect(bundle.mlkem768_ek_bytes).toBe(1184);
+    expect(bundle.x25519_pk_hex.length).toBe(64);
+    expect(bundle.bundle_hash_hex.length).toBe(64);
+
+    const plaintextJson = buildPqExifMetadataJson({
+      sanitized,
+      fileName: "field-report.jpg",
+      coarseLat: 41.9029,
+      coarseLon: 12.4534,
+      sealedAtTs: 1_800_000_000,
+    });
+    const sealed = wasm.sealPqExifEnvelope({
+      recipientBundleCborHex: bundle.bundle_cbor_hex,
+      plaintextJson,
+      entropyHex: "77".repeat(32),
+      blobHashHex,
+    });
+    expect(sealed.mlkem768_ct_bytes).toBe(1088);
+    expect(sealed.blob_hash_hex).toBe(blobHashHex);
+    expect(sealed.envelope_hash_hex.length).toBe(64);
+
+    const opened = wasm.openPqExifEnvelope({
+      recipientSeedHex: ownerSeedHex,
+      envelopeCborHex: sealed.envelope_cbor_hex,
+    });
+    expect(opened.plaintext_json).toBe(plaintextJson);
+    expect(opened.blob_hash_hex).toBe(blobHashHex);
+    expect(opened.envelope_hash_hex).toBe(sealed.envelope_hash_hex);
+    const parsedMeta = JSON.parse(opened.plaintext_json) as {
+      rawExifDateTime: string;
+      fileName: string;
+    };
+    expect(parsedMeta.rawExifDateTime).toBe("2026:12:01 09:15:00");
+    expect(parsedMeta.fileName).toBe("field-report.jpg");
+
+    // Wrong recipient seed MUST fail decryption
+    expect(() =>
+      wasm.openPqExifEnvelope({
+        recipientSeedHex: wrongSeedHex,
+        envelopeCborHex: sealed.envelope_cbor_hex,
+      })
+    ).toThrow();
+
+    // 3. Deterministic JoinContract derivation against real join.wasm
+    const joinWasmBytes = await readFile(resolve(process.cwd(), "public/contracts/join.wasm"));
+    const joinDerived = wasm.deriveJoinContract({
+      joinWasmHex: bytesToHex(joinWasmBytes),
+      parentLayerIdHex: "aa".repeat(32),
+    });
+    expect(joinDerived.contract_id.length).toBeGreaterThan(20);
+    expect(joinDerived.min_proposal_pow_q8).toBe(12 * 256);
+
+    // 4. Canonical Succession claim_id + prepareSuccessionAck (12-bit PoW)
+    const claim = wasm.computeSuccessionClaimId({
+      layerIdHex: "aa".repeat(32),
+      depth: 1,
+      prevOwnerPkHex: "11".repeat(32),
+      lastCanarySeq: 1,
+      lastCanaryTs: 1_800_000_000,
+      candidatePkHex: "22".repeat(32),
+    });
+    expect(claim.claim_id_hex.length).toBe(64);
+    const ackPrep = wasm.prepareSuccessionAck({
+      layerIdHex: "aa".repeat(32),
+      claimIdHex: claim.claim_id_hex,
+      candidatePkHex: "22".repeat(32),
+      depth: 1,
+      ackerPkHex: "33".repeat(32),
+      seq: 1,
+      declaredDay: 20800,
+    });
+    expect(ackPrep.pow_challenge_hex.length).toBe(64);
+    expect(ackPrep.min_pow_q8).toBe(12 * 256);
   });
 });

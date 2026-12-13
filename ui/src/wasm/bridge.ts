@@ -439,6 +439,7 @@ export class GeoLatticeWasm {
       size_bytes: number;
       kind?: number;
       capture_day_utc?: number | null;
+      exif_encrypted_hash_hex?: string | null;
     }>;
     powNonce?: number;
   }): {
@@ -486,6 +487,7 @@ export class GeoLatticeWasm {
       size_bytes: number;
       kind?: number;
       capture_day_utc?: number | null;
+      exif_encrypted_hash_hex?: string | null;
     }>;
     floorQ8: number;
     powNonce: number;
@@ -543,6 +545,7 @@ export class GeoLatticeWasm {
         size_bytes: number;
         kind: number;
         capture_day_utc?: number | null;
+        exif_encrypted_hash_hex?: string | null;
       }>;
     }>;
     revision_count: number;
@@ -570,6 +573,18 @@ export class GeoLatticeWasm {
       delegated_seq: number;
       revoked: boolean;
       delegation_cbor_hex: string;
+    }>;
+    successions?: Array<{
+      claim_id_hex: string;
+      prev_owner_pk_hex: string;
+      candidate_pk_hex: string;
+      depth: number;
+      last_canary_seq: number;
+      last_canary_ts: number;
+      ack_count: number;
+      total_weight: number;
+      ack_pks: string[];
+      snapshot_cbor_hex: string;
     }>;
   } {
     return this.rpc({ op: "decode_layer_state", state_hex: stateHex });
@@ -1219,12 +1234,13 @@ export class GeoLatticeWasm {
 
   prepareSignalRecord(input: {
     layerIdHex: string;
-    kind: "Countersign" | "Dispute" | "Report" | "VoteUp" | "VoteDown";
+    kind: "Countersign" | "Dispute" | "Report" | "VoteUp" | "VoteDown" | "AbandonAck" | "ForkMigrationAck";
     targetIdHex: string;
     authorPkHex: string;
     seq: number;
     declaredDay: number;
     reasonCode: number;
+    payloadHashHex?: string;
     powNonce?: number;
   }): { pow_challenge_hex: string; signing_bytes_hex: string; min_pow_q8: number } {
     return this.rpc({
@@ -1236,18 +1252,20 @@ export class GeoLatticeWasm {
       seq: input.seq,
       declared_day: input.declaredDay,
       reason_code: input.reasonCode,
+      payload_hash_hex: input.payloadHashHex ?? null,
       pow_nonce: input.powNonce ?? null,
     });
   }
 
   finalizeSignalRecord(input: {
     layerIdHex: string;
-    kind: "Countersign" | "Dispute" | "Report" | "VoteUp" | "VoteDown";
+    kind: "Countersign" | "Dispute" | "Report" | "VoteUp" | "VoteDown" | "AbandonAck" | "ForkMigrationAck";
     targetIdHex: string;
     authorPkHex: string;
     seq: number;
     declaredDay: number;
     reasonCode: number;
+    payloadHashHex?: string;
     powNonce: number;
     sigHex: string;
   }): { signal_id_hex: string; params_hex: string; state_delta_hex: string } {
@@ -1260,6 +1278,7 @@ export class GeoLatticeWasm {
       seq: input.seq,
       declared_day: input.declaredDay,
       reason_code: input.reasonCode,
+      payload_hash_hex: input.payloadHashHex ?? null,
       pow_nonce: input.powNonce,
       sig_hex: input.sigHex,
     });
@@ -1277,6 +1296,14 @@ export class GeoLatticeWasm {
     countersign_counts: Record<string, number>;
     dispute_counts: Record<string, number>;
     total_signals: number;
+    successions?: Array<{
+      claim_id_hex: string;
+      candidate_pk_hex: string;
+      depth: number;
+      ack_count: number;
+      ack_pks: string[];
+      max_declared_day: number;
+    }>;
   } {
     return this.rpc({ op: "decode_signal_state", state_hex: stateHex });
   }
@@ -1338,6 +1365,262 @@ export class GeoLatticeWasm {
       target_delegation_id_hex: input.targetDelegationIdHex,
       owner_pk_hex: input.ownerPkHex,
       sig_hex: input.sigHex,
+    });
+  }
+
+  // --- Live ForkNotice (JoinContract) ---
+
+  deriveJoinContract(input: {
+    joinWasmHex: string;
+    parentLayerIdHex: string;
+  }): {
+    contract_id: string;
+    contract_key_hex: string;
+    params_hex: string;
+    join_id_hex: string;
+    min_proposal_pow_q8: number;
+    min_genesis_pow_q8: number;
+  } {
+    return this.rpc({
+      op: "derive_join_contract",
+      join_wasm_hex: input.joinWasmHex,
+      parent_layer_id_hex: input.parentLayerIdHex,
+    });
+  }
+
+  prepareForkNotice(input: {
+    parentLayerIdHex: string;
+    forkGenesisCborHex: string;
+    forkGenesisTs: number;
+    declaredDay?: number;
+    powNonce?: number;
+  }): {
+    join_id_hex: string;
+    parent_layer_id_hex: string;
+    fork_layer_id_hex: string;
+    signer_pk_hex: string;
+    declared_day: number;
+    pow_challenge_hex: string;
+    signing_bytes_hex: string;
+    min_pow_q8: number;
+  } {
+    return this.rpc({
+      op: "prepare_fork_notice",
+      parent_layer_id_hex: input.parentLayerIdHex,
+      fork_genesis_cbor_hex: input.forkGenesisCborHex,
+      fork_genesis_ts: input.forkGenesisTs,
+      declared_day: input.declaredDay ?? null,
+      pow_nonce: input.powNonce ?? null,
+    });
+  }
+
+  finalizeJoinForkNotice(input: {
+    parentLayerIdHex: string;
+    forkGenesisCborHex: string;
+    forkGenesisTs: number;
+    declaredDay?: number;
+    powNonce: number;
+    sigHex: string;
+  }): {
+    notice_id_hex: string;
+    join_id_hex: string;
+    parent_layer_id_hex: string;
+    fork_layer_id_hex: string;
+    params_hex: string;
+    state_delta_hex: string;
+  } {
+    return this.rpc({
+      op: "finalize_join_fork_notice",
+      parent_layer_id_hex: input.parentLayerIdHex,
+      fork_genesis_cbor_hex: input.forkGenesisCborHex,
+      fork_genesis_ts: input.forkGenesisTs,
+      declared_day: input.declaredDay ?? null,
+      pow_nonce: input.powNonce,
+      sig_hex: input.sigHex,
+    });
+  }
+
+  decodeJoinState(
+    stateHex: string,
+    layerWasmHex?: string
+  ): {
+    fork_notices: Array<{
+      notice_id_hex: string;
+      parent_layer_id_hex: string;
+      fork_layer_id_hex: string;
+      signer_pk_hex: string;
+      fork_genesis_ts: number;
+      declared_day: number;
+      parent_snapshot_tips_hex: string[];
+      has_quorum_fallback: boolean;
+      tier: number;
+      area_km2: number;
+      center_lat: number;
+      center_lon: number;
+      fork_genesis_cbor_hex: string;
+      fork_layer_contract_id?: string | null;
+      fork_layer_contract_key_hex?: string | null;
+    }>;
+    member_count: number;
+  } {
+    return this.rpc({
+      op: "decode_join_state",
+      state_hex: stateHex,
+      layer_wasm_hex: layerWasmHex ?? null,
+    });
+  }
+
+  // --- Live Succession (SignalContract AbandonAck + LayerContract v0.2 SuccessionSnapshot) ---
+
+  computeSuccessionClaimId(input: {
+    layerIdHex: string;
+    depth: number;
+    prevOwnerPkHex: string;
+    lastCanarySeq: number;
+    lastCanaryTs: number;
+    candidatePkHex: string;
+  }): {
+    claim_id_hex: string;
+    depth: number;
+    prev_owner_pk_hex: string;
+    candidate_pk_hex: string;
+  } {
+    return this.rpc({
+      op: "compute_succession_claim_id",
+      layer_id_hex: input.layerIdHex,
+      depth: input.depth,
+      prev_owner_pk_hex: input.prevOwnerPkHex,
+      last_canary_seq: input.lastCanarySeq,
+      last_canary_ts: input.lastCanaryTs,
+      candidate_pk_hex: input.candidatePkHex,
+    });
+  }
+
+  prepareSuccessionAck(input: {
+    layerIdHex: string;
+    claimIdHex: string;
+    candidatePkHex: string;
+    depth: number;
+    ackerPkHex: string;
+    seq: number;
+    declaredDay: number;
+    powNonce?: number;
+  }): {
+    pow_challenge_hex: string;
+    signing_bytes_hex: string;
+    min_pow_q8: number;
+  } {
+    return this.rpc({
+      op: "prepare_succession_ack",
+      layer_id_hex: input.layerIdHex,
+      claim_id_hex: input.claimIdHex,
+      candidate_pk_hex: input.candidatePkHex,
+      depth: input.depth,
+      acker_pk_hex: input.ackerPkHex,
+      seq: input.seq,
+      declared_day: input.declaredDay,
+      pow_nonce: input.powNonce ?? null,
+    });
+  }
+
+  finalizeSuccessionAck(input: {
+    layerIdHex: string;
+    claimIdHex: string;
+    candidatePkHex: string;
+    depth: number;
+    ackerPkHex: string;
+    seq: number;
+    declaredDay: number;
+    powNonce: number;
+    sigHex: string;
+  }): {
+    signal_id_hex: string;
+    claim_id_hex: string;
+    params_hex: string;
+    state_delta_hex: string;
+  } {
+    return this.rpc({
+      op: "finalize_succession_ack",
+      layer_id_hex: input.layerIdHex,
+      claim_id_hex: input.claimIdHex,
+      candidate_pk_hex: input.candidatePkHex,
+      depth: input.depth,
+      acker_pk_hex: input.ackerPkHex,
+      seq: input.seq,
+      declared_day: input.declaredDay,
+      pow_nonce: input.powNonce,
+      sig_hex: input.sigHex,
+    });
+  }
+
+  finalizeLayerSuccessionUpdate(input: {
+    snapshotCborHex: string;
+    minPointPowQ8: number;
+    qSuccessionMin: number;
+  }): {
+    claim_id_hex: string;
+    candidate_pk_hex: string;
+    depth: number;
+    ack_count: number;
+    total_weight: number;
+    state_hex: string;
+  } {
+    return this.rpc({
+      op: "finalize_layer_succession_update",
+      snapshot_cbor_hex: input.snapshotCborHex,
+      min_point_pow_q8: input.minPointPowQ8,
+      q_succession_min: input.qSuccessionMin,
+    });
+  }
+
+  // --- Opt-in Hybrid PQ EXIF (ML-KEM-768 + X25519 + XChaCha20-Poly1305) ---
+
+  derivePqPublicBundle(seedHex: string): {
+    bundle_cbor_hex: string;
+    bundle_hash_hex: string;
+    x25519_pk_hex: string;
+    mlkem768_ek_bytes: number;
+  } {
+    return this.rpc({
+      op: "derive_pq_public_bundle",
+      seed_hex: seedHex,
+    });
+  }
+
+  sealPqExifEnvelope(input: {
+    recipientBundleCborHex: string;
+    plaintextJson: string;
+    entropyHex: string;
+    blobHashHex?: string;
+  }): {
+    envelope_cbor_hex: string;
+    envelope_hash_hex: string;
+    blob_hash_hex: string;
+    recipient_bundle_hash_hex: string;
+    mlkem768_ct_bytes: number;
+    envelope_bytes: number;
+  } {
+    return this.rpc({
+      op: "seal_pq_exif_envelope",
+      recipient_bundle_cbor_hex: input.recipientBundleCborHex,
+      plaintext_json: input.plaintextJson,
+      entropy_hex: input.entropyHex,
+      blob_hash_hex: input.blobHashHex ?? null,
+    });
+  }
+
+  openPqExifEnvelope(input: {
+    recipientSeedHex: string;
+    envelopeCborHex: string;
+  }): {
+    plaintext_json: string;
+    blob_hash_hex: string;
+    envelope_hash_hex: string;
+  } {
+    return this.rpc({
+      op: "open_pq_exif_envelope",
+      recipient_seed_hex: input.recipientSeedHex,
+      envelope_cbor_hex: input.envelopeCborHex,
     });
   }
 }
