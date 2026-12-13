@@ -18,6 +18,12 @@ pub const DELEGATE_SECRET_PREFIX: &[u8] = b"geolattice:ed25519:v1:";
 /// Prefix scoping hybrid PQ EXIF encryption master seeds inside the delegate secret store (v0.2).
 pub const DELEGATE_PQ_SECRET_PREFIX: &[u8] = b"geolattice:pq-exif:v1:";
 
+/// Prefix scoping durable per-app workspace state stored inside the delegate (survives Freenet sandbox reloads).
+pub const DELEGATE_APP_STATE_PREFIX: &[u8] = b"geolattice:app:v1:";
+
+/// Maximum serialized app state payload per slot (128 KiB).
+pub const MAX_APP_STATE_BYTES: usize = 128 * 1024;
+
 /// Maximum number of Ed25519 identities held by one user delegate (keeps
 /// hosted-node secret footprint small and well below `HOST_ENUMERATION_CAP`).
 pub const MAX_DELEGATE_KEYS: usize = 32;
@@ -80,6 +86,16 @@ pub enum DelegateCommand {
         alias: String,
         envelope: PqExifEnvelope,
     },
+    /// Persist opaque app workspace bytes (e.g. published contract IDs & layer index) in durable delegate storage.
+    PutAppState {
+        slot: String,
+        #[serde(with = "byte_vec")]
+        data: Vec<u8>,
+    },
+    /// Retrieve persisted app workspace bytes from durable delegate storage.
+    GetAppState { slot: String },
+    /// Explicit user-requested backup export of an Ed25519 seed (guarded by `OriginPolicy::SameWebApp`).
+    ExportKeySeed { alias: String },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -92,6 +108,17 @@ pub enum DelegateReply {
     MaybePqPublicKey(Option<PqPublicKeyBundle>),
     PqExifSealed(PqExifEnvelope),
     PqExifOpened(#[serde(with = "byte_vec")] Vec<u8>),
+    AppStateStored { slot: String, bytes: u32 },
+    AppState {
+        slot: String,
+        #[serde(with = "opt_byte_vec")]
+        data: Option<Vec<u8>>,
+    },
+    ExportedKeySeed {
+        alias: String,
+        #[serde(with = "fixed_32")]
+        secret_seed: [u8; 32],
+    },
     Error(String),
 }
 
@@ -139,5 +166,53 @@ mod byte_vec {
             }
         }
         d.deserialize_byte_buf(V)
+    }
+}
+
+mod opt_byte_vec {
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            None => s.serialize_none(),
+            Some(b) => s.serialize_some(&SliceSer(b)),
+        }
+    }
+
+    struct SliceSer<'a>(&'a [u8]);
+    impl serde::Serialize for SliceSer<'_> {
+        fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_bytes(self.0)
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+        struct OptV;
+        impl<'de> serde::de::Visitor<'de> for OptV {
+            type Value = Option<Vec<u8>>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "optional bytes")
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_some<De: Deserializer<'de>>(self, de: De) -> Result<Self::Value, De::Error> {
+                struct BytesV;
+                impl<'de> serde::de::Visitor<'de> for BytesV {
+                    type Value = Vec<u8>;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        write!(f, "bytes")
+                    }
+                    fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                        Ok(v.to_vec())
+                    }
+                    fn visit_byte_buf<E: serde::de::Error>(self, v: Vec<u8>) -> Result<Self::Value, E> {
+                        Ok(v)
+                    }
+                }
+                de.deserialize_byte_buf(BytesV).map(Some)
+            }
+        }
+        d.deserialize_option(OptV)
     }
 }

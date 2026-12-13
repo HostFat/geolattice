@@ -23,8 +23,8 @@ use freenet_stdlib::prelude::*;
 use geolattice_common::canonical::{cbor_decode_strict, cbor_encode_canonical};
 use geolattice_common::crypto::{public_key_from_seed, sign_ed25519};
 use geolattice_common::delegate_protocol::{
-    DelegateCommand, DelegateReply, KeyInfo, DELEGATE_PQ_SECRET_PREFIX,
-    DELEGATE_ROOT_SECRET_PREFIX, DELEGATE_SECRET_PREFIX, MAX_DELEGATE_KEYS,
+    DelegateCommand, DelegateReply, KeyInfo, DELEGATE_APP_STATE_PREFIX, DELEGATE_PQ_SECRET_PREFIX,
+    DELEGATE_ROOT_SECRET_PREFIX, DELEGATE_SECRET_PREFIX, MAX_APP_STATE_BYTES, MAX_DELEGATE_KEYS,
 };
 use geolattice_common::pq_exif::{pq_derive_public_bundle, pq_open_exif, pq_seal_exif};
 
@@ -336,6 +336,43 @@ pub fn handle_app_message<S: SecretStore + ?Sized>(
                 Ok(pt) => reply_msg(&DelegateReply::PqExifOpened(pt)),
                 Err(e) => reply_msg(&DelegateReply::Error(e.into())),
             }
+        }
+
+        DelegateCommand::PutAppState { slot, data } => {
+            if data.len() > MAX_APP_STATE_BYTES {
+                return reply_msg(&DelegateReply::Error("app state exceeds 128 KiB limit".into()));
+            }
+            let key = match secret_key_with_prefix(DELEGATE_APP_STATE_PREFIX, &slot) {
+                Ok(k) => k,
+                Err(e) => return reply_msg(&DelegateReply::Error(e)),
+            };
+            let bytes = data.len() as u32;
+            if !store.set_secret(&key, &data) {
+                return reply_msg(&DelegateReply::Error("failed to persist app state".into()));
+            }
+            reply_msg(&DelegateReply::AppStateStored { slot, bytes })
+        }
+
+        DelegateCommand::GetAppState { slot } => {
+            let key = match secret_key_with_prefix(DELEGATE_APP_STATE_PREFIX, &slot) {
+                Ok(k) => k,
+                Err(e) => return reply_msg(&DelegateReply::Error(e)),
+            };
+            let data = store.get_secret(&key);
+            reply_msg(&DelegateReply::AppState { slot, data })
+        }
+
+        DelegateCommand::ExportKeySeed { alias } => {
+            let key = match secret_key_for_alias(&alias) {
+                Ok(k) => k,
+                Err(e) => return reply_msg(&DelegateReply::Error(e)),
+            };
+            let raw = match store.get_secret(&key) {
+                Some(v) if v.len() == 32 => v,
+                _ => return reply_msg(&DelegateReply::Error("unknown key alias".into())),
+            };
+            let secret_seed: [u8; 32] = raw.try_into().expect("32 bytes");
+            reply_msg(&DelegateReply::ExportedKeySeed { alias, secret_seed })
         }
     }
 }

@@ -78,8 +78,11 @@ function New-TarXzArchive {
     if ($LASTEXITCODE -ne 0) { throw "tar failed creating $ArchivePath" }
 }
 
-# 1. Build UI & verify Zero-CDN
+# 1. Sync single-source contract hashes & build UI, then verify Zero-CDN
 if (-not $SkipUiBuild) {
+    Write-Host "[deploy-freenet] Syncing contract BLAKE3 hashes from migrations/registry.toml..."
+    & node (Join-Path $repoRoot "scripts\sync-contract-hashes.mjs")
+    if ($LASTEXITCODE -ne 0) { throw "sync-contract-hashes.mjs failed" }
     Write-Host "[deploy-freenet] Building GeoLattice UI..."
     & npm run build --prefix (Join-Path $repoRoot "ui")
     if ($LASTEXITCODE -ne 0) { throw "UI build failed" }
@@ -126,9 +129,27 @@ try {
     }
     if ($Version -gt 0) { $nextVer = $Version }
 
-    Set-Content -Path (Join-Path $distDir "version.txt") -Value "$nextVer" -NoNewline -Encoding utf8
+    # Pre-derive exact WebContainer ContractInstanceId (depends only on web-container-keys.toml + web.contract.wasm)
+    if (-not (Test-Path $parameters)) {
+        $probeDir = Join-Path $workDir "probe-empty"
+        $probeArch = Join-Path $workDir "probe.tar.xz"
+        $probeMeta = Join-Path $workDir "probe.metadata"
+        New-Item -ItemType Directory -Force -Path $probeDir | Out-Null
+        Set-Content -Path (Join-Path $probeDir "init.txt") -Value "init" -NoNewline -Encoding utf8
+        New-TarXzArchive -SourceDir $probeDir -ArchivePath $probeArch -CompressionLevel 1
+        $env:PROJECT_ID = "geolattice"
+        & $webContainerTool sign --key-file $keyFile --input $probeArch --output $probeMeta --parameters $parameters --version $nextVer
+        if ($LASTEXITCODE -ne 0) { throw "web-container-tool probe sign failed" }
+        Remove-Item $probeDir -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item $probeArch, $probeMeta -Force -ErrorAction SilentlyContinue
+    }
+    $contractId = (& $fdev get-contract-id --code $localWebContract --parameters $parameters).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $contractId) { throw "fdev get-contract-id failed" }
 
-    Write-Host "[deploy-freenet] Packing ui/dist into tar.xz (version $nextVer)..."
+    Set-Content -Path (Join-Path $distDir "version.txt") -Value "$nextVer" -NoNewline -Encoding utf8
+    Set-Content -Path (Join-Path $distDir "webapp-id.txt") -Value "$contractId" -NoNewline -Encoding utf8
+
+    Write-Host "[deploy-freenet] Packing ui/dist into tar.xz (version $nextVer, webapp=$contractId)..."
     New-TarXzArchive -SourceDir $distDir -ArchivePath $archive -CompressionLevel 6
     $archSize = (Get-Item $archive).Length
     Write-Host "[deploy-freenet] Archive size: $archSize bytes ($([Math]::Round($archSize/1024, 1)) KB)"
@@ -138,8 +159,6 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "web-container-tool sign failed" }
 
     Write-WebContainerState -MetadataPath $metadata -ArchivePath $archive -StatePath $state
-    $contractId = (& $fdev get-contract-id --code $localWebContract --parameters $parameters).Trim()
-    if ($LASTEXITCODE -ne 0 -or -not $contractId) { throw "fdev get-contract-id failed" }
 
     Write-Host "[deploy-freenet] Publishing GeoLattice v$nextVer to Freenet node (port $ApiPort)..."
     Write-Host "[deploy-freenet] Contract ID: $contractId"
@@ -148,6 +167,7 @@ try {
 
     if (-not $ephemeral) {
         Set-Content -Path $versionFile -Value "$nextVer" -NoNewline -Encoding utf8
+        Set-Content -Path (Join-Path $workDir "contract-id.txt") -Value "$contractId" -NoNewline -Encoding utf8
     }
 
     # Verify live HTTP gateway serves our exact version.txt

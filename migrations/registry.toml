@@ -213,3 +213,19 @@ stdlib = "0.12.3"
 code_hash = "1216bb70dead57e5774dd5d95c2ae012618c798830ba18d10d58602c364ccf50"
 recorded_at = "2026-12-13"
 note = "v0.3.0 rebuilt with common fora_gov types — live-verified on Freenet 0.2.16 WebContainer"
+
+[[entry]]
+component = "user-delegate"
+generation = 5
+stdlib = "0.12.3"
+code_hash = "be4ea4f869d374f6ad48f4f4ae34f634c98a9f5a90477cc648a8f64a07c23061"
+recorded_at = "2026-12-13"
+note = "v0.4.0 — adds durable PutAppState/GetAppState (survives Freenet sandbox reloads) + ExportKeySeed backup under SameWebApp origin policy"
+
+[[entry]]
+component = "spatial-bucket"
+generation = 2
+stdlib = "0.12.3"
+code_hash = "ff7cc384e49df126324453ed6fe3a7a5c8e59cf2eae9416041b154a320774652"
+recorded_at = "2026-12-13"
+note = "v0.1.0 rebuilt with updated common for live browser P2P SpatialBucket PUT/GET/UPDATE"

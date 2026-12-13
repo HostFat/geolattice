@@ -111,6 +111,12 @@ export interface CivicLayer {
     prevDeboostUnits: number;
     prevDefendUnits: number;
   };
+  /** Live Freenet on-network contract bindings (persisted in user-delegate). */
+  freenetLayerContractId?: string;
+  freenetLayerKeyHex?: string;
+  freenetBucketContractId?: string;
+  freenetBucketKeyHex?: string;
+  freenetH3Cell?: string;
 }
 
 export function toCoordE7(c: Coord): { lat_e7: number; lon_e7: number } {

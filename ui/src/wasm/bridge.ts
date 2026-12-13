@@ -287,8 +287,20 @@ export class GeoLatticeWasm {
     });
   }
 
-  freenetEncodeRegisterDelegate(wasmHex: string, paramsHex = ""): {
-    delegate_key_hex: string;
+  freenetDeriveDelegateKey(wasmHex: string, webappId: string): {
+    delegate_key_bincode_hex: string;
+    delegate_id_hex: string;
+    webapp_params_hex: string;
+  } {
+    return this.rpc({
+      op: "freenet_derive_delegate_key",
+      wasm_hex: wasmHex,
+      webapp_id: webappId,
+    });
+  }
+
+  freenetEncodeRegisterDelegate(wasmHex: string, webappId: string): {
+    delegate_key_bincode_hex: string;
     delegate_id_hex: string;
     frame_hex: string;
     frame_bytes: number;
@@ -296,24 +308,41 @@ export class GeoLatticeWasm {
     return this.rpc({
       op: "freenet_encode_register_delegate",
       wasm_hex: wasmHex,
-      params_hex: paramsHex,
+      webapp_id: webappId,
     });
   }
 
   freenetEncodeDelegateCmd(input: {
-    delegateKeyHex: string;
-    cmdOp: "create_key" | "get_public_key" | "list_keys" | "sign_payload" | "create_pq_key";
+    delegateKeyBincodeHex: string;
+    webappId: string;
+    cmdOp:
+      | "create_key"
+      | "import_key"
+      | "get_public_key"
+      | "list_keys"
+      | "sign_payload"
+      | "put_app_state"
+      | "get_app_state"
+      | "export_key_seed"
+      | "create_pq_key";
     alias?: string;
     seedHex?: string;
     payloadHex?: string;
+    slot?: string;
+    dataHex?: string;
+    overwrite?: boolean;
   }): { frame_hex: string } {
     return this.rpc({
       op: "freenet_encode_delegate_cmd",
-      delegate_key: input.delegateKeyHex,
+      delegate_key_bincode_hex: input.delegateKeyBincodeHex,
+      webapp_id: input.webappId,
       cmd_op: input.cmdOp,
       alias: input.alias,
       seed_hex: input.seedHex,
       payload_hex: input.payloadHex,
+      slot: input.slot,
+      data_hex: input.dataHex,
+      overwrite: input.overwrite,
     });
   }
 
@@ -324,30 +353,173 @@ export class GeoLatticeWasm {
     });
   }
 
-  encodeLayerContractState(input: {
-    creatorSeedHex: string;
+  prepareLayerGenesis(input: {
+    creatorPkHex: string;
+    centerLatE7: number;
+    centerLonE7: number;
+    areaKm2E2: number;
+    tier: number;
+    weightClass: "Light" | "Heavy";
+    vocabIdHex: string;
+    pointPowFloorQ8: number;
+    parentLayerIdHex?: string;
+    parentSnapshotTipsHex: string[];
+    powNonce?: number;
+  }): { h3_cell_u64: string; pow_challenge_hex: string; signing_bytes_hex: string } {
+    return this.rpc({
+      op: "prepare_layer_genesis",
+      creator_pk_hex: input.creatorPkHex,
+      center_lat_e7: Math.round(input.centerLatE7),
+      center_lon_e7: Math.round(input.centerLonE7),
+      area_km2_e2: Math.round(input.areaKm2E2),
+      tier: input.tier,
+      weight_class: input.weightClass,
+      vocab_id_hex: input.vocabIdHex,
+      point_pow_floor_q8: input.pointPowFloorQ8,
+      parent_layer_id_hex: input.parentLayerIdHex ?? null,
+      parent_snapshot_tips_hex: input.parentSnapshotTipsHex,
+      pow_nonce: input.powNonce ?? null,
+    });
+  }
+
+  finalizeLayerContract(input: {
+    creatorPkHex: string;
+    centerLatE7: number;
+    centerLonE7: number;
     areaKm2E2: number;
     tier: number;
     weightClass: "Light" | "Heavy";
     vocabIdHex: string;
     pointPowFloorQ8: number;
     minCreationPowQ8: number;
-    canarySeq: number;
-    canaryTs: number;
-    canaryCadenceDays: number;
-  }): { layer_id_hex: string; creator_pk_hex: string; params_hex: string; state_hex: string } {
+    parentLayerIdHex?: string;
+    parentSnapshotTipsHex: string[];
+    powNonce: number;
+    creatorSigHex: string;
+  }): { layer_id_hex: string; h3_cell_u64: string; params_hex: string; state_hex: string } {
     return this.rpc({
-      op: "encode_layer_contract_state",
-      creator_seed_hex: input.creatorSeedHex,
+      op: "finalize_layer_contract",
+      creator_pk_hex: input.creatorPkHex,
+      center_lat_e7: Math.round(input.centerLatE7),
+      center_lon_e7: Math.round(input.centerLonE7),
       area_km2_e2: Math.round(input.areaKm2E2),
       tier: input.tier,
       weight_class: input.weightClass,
       vocab_id_hex: input.vocabIdHex,
       point_pow_floor_q8: input.pointPowFloorQ8,
       min_creation_pow_q8: input.minCreationPowQ8,
-      canary_seq: input.canarySeq,
-      canary_ts: input.canaryTs,
-      canary_cadence_days: input.canaryCadenceDays,
+      parent_layer_id_hex: input.parentLayerIdHex ?? null,
+      parent_snapshot_tips_hex: input.parentSnapshotTipsHex,
+      pow_nonce: input.powNonce,
+      creator_sig_hex: input.creatorSigHex,
     });
+  }
+
+  preparePointForDelegate(input: {
+    layerIdHex: string;
+    vocabIdHex: string;
+    vocabCode: number;
+    authorPkHex: string;
+    latE7: number;
+    lonE7: number;
+    createdTs: number;
+    provenance: number;
+    bodyText: string;
+    secondaryTags: string[];
+    dagParentsHex: string[];
+    powNonce?: number;
+  }): { pow_challenge_hex: string; signing_bytes_hex: string } {
+    return this.rpc({
+      op: "prepare_point_for_delegate",
+      layer_id_hex: input.layerIdHex,
+      vocab_id_hex: input.vocabIdHex,
+      vocab_code: input.vocabCode,
+      author_pk_hex: input.authorPkHex,
+      lat_e7: Math.round(input.latE7),
+      lon_e7: Math.round(input.lonE7),
+      created_ts: input.createdTs,
+      provenance: input.provenance,
+      body_text: input.bodyText,
+      secondary_tags: input.secondaryTags,
+      dag_parents_hex: input.dagParentsHex,
+      pow_nonce: input.powNonce ?? null,
+    });
+  }
+
+  finalizePointAndBucket(input: {
+    layerIdHex: string;
+    vocabIdHex: string;
+    vocabCode: number;
+    authorPkHex: string;
+    layerOwnerPkHex: string;
+    h3CellU64: string;
+    latE7: number;
+    lonE7: number;
+    createdTs: number;
+    provenance: number;
+    bodyText: string;
+    secondaryTags: string[];
+    dagParentsHex: string[];
+    floorQ8: number;
+    powNonce: number;
+    authorSigHex: string;
+    existingBucketStateHex?: string;
+  }): {
+    point_id_hex: string;
+    bucket_params_hex: string;
+    bucket_state_hex: string;
+    point_count: number;
+  } {
+    return this.rpc({
+      op: "finalize_point_and_bucket",
+      layer_id_hex: input.layerIdHex,
+      vocab_id_hex: input.vocabIdHex,
+      vocab_code: input.vocabCode,
+      author_pk_hex: input.authorPkHex,
+      layer_owner_pk_hex: input.layerOwnerPkHex,
+      h3_cell_u64: input.h3CellU64,
+      lat_e7: Math.round(input.latE7),
+      lon_e7: Math.round(input.lonE7),
+      created_ts: input.createdTs,
+      provenance: input.provenance,
+      body_text: input.bodyText,
+      secondary_tags: input.secondaryTags,
+      dag_parents_hex: input.dagParentsHex,
+      floor_q8: input.floorQ8,
+      pow_nonce: input.powNonce,
+      author_sig_hex: input.authorSigHex,
+      existing_bucket_state_hex: input.existingBucketStateHex ?? null,
+    });
+  }
+
+  decodeSpatialBucketState(stateHex: string): {
+    points: Array<{
+      point_id_hex: string;
+      layer_id_hex: string;
+      author_pk_hex: string;
+      created_ts: number;
+      vocab_code: number;
+      provenance: number;
+      lat: number;
+      lon: number;
+      body_text: string;
+      tags: string[];
+      dag_parents: string[];
+    }>;
+    revision_count: number;
+  } {
+    return this.rpc({ op: "decode_spatial_bucket_state", state_hex: stateHex });
+  }
+
+  decodeLayerState(stateHex: string): {
+    canaries: Array<{
+      owner_pk_hex: string;
+      seq: number;
+      declared_ts: number;
+      cadence_days: number;
+    }>;
+    co_mod_count: number;
+  } {
+    return this.rpc({ op: "decode_layer_state", state_hex: stateHex });
   }
 }

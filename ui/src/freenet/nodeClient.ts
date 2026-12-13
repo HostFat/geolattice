@@ -1,16 +1,22 @@
 /**
- * Freenet node reachability & WebSocket endpoint helper.
- * - Supports explicit `?node=http://127.0.0.1:7509` query override.
- * - Auto-detects when served inside a live Freenet WebContainer (`/v1/contract/web/<ID>/`),
- *   including Freenet's opaque-origin sandboxed iframe (via `document.referrer`).
- * - Gracefully falls back to offline preview mode when no node gateway is reachable.
+ * Freenet node & WebContainer endpoint resolver.
+ * - Resolves the gateway HTTP/WS endpoint and exact Base58 WebContainer `webappId`
+ *   (used as the 32-byte `OriginPolicy::SameWebApp` delegate parameter).
+ * - Never marks the node "LIVE" on a mere HTTP probe alone; live status is
+ *   driven strictly by the active native WebSocket + verified delegate execution.
  */
 
 export interface NodeConnectionStatus {
   mode: "live_node" | "offline_preview";
   nodeHttpUrl: string | null;
   wsUrl: string | null;
+  webappId: string | null;
   detail: string;
+}
+
+function extractWebappIdFromPath(pathname: string): string | null {
+  const m = pathname.match(/\/v1\/contract\/web\/([1-9A-HJ-NP-Za-km-z]{32,64})/);
+  return m ? m[1] : null;
 }
 
 export function resolveConfiguredNodeUrl(): string | null {
@@ -20,11 +26,9 @@ export function resolveConfiguredNodeUrl(): string | null {
   if (explicit && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(explicit)) {
     return explicit.replace(/\/+$/, "");
   }
-  // Auto-detect when served directly from a Freenet HTTP gateway WebContainer
   if (window.location.pathname.includes("/v1/contract/web/") && window.location.origin !== "null") {
     return window.location.origin.replace(/\/+$/, "");
   }
-  // Freenet sandboxed iframe has opaque origin ("null"), but referrer carries the gateway origin
   if (window.location.origin === "null" && document.referrer) {
     try {
       const refUrl = new URL(document.referrer);
@@ -38,16 +42,58 @@ export function resolveConfiguredNodeUrl(): string | null {
   return null;
 }
 
+export async function resolveWebappContractId(): Promise<string | null> {
+  if (typeof window === "undefined") return null;
+  const params = new URLSearchParams(window.location.search);
+  const explicit = params.get("webapp");
+  if (explicit && /^[1-9A-HJ-NP-Za-km-z]{32,64}$/.test(explicit)) return explicit;
+
+  const fromPath = extractWebappIdFromPath(window.location.pathname);
+  if (fromPath) return fromPath;
+
+  if (document.referrer) {
+    try {
+      const refUrl = new URL(document.referrer);
+      const fromRef = extractWebappIdFromPath(refUrl.pathname);
+      if (fromRef) return fromRef;
+    } catch {
+      // ignore
+    }
+  }
+
+  // Fallback to build-stamped `./webapp-id.txt` written by `deploy-freenet.ps1`
+  try {
+    const resp = await fetch("./webapp-id.txt");
+    if (resp.ok) {
+      const id = (await resp.text()).trim();
+      if (/^[1-9A-HJ-NP-Za-km-z]{32,64}$/.test(id)) return id;
+    }
+  } catch {
+    // offline Vite dev without webapp-id.txt
+  }
+  return null;
+}
+
 export async function probeFreenetNode(nodeHttpUrl: string | null): Promise<NodeConnectionStatus> {
   if (!nodeHttpUrl) {
     return {
       mode: "offline_preview",
       nodeHttpUrl: null,
       wsUrl: null,
-      detail: "Local offline mode (append ?node=http://127.0.0.1:7509 or open via Freenet WebContainer)",
+      webappId: null,
+      detail: "Offline preview mode (open via Freenet WebContainer or append ?node=http://127.0.0.1:7509)",
     };
   }
-  const wsUrl = nodeHttpUrl.replace(/^http/i, "ws") + "/v1/contract/command?encodingProtocol=native";
+  const authParams = new URLSearchParams(
+    typeof window !== "undefined" ? window.location.search : ""
+  );
+  const authToken = authParams.get("authToken");
+  const qs = authToken
+    ? `encodingProtocol=native&authToken=${encodeURIComponent(authToken)}`
+    : "encodingProtocol=native";
+  const wsUrl = nodeHttpUrl.replace(/^http/i, "ws") + `/v1/contract/command?${qs}`;
+  const webappId = await resolveWebappContractId();
+
   try {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 2500);
@@ -57,13 +103,15 @@ export async function probeFreenetNode(nodeHttpUrl: string | null): Promise<Node
       mode: "live_node",
       nodeHttpUrl,
       wsUrl,
-      detail: `Freenet node reachable (${nodeHttpUrl})`,
+      webappId,
+      detail: `Gateway reachable (${nodeHttpUrl})`,
     };
   } catch (err) {
     return {
       mode: "offline_preview",
       nodeHttpUrl,
-      wsUrl,
+      wsUrl: null,
+      webappId,
       detail: `Node ${nodeHttpUrl} unreachable (${(err as Error).message})`,
     };
   }
