@@ -397,6 +397,8 @@ async function bootstrap(): Promise<void> {
   const storageWritable = isLocalStorageWritable();
   const offlineSeedHex = getOrCreateOfflineSeedHex();
   const mediaPreviewCache = new Map<string, { url?: string; retired?: boolean; reason?: string; error?: string }>();
+  const syncedBucketIds = new Set<string>();
+  let panSyncTimer: number | null = null;
   let persistDebounceTimer: number | null = null;
   let playTimer: number | null = null;
   let canarySeq = 1;
@@ -714,6 +716,11 @@ async function bootstrap(): Promise<void> {
             lr.decodedLayerRaid.elevated_point_pow_q8
           );
         }
+        if (lr.decodedLayerPresidioEpoch && lr.decodedLayerPresidioEpoch > (layer.presidio?.epoch ?? 1)) {
+          ensureLayerGovDefaults(layer, liveNowTs());
+          layer.presidio!.epoch = lr.decodedLayerPresidioEpoch;
+          layer.presidio!.mediaInEpoch = 0;
+        }
       } catch {
         // ignore transient GET error
       }
@@ -779,8 +786,49 @@ async function bootstrap(): Promise<void> {
             }
           }
         }
+        if (mf.overlayRedactions.length > 0) {
+          layer.overlayRedactions = layer.overlayRedactions ?? [];
+          for (const r of mf.overlayRedactions) {
+            const existing = layer.overlayRedactions.find((x) => x.pointId === r.target_point_id);
+            if (existing) {
+              existing.phrases = Array.from(new Set([...existing.phrases, ...r.phrases]));
+            } else {
+              layer.overlayRedactions.push({
+                pointId: r.target_point_id,
+                phrases: [...r.phrases],
+              });
+            }
+          }
+        }
       } catch {
         // owner may not have published ModFilterContract yet
+      }
+
+      // 1d. Multi-user SignalContract discovery (live PoW Reports / Countersigns / Disputes)
+      try {
+        const sigs = await freenetWs.discoverLayerSignals(layer);
+        layer.freenetSignalContractId = sigs.contractId;
+        layer.freenetSignalKeyHex = sigs.keyHex;
+        for (const r of sigs.reports) {
+          const already = reports.some(
+            (x) => x.targetPointId === r.target_id_hex && x.challengeHex === r.signal_id_hex
+          );
+          if (!already) {
+            reports.push({
+              targetPointId: r.target_id_hex,
+              reasonCode: r.reason_code,
+              reasonLabel: `On-chain Report (code ${r.reason_code})`,
+              challengeHex: r.signal_id_hex,
+              targetQ8: 14 * 256,
+              nonce: r.seq,
+              attempts: 1,
+              elapsedMs: 0,
+              verified: true,
+            });
+          }
+        }
+      } catch {
+        // no SignalContract published for this layer yet
       }
     }
 
@@ -792,6 +840,7 @@ async function bootstrap(): Promise<void> {
         if (res.decodedBucketPoints !== null) {
           reconcileBucketPointsOnLayer(layer, entry.contractId, res.decodedBucketPoints);
           layer.freenetBucketPointCounts[entry.shardKey] = res.decodedBucketPoints.length;
+          syncedBucketIds.add(entry.contractId);
           totalLivePts += res.decodedBucketPoints.length;
         }
       } catch {
@@ -846,6 +895,8 @@ async function bootstrap(): Promise<void> {
 
   document.getElementById("btn-reset-demo")?.addEventListener("click", () => {
     clearPersistedWorkspace();
+    syncedBucketIds.clear();
+    reports.length = 0;
     const fresh = createInitialLayers();
     layers.splice(0, layers.length, ...fresh);
     activeLayerIdx = 0;
@@ -1162,6 +1213,46 @@ async function bootstrap(): Promise<void> {
       onViewportChange: (_vp, rendered, clusters) => {
         clusterPill.textContent =
           clusters > 0 ? `Clusters: ${clusters} (${rendered} items)` : `Items: ${rendered}`;
+        // Scalability: lazy-sync newly intersecting viewport shards on pan/zoom (debounced 600ms, 0 RPCs if already synced)
+        const active = layers[activeLayerIdx];
+        if (
+          freenetWs?.connected &&
+          active?.freenetLayerContractId &&
+          active.freenetBuckets &&
+          Object.keys(active.freenetBuckets).length > 8
+        ) {
+          if (panSyncTimer !== null) window.clearTimeout(panSyncTimer);
+          panSyncTimer = window.setTimeout(async () => {
+            panSyncTimer = null;
+            if (!freenetWs?.connected || layers[activeLayerIdx]?.layerId !== active.layerId) return;
+            const visibleEntries = getLayerBucketEntries(active, true).filter(
+              (e) => !syncedBucketIds.has(e.contractId)
+            );
+            if (visibleEntries.length === 0) return;
+            let loadedPts = 0;
+            for (const entry of visibleEntries) {
+              try {
+                const res = await freenetWs.getAndDecodeContract(
+                  entry.contractId,
+                  active.freenetMediaContracts
+                );
+                if (res.decodedBucketPoints !== null) {
+                  reconcileBucketPointsOnLayer(active, entry.contractId, res.decodedBucketPoints);
+                  active.freenetBucketPointCounts = active.freenetBucketPointCounts ?? {};
+                  active.freenetBucketPointCounts[entry.shardKey] = res.decodedBucketPoints.length;
+                  syncedBucketIds.add(entry.contractId);
+                  loadedPts += res.decodedBucketPoints.length;
+                }
+              } catch {
+                // skip unreachable shard
+              }
+            }
+            if (loadedPts > 0 && layers[activeLayerIdx]?.layerId === active.layerId) {
+              refreshLayerView();
+              freenetSyncStatus.textContent = `Viewport pan-sync loaded ${loadedPts} live point(s) from ${visibleEntries.length} shard(s).`;
+            }
+          }, 600);
+        }
       },
       onMapClickCoord: (c) => {
         const rounded = roundCoordinate(c, gpsState.mode);
@@ -1630,15 +1721,52 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  // PoW Report composer (resumable chunked BLAKE3 solver)
+  // PoW Report composer (live delegate-signed + 14-bit PoW SignalContract when published!)
   document.getElementById("btn-pow-report")?.addEventListener("click", async () => {
     if (!wasm) return;
     const layer = layers[activeLayerIdx];
     const targetId = reportTargetPoint.value.trim() || layer.points[0]?.pointId || "pt-vatican-01";
     const reasonCode = Number(reportReason.value);
     const reasonLabel = reportReason.options[reportReason.selectedIndex]?.text || "Report";
-    reportStatus.textContent = "Solving BLAKE3 PoW…";
+    reportStatus.textContent = "Solving 14-bit BLAKE3 Report PoW…";
     try {
+      if (freenetWs?.delegateReady && layer.freenetLayerContractId) {
+        const nowTs = liveNowTs();
+        const declaredDay = Math.floor(nowTs / 86_400);
+        const nextSeq = reports.filter((r) => r.targetPointId === targetId).length + 1;
+        const live = await freenetWs.publishSignalRecord(
+          layer,
+          {
+            kind: "Report",
+            targetIdHex: targetId,
+            reasonCode,
+            seq: nextSeq,
+            declaredDay,
+          },
+          (checked) => {
+            reportStatus.textContent = `14-bit Report PoW: ${checked} hashes…`;
+          }
+        );
+        layer.freenetSignalContractId = live.signalContractId;
+        layer.freenetSignalKeyHex = live.signalKeyHex;
+        reports.push({
+          targetPointId: targetId,
+          reasonCode,
+          reasonLabel,
+          challengeHex: live.signalIdHex,
+          targetQ8: 14 * 256,
+          nonce: live.powNonce,
+          attempts: live.powNonce + 1,
+          elapsedMs: 0,
+          verified: true,
+        });
+        await persistWorkspace();
+        reportStatus.textContent = `PoW Report LIVE on Freenet SignalContract (${live.signalContractId.slice(0, 12)}…) · nonce=${live.powNonce} on ${targetId.slice(0, 12)}…`;
+        if (selectedPoint && selectedPoint.pointId === targetId) {
+          renderInspector(selectedPoint);
+        }
+        return;
+      }
       const rec = await solvePowReport(wasm, {
         layerId: layer.layerId,
         targetPointId: targetId,
@@ -1815,13 +1943,31 @@ async function bootstrap(): Promise<void> {
     vitalityStatus.textContent = `Exported portable layer snapshot (${(json.length / 1024).toFixed(1)} KB).`;
   });
 
-  document.getElementById("btn-overlay-redact")?.addEventListener("click", () => {
+  document.getElementById("btn-overlay-redact")?.addEventListener("click", async () => {
     const layer = layers[activeLayerIdx];
     ensureLayerGovDefaults(layer, cutoffTs);
     const pid = modTargetPoint.value.trim() || selectedPoint?.pointId || layer.points[0]?.pointId;
     const phrase = overlayRedactPhrase.value.trim();
     if (!pid || !phrase) {
       overlayStatus.textContent = "Enter a target point_id and phrase to redact.";
+      return;
+    }
+    if (freenetWs?.delegateReady && layer.freenetLayerContractId) {
+      overlayStatus.textContent = `Signing RedactPoint "${phrase}" inside user-delegate & syncing ModFilterContract v0.2…`;
+      try {
+        const res = await freenetWs.publishRedactPointOverlay(layer, pid, [phrase], liveNowTs());
+        if (layer.ownerPk === freenetWs.identityPublicKeyHex) {
+          layer.freenetModFilterContractId = res.modFilterContractId;
+          layer.freenetModFilterKeyHex = res.modFilterKeyHex;
+        }
+        layer.overlayRedactions!.push({ pointId: pid, phrases: [phrase] });
+        overlayRedactPhrase.value = "";
+        await persistWorkspace();
+        overlayStatus.textContent = `RedactPoint LIVE on Freenet (${res.modFilterContractId.slice(0, 12)}…) redacted "${phrase}" on ${pid.slice(0, 12)}….`;
+        if (selectedPoint?.pointId === pid) renderInspector(selectedPoint);
+      } catch (err) {
+        overlayStatus.textContent = `RedactPoint error: ${(err as Error).message}`;
+      }
       return;
     }
     layer.overlayRedactions!.push({ pointId: pid, phrases: [phrase] });
@@ -1869,10 +2015,26 @@ async function bootstrap(): Promise<void> {
     if (selectedPoint?.pointId === pid) renderInspector(selectedPoint);
   });
 
-  document.getElementById("btn-presidio-advance")?.addEventListener("click", () => {
+  document.getElementById("btn-presidio-advance")?.addEventListener("click", async () => {
     const layer = layers[activeLayerIdx];
     ensureLayerGovDefaults(layer, cutoffTs);
-    layer.presidio!.epoch += 1;
+    const nextEpoch = layer.presidio!.epoch + 1;
+    if (freenetWs?.delegateReady && layer.freenetLayerContractId && layer.freenetLayerKeyHex) {
+      presidioStatus.textContent = `Signing PresidioEpochAdvance E${nextEpoch} inside user-delegate & updating LayerContract v0.2…`;
+      try {
+        const res = await freenetWs.publishPresidioEpochAdvance(layer, nextEpoch);
+        layer.presidio!.epoch = res.presidioEpoch;
+        layer.presidio!.mediaInEpoch = 0;
+        await persistWorkspace();
+        presidioStatus.textContent = `Presidio Epoch LIVE on Freenet! Epoch ${res.presidioEpoch} · Contract=${res.contractId.slice(0, 12)}…`;
+        refreshLayerView();
+        if (selectedPoint) renderInspector(selectedPoint);
+      } catch (err) {
+        presidioStatus.textContent = `Presidio UPDATE error: ${(err as Error).message}`;
+      }
+      return;
+    }
+    layer.presidio!.epoch = nextEpoch;
     layer.presidio!.mediaInEpoch = 0;
     void persistWorkspace();
     presidioStatus.textContent = `Presidio advanced to Epoch ${layer.presidio!.epoch} · media counter reset.`;
@@ -2139,10 +2301,14 @@ async function bootstrap(): Promise<void> {
           }
         },
         (reason) => {
-          nodeStatus.textContent = "Node: WS offline";
+          nodeStatus.textContent = "Node: WS reconnecting…";
           nodeStatus.className = "pill warn";
           updatePersistenceNotice();
           freenetSyncStatus.textContent = `Freenet WebSocket disconnected (${reason}).`;
+        },
+        () => {
+          freenetSyncStatus.textContent = "Freenet WebSocket reconnected — re-verifying user-delegate v0.4…";
+          void initAndRestoreDelegate();
         }
       );
       await initAndRestoreDelegate();
@@ -2335,6 +2501,8 @@ async function bootstrap(): Promise<void> {
         layer.freenetBucketPointCounts = {};
         layer.freenetModFilterContractId = undefined;
         layer.freenetModFilterKeyHex = undefined;
+        layer.freenetSignalContractId = undefined;
+        layer.freenetSignalKeyHex = undefined;
         layer.freenetShardManifestContractId = undefined;
         layer.freenetShardManifestKeyHex = undefined;
       }
@@ -2423,13 +2591,23 @@ async function bootstrap(): Promise<void> {
             res.decodedLayerRaid.elevated_point_pow_q8
           );
         }
+        if (res.decodedLayerPresidioEpoch && res.decodedLayerPresidioEpoch > (layer.presidio?.epoch ?? 1)) {
+          ensureLayerGovDefaults(layer, liveNowTs());
+          layer.presidio!.epoch = res.decodedLayerPresidioEpoch;
+          layer.presidio!.mediaInEpoch = 0;
+        }
         refreshLayerView();
         const raidInfo = res.decodedLayerRaid
           ? `, raid_epoch=${res.decodedLayerRaid.pow_epoch} (${(res.decodedLayerRaid.elevated_point_pow_q8 / 256).toFixed(1)}b)`
           : "";
-        freenetSyncStatus.textContent = `GET + SUBSCRIBE OK on ${cid.slice(0, 14)}… (${res.stateBytes} B LayerContract · canaries=${res.decodedLayerCanaries.length}, max_seq=${maxSeq}${raidInfo}).`;
+        const presInfo = res.decodedLayerPresidioEpoch
+          ? `, presidio_epoch=${res.decodedLayerPresidioEpoch}`
+          : "";
+        freenetSyncStatus.textContent = `GET + SUBSCRIBE OK on ${cid.slice(0, 14)}… (${res.stateBytes} B LayerContract · canaries=${res.decodedLayerCanaries.length}, max_seq=${maxSeq}${raidInfo}${presInfo}).`;
       } else if (res.decodedModFilter !== null) {
         freenetSyncStatus.textContent = `GET + SUBSCRIBE OK on ${cid.slice(0, 14)}… (${res.stateBytes} B ModFilterContract · events=${res.decodedModFilter.events.length}, perm_illegal=${res.decodedModFilter.permanent_illegal_hashes.length}).`;
+      } else if (res.decodedSignals !== null) {
+        freenetSyncStatus.textContent = `GET + SUBSCRIBE OK on ${cid.slice(0, 14)}… (${res.stateBytes} B SignalContract · reports=${res.decodedSignals.reports.length}, total=${res.decodedSignals.total_signals}).`;
       } else if (res.decodedMediaChunk !== null) {
         const exifSource =
           wasm && res.decodedMediaChunk.data_hex

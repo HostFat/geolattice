@@ -235,7 +235,8 @@ async function main() {
       .waitFor({ timeout: 45_000 });
     const ptAStatus = await root.locator("#pow-status").textContent();
     const bucketAId = await root.locator("#freenet-contract-id").inputValue();
-    console.log(`[live-freenet-e2e] Point A + EXIF-stripped MediaChunk + ShardManifest OK: ${ptAStatus}`);
+    const pointAId = await root.locator("#mod-target-point").inputValue();
+    console.log(`[live-freenet-e2e] Point A (${pointAId.slice(0, 12)}…) + EXIF-stripped MediaChunk + ShardManifest OK: ${ptAStatus}`);
     await root.locator("img[data-live-media-img]").waitFor({ timeout: 20_000 });
 
     // Export User A's workspace quickly to grab the exact MediaChunkContract ID and verify exif=none on Freenet!
@@ -294,8 +295,15 @@ async function main() {
       .filter({ hasText: "OwnerCanary LIVE UPDATE OK!" })
       .waitFor({ timeout: 20_000 });
 
-    // Live Raid Mode (+2 bits) on LayerContract v0.2!
+    // Live Presidio Epoch Advance (E2) + Live Raid Mode (+2 bits) on LayerContract v0.2!
     await root.locator("#tab-btn-mod").click();
+    await root.locator("#btn-presidio-advance").click();
+    await root
+      .locator("#presidio-status")
+      .filter({ hasText: /Presidio Epoch LIVE on Freenet! Epoch 2/ })
+      .waitFor({ timeout: 20_000 });
+    console.log(`[live-freenet-e2e] ${await root.locator("#presidio-status").textContent()}`);
+
     await root.locator("#btn-raid-mode").click();
     await root
       .locator("#presidio-status")
@@ -303,17 +311,17 @@ async function main() {
       .waitFor({ timeout: 20_000 });
     console.log(`[live-freenet-e2e] ${await root.locator("#presidio-status").textContent()}`);
 
-    // Verify LayerContract GET confirms both Canary AND RaidPowEpoch!
+    // Verify LayerContract GET confirms Canary + RaidPowEpoch + PresidioEpochAdvance!
     await root.locator("#tab-btn-explore").click();
     await root.locator("#freenet-contract-id").fill(layerContractId);
     await root.locator("#btn-freenet-get-contract").click();
     await root
       .locator("#freenet-sync-status")
-      .filter({ hasText: /LayerContract · canaries=1, max_seq=\d+, raid_epoch=1/ })
+      .filter({ hasText: /LayerContract · canaries=1, max_seq=\d+, raid_epoch=1.*presidio_epoch=2/ })
       .waitFor({ timeout: 20_000 });
-    console.log(`[live-freenet-e2e] LayerContract GET confirmed Canary + RaidPowEpoch: ${await root.locator("#freenet-sync-status").textContent()}`);
+    console.log(`[live-freenet-e2e] LayerContract GET confirmed Canary + RaidPowEpoch + PresidioEpochAdvance: ${await root.locator("#freenet-sync-status").textContent()}`);
 
-    // Live ModFilter event
+    // Live ModFilter Hide (on Point B) + Live RedactPoint (on Point A) + Live PoW Report (SignalContract on Point A)!
     await root.locator("#tab-btn-mod").click();
     await root.locator("#btn-mod-apply").click();
     await root
@@ -321,6 +329,23 @@ async function main() {
       .filter({ hasText: "ModFilter LIVE on Freenet!" })
       .waitFor({ timeout: 25_000 });
     console.log(`[live-freenet-e2e] ${await root.locator("#mod-status").textContent()}`);
+
+    await root.locator("#mod-target-point").fill(pointAId);
+    await root.locator("#overlay-redact-phrase").fill("Stripped");
+    await root.locator("#btn-overlay-redact").click();
+    await root
+      .locator("#overlay-status")
+      .filter({ hasText: /RedactPoint LIVE on Freenet/ })
+      .waitFor({ timeout: 25_000 });
+    console.log(`[live-freenet-e2e] ${await root.locator("#overlay-status").textContent()}`);
+
+    await root.locator("#report-target-point").fill(pointAId);
+    await root.locator("#btn-pow-report").click();
+    await root
+      .locator("#report-status")
+      .filter({ hasText: /PoW Report LIVE on Freenet SignalContract/ })
+      .waitFor({ timeout: 30_000 });
+    console.log(`[live-freenet-e2e] ${await root.locator("#report-status").textContent()}`);
 
     // =========================================================================
     // 7. TRUE 2-IDENTITY MULTI-USER SWITCH: Switch delegate from pk_A -> pk_B!
@@ -367,24 +392,30 @@ async function main() {
     console.log(`[live-freenet-e2e] User B discovered REAL human-readable title "${uniqueLayerName}" (auto-discovered Owner ModFilter LAYER_META)!`);
     await root.locator("#layer-select").selectOption(discoveredValueB);
 
-    // Wait for lazy sync -> User A's EXIF-stripped photo (`<img>`) & 2026-11-20 date render automatically for User B!
+    // Wait for lazy sync -> User A's EXIF-stripped photo (`<img>`), 2026-11-20 date, live RedactPoint ([redacted]), AND live SignalContract PoW Report render automatically for User B!
     await root.locator("img[data-live-media-img]").waitFor({ timeout: 25_000 });
     const inspectorUserB = await root.locator("#inspector").textContent();
     if (!inspectorUserB?.includes("2026-11-20")) {
       throw new Error(`Expected EXIF date 2026-11-20 in User B Inspector, got: ${inspectorUserB}`);
     }
-    console.log(`[live-freenet-e2e] User B rendered User A's photo (<img>) + EXIF 2026-11-20 via deterministic derivation!`);
+    if (!inspectorUserB?.includes("[redacted]")) {
+      throw new Error(`Expected live RedactPoint [redacted] in User B Inspector, got: ${inspectorUserB}`);
+    }
+    if (!inspectorUserB?.includes("Verified PoW reports: 1")) {
+      throw new Error(`Expected live SignalContract 'Verified PoW reports: 1' in User B Inspector, got: ${inspectorUserB}`);
+    }
+    console.log(`[live-freenet-e2e] User B rendered User A's photo (<img>) + EXIF 2026-11-20 + live [redacted] + live SignalContract Report!`);
 
-    // Assert User B also synced User A's live Raid Mode E1 AND auto-enforced User A's ModFilter Hide (1 hidden)!
+    // Assert User B also synced User A's live Presidio E2 + live Raid Mode E1 + auto-enforced Owner ModFilter Hide (1 hidden)!
     const badgeUserB = await root.locator("#presidio-badge").textContent();
-    if (!badgeUserB?.includes("Raid E1")) {
-      throw new Error(`Expected User B to see live Raid E1 from LayerContract, got: ${badgeUserB}`);
+    if (!badgeUserB?.includes("Presidio E2:") || !badgeUserB?.includes("Raid E1")) {
+      throw new Error(`Expected User B to see live Presidio E2 and Raid E1 from LayerContract, got: ${badgeUserB}`);
     }
     const tmUserB = await root.locator("#tm-label").textContent();
     if (!tmUserB?.includes("(1 hidden)")) {
       throw new Error(`Expected User B to auto-enforce User A's ModFilter Hide (1 hidden), got: ${tmUserB}`);
     }
-    console.log(`[live-freenet-e2e] User B synced live Raid Mode (${badgeUserB}) AND auto-enforced Owner ModFilter (${tmUserB})!`);
+    console.log(`[live-freenet-e2e] User B synced live Presidio E2 + Raid E1 (${badgeUserB}) AND auto-enforced Owner ModFilter (${tmUserB})!`);
 
     // Assert User B is REFUSED from overwriting User A's layer with Publish Layer (PUT)!
     await root.locator("#btn-freenet-put-layer").click();

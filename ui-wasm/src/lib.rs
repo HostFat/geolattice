@@ -23,8 +23,8 @@ use geolattice_common::delegate_protocol::{DelegateCommand, DelegateReply};
 use geolattice_common::fora_gov::{
     MediaRetirement, OverlayAction, OverlayActionKind, OverlayCoModCert, PowSignalBallot,
     PowSignalDirection, PowSignalParams, PowSignalScope, PresidioEpochAdvance, PresidioPolicy,
-    RaidPowEpoch, SafetyModDelegation, SafetyModRevocation, VitalityKind, VitalityPing,
-    MAX_SAFETY_MOD_QUORUM,
+    RaidPowEpoch, RedactionRule, SafetyModDelegation, SafetyModRevocation, VitalityKind,
+    VitalityPing, MAX_SAFETY_MOD_QUORUM,
 };
 use geolattice_common::media::{
     sanitize_exif, FullExifMetadata, MediaChunkKind, MAX_MEDIA_CHUNK_BYTES,
@@ -44,7 +44,8 @@ use geolattice_common::types::{
     CoModRevocation, CompactionAttestation, CompactionRecord, Coord, CounterClaim, Geometry,
     LayerGenesis, MediaKind, MediaRef, ModAction, ModFilterEvent, OverflowEpochPointer, PointBody,
     PointHeader, PointImmutable, PowRatchetUpdate, ProvenanceTier, RankClaim, SanitizedExif,
-    SignedOwnerCanary, SplitRecord, SuccessionSnapshot, WeightClass, MAX_LIGHT_POINT_BYTES,
+    SignalKind, SignalRecord, SignedOwnerCanary, SplitRecord, SuccessionSnapshot, WeightClass,
+    MAX_LIGHT_POINT_BYTES,
 };
 use serde::{Deserialize, Serialize};
 
@@ -498,6 +499,70 @@ pub enum RpcRequest {
     /// Decode a 0.05° point shard cell u64 back to its approximate `(lat, lon)` center for viewport-driven lazy sync.
     DecodePointCellCenter {
         cell_u64: String,
+    },
+    /// Step 1 of delegate-signed `PresidioEpochAdvance` for `LayerContract v0.2` (`UPDATE`).
+    PreparePresidioAdvance {
+        layer_id_hex: String,
+        presidio_epoch: u64,
+        signer_pk_hex: String,
+    },
+    /// Step 2 of delegate-signed `PresidioEpochAdvance`: verifies owner sig and emits a `LayerState` delta.
+    FinalizeLayerPresidioAdvance {
+        layer_id_hex: String,
+        presidio_epoch: u64,
+        signer_pk_hex: String,
+        sig_hex: String,
+    },
+    /// Step 1 of delegate-signed `OverlayAction::RedactPoint` for `ModFilterContract v0.2`.
+    PrepareRedactAction {
+        layer_id_hex: String,
+        target_point_id_hex: String,
+        phrases: Vec<String>,
+        declared_ts: u64,
+        actor_pk_hex: String,
+    },
+    /// Step 2 of delegate-signed `OverlayAction::RedactPoint`: emits canonical `ModFilterParams` + 1-action delta.
+    FinalizeModFilterRedactAction {
+        layer_id_hex: String,
+        authority_pk_hex: String,
+        target_point_id_hex: String,
+        phrases: Vec<String>,
+        declared_ts: u64,
+        actor_pk_hex: String,
+        sig_hex: String,
+    },
+    /// Deterministically derive a layer's public `SignalContract` address (`Report` / `Countersign` / `Dispute`).
+    DeriveSignalContract {
+        signal_wasm_hex: String,
+        layer_id_hex: String,
+    },
+    /// Step 1 of delegate-signed + PoW `SignalRecord` for `SignalContract`.
+    PrepareSignalRecord {
+        layer_id_hex: String,
+        kind: String,
+        target_id_hex: String,
+        author_pk_hex: String,
+        seq: u64,
+        declared_day: u32,
+        reason_code: u16,
+        #[serde(default)]
+        pow_nonce: Option<u64>,
+    },
+    /// Step 2 of delegate-signed + PoW `SignalRecord`: verifies PoW + Ed25519 sig and emits `SignalContract` delta.
+    FinalizeSignalRecord {
+        layer_id_hex: String,
+        kind: String,
+        target_id_hex: String,
+        author_pk_hex: String,
+        seq: u64,
+        declared_day: u32,
+        reason_code: u16,
+        pow_nonce: u64,
+        sig_hex: String,
+    },
+    /// Decode live `SignalContract` CBOR state into reports & countersigns.
+    DecodeSignalState {
+        state_hex: String,
     },
 }
 
@@ -1730,10 +1795,12 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                     "elevated_point_pow_q8": r.elevated_point_pow_q8,
                 })
             });
+            let presidio_epoch = decoded.presidio_advance.as_ref().map(|a| a.presidio_epoch);
             Ok(serde_json::json!({
                 "canaries": canaries,
                 "co_mod_count": decoded.co_mod_certs.len(),
                 "raid_pow_epoch": raid_json,
+                "presidio_epoch": presidio_epoch,
             }))
         }
         RpcRequest::PrepareOwnerCanary {
@@ -1959,10 +2026,24 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                     _ => None,
                 })
                 .collect();
+            let overlay_redactions: Vec<_> = decoded
+                .overlay_actions
+                .values()
+                .filter_map(|act| match &act.kind {
+                    OverlayActionKind::RedactPoint(rule) => Some(serde_json::json!({
+                        "target_point_id": act.target_point_id.to_hex(),
+                        "phrases": rule.phrases,
+                        "actor_pk_hex": act.actor_pk.to_hex(),
+                        "declared_ts": act.declared_ts,
+                    })),
+                    _ => None,
+                })
+                .collect();
             Ok(serde_json::json!({
                 "events": events,
                 "permanent_illegal_hashes": perm,
                 "overlay_notes": overlay_notes,
+                "overlay_redactions": overlay_redactions,
             }))
         }
         RpcRequest::BuildMediaChunkContract {
@@ -2951,7 +3032,319 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 "lon": lon.clamp(-180.0, 180.0),
             }))
         }
+        RpcRequest::PreparePresidioAdvance {
+            layer_id_hex,
+            presidio_epoch,
+            signer_pk_hex,
+        } => {
+            let adv = PresidioEpochAdvance {
+                layer_id: parse_hash32(&layer_id_hex)?,
+                presidio_epoch,
+                signer_pk: parse_pubkey(&signer_pk_hex)?,
+                delegation: None,
+                sig_algo: SIG_ALGO_ED25519,
+                sig: Sig64::ZERO,
+            };
+            Ok(serde_json::json!({
+                "signing_bytes_hex": encode_hex(&adv.signing_bytes()),
+            }))
+        }
+        RpcRequest::FinalizeLayerPresidioAdvance {
+            layer_id_hex,
+            presidio_epoch,
+            signer_pk_hex,
+            sig_hex,
+        } => {
+            let layer_id = parse_hash32(&layer_id_hex)?;
+            let signer_pk = parse_pubkey(&signer_pk_hex)?;
+            let adv = PresidioEpochAdvance {
+                layer_id,
+                presidio_epoch,
+                signer_pk,
+                delegation: None,
+                sig_algo: SIG_ALGO_ED25519,
+                sig: parse_sig64(&sig_hex)?,
+            };
+            let mut owners = BTreeSet::new();
+            owners.insert(signer_pk);
+            adv.verify_against_owners(&layer_id, &owners)
+                .map_err(|e| e.to_string())?;
+            let aid = adv.advance_id();
+            #[derive(Serialize)]
+            struct LayerStatePresidioDeltaWire {
+                canaries: BTreeMap<PubKey, SignedOwnerCanary>,
+                co_mod_certs: BTreeMap<Hash32, ()>,
+                co_mod_revocations: BTreeMap<Hash32, ()>,
+                pow_ratchets: BTreeMap<u32, ()>,
+                successions: BTreeMap<Hash32, ()>,
+                presidio_advance: Option<PresidioEpochAdvance>,
+            }
+            let state_cbor = cbor_encode_canonical(&LayerStatePresidioDeltaWire {
+                canaries: BTreeMap::new(),
+                co_mod_certs: BTreeMap::new(),
+                co_mod_revocations: BTreeMap::new(),
+                pow_ratchets: BTreeMap::new(),
+                successions: BTreeMap::new(),
+                presidio_advance: Some(adv),
+            })?;
+            Ok(serde_json::json!({
+                "advance_id_hex": aid.to_hex(),
+                "state_hex": encode_hex(&state_cbor),
+            }))
+        }
+        RpcRequest::PrepareRedactAction {
+            layer_id_hex,
+            target_point_id_hex,
+            phrases,
+            declared_ts,
+            actor_pk_hex,
+        } => {
+            let rule = RedactionRule {
+                spans: Vec::new(),
+                phrases,
+                content_hash: None,
+            };
+            rule.verify().map_err(|e| e.to_string())?;
+            let act = OverlayAction {
+                layer_id: parse_hash32(&layer_id_hex)?,
+                target_point_id: parse_hash32(&target_point_id_hex)?,
+                kind: OverlayActionKind::RedactPoint(rule),
+                declared_ts,
+                actor_pk: parse_pubkey(&actor_pk_hex)?,
+                sig_algo: SIG_ALGO_ED25519,
+                sig: Sig64::ZERO,
+            };
+            Ok(serde_json::json!({
+                "signing_bytes_hex": encode_hex(&act.signing_bytes()),
+            }))
+        }
+        RpcRequest::FinalizeModFilterRedactAction {
+            layer_id_hex,
+            authority_pk_hex,
+            target_point_id_hex,
+            phrases,
+            declared_ts,
+            actor_pk_hex,
+            sig_hex,
+        } => {
+            let layer_id = parse_hash32(&layer_id_hex)?;
+            let authority_pk = parse_pubkey(&authority_pk_hex)?;
+            let actor_pk = parse_pubkey(&actor_pk_hex)?;
+            let rule = RedactionRule {
+                spans: Vec::new(),
+                phrases,
+                content_hash: None,
+            };
+            let act = OverlayAction {
+                layer_id,
+                target_point_id: parse_hash32(&target_point_id_hex)?,
+                kind: OverlayActionKind::RedactPoint(rule),
+                declared_ts,
+                actor_pk,
+                sig_algo: SIG_ALGO_ED25519,
+                sig: parse_sig64(&sig_hex)?,
+            };
+            let mut allowed = BTreeSet::new();
+            allowed.insert(authority_pk);
+            act.verify_self(&layer_id, &allowed)
+                .map_err(|e| e.to_string())?;
+            let aid = act.action_id();
+
+            #[derive(Serialize)]
+            struct ModFilterParamsWire {
+                layer_id: Hash32,
+                authority_pk: PubKey,
+                max_events: u32,
+            }
+            #[derive(Serialize)]
+            struct ModFilterOverlayDeltaWire {
+                events: BTreeMap<u64, ModFilterEvent>,
+                permanent_illegal: BTreeMap<Hash32, ModFilterEvent>,
+                overlay_actions: BTreeMap<Hash32, OverlayAction>,
+            }
+            let params_cbor = cbor_encode_canonical(&ModFilterParamsWire {
+                layer_id,
+                authority_pk,
+                max_events: 4_096,
+            })?;
+            let mut overlay_actions = BTreeMap::new();
+            overlay_actions.insert(aid, act);
+            let state_cbor = cbor_encode_canonical(&ModFilterOverlayDeltaWire {
+                events: BTreeMap::new(),
+                permanent_illegal: BTreeMap::new(),
+                overlay_actions,
+            })?;
+            Ok(serde_json::json!({
+                "action_id_hex": aid.to_hex(),
+                "params_hex": encode_hex(&params_cbor),
+                "state_delta_hex": encode_hex(&state_cbor),
+            }))
+        }
+        RpcRequest::DeriveSignalContract {
+            signal_wasm_hex,
+            layer_id_hex,
+        } => {
+            let wasm = decode_hex(&signal_wasm_hex).map_err(|e| e.to_string())?;
+            let params_cbor = encode_signal_params(parse_hash32(&layer_id_hex)?)?;
+            let (cid, key_hex) = derive_contract_id_and_key(&wasm, &params_cbor)?;
+            Ok(serde_json::json!({
+                "contract_id": cid,
+                "contract_key_hex": key_hex,
+                "params_hex": encode_hex(&params_cbor),
+            }))
+        }
+        RpcRequest::PrepareSignalRecord {
+            layer_id_hex,
+            kind,
+            target_id_hex,
+            author_pk_hex,
+            seq,
+            declared_day,
+            reason_code,
+            pow_nonce,
+        } => {
+            let sk = parse_signal_kind(&kind)?;
+            let min_pow_q8: u16 = if sk == SignalKind::Report {
+                14 * 256
+            } else {
+                12 * 256
+            };
+            let rec = SignalRecord {
+                layer_id: parse_hash32(&layer_id_hex)?,
+                kind: sk,
+                target_id: parse_hash32(&target_id_hex)?,
+                author_pk: parse_pubkey(&author_pk_hex)?,
+                seq,
+                declared_day,
+                reason_code,
+                payload_hash: None,
+                pow: PowProof {
+                    algo: POW_ALGO_BLAKE3,
+                    nonce: pow_nonce.unwrap_or(0),
+                },
+                sig_algo: SIG_ALGO_ED25519,
+                sig: Sig64::ZERO,
+            };
+            Ok(serde_json::json!({
+                "pow_challenge_hex": rec.pow_challenge().to_hex(),
+                "signing_bytes_hex": encode_hex(&rec.signing_bytes()),
+                "min_pow_q8": min_pow_q8,
+            }))
+        }
+        RpcRequest::FinalizeSignalRecord {
+            layer_id_hex,
+            kind,
+            target_id_hex,
+            author_pk_hex,
+            seq,
+            declared_day,
+            reason_code,
+            pow_nonce,
+            sig_hex,
+        } => {
+            let layer_id = parse_hash32(&layer_id_hex)?;
+            let sk = parse_signal_kind(&kind)?;
+            let rec = SignalRecord {
+                layer_id,
+                kind: sk,
+                target_id: parse_hash32(&target_id_hex)?,
+                author_pk: parse_pubkey(&author_pk_hex)?,
+                seq,
+                declared_day,
+                reason_code,
+                payload_hash: None,
+                pow: PowProof {
+                    algo: POW_ALGO_BLAKE3,
+                    nonce: pow_nonce,
+                },
+                sig_algo: SIG_ALGO_ED25519,
+                sig: parse_sig64(&sig_hex)?,
+            };
+            rec.verify_self(&layer_id, 12 * 256, 14 * 256)
+                .map_err(|e| e.to_string())?;
+            let sid = rec.signal_id();
+            let params_cbor = encode_signal_params(layer_id)?;
+            #[derive(Serialize)]
+            struct SignalStateDeltaWire {
+                signals: BTreeMap<(u8, Hash32, PubKey), SignalRecord>,
+            }
+            let mut signals = BTreeMap::new();
+            signals.insert(rec.slot_key(), rec);
+            let state_cbor = cbor_encode_canonical(&SignalStateDeltaWire { signals })?;
+            Ok(serde_json::json!({
+                "signal_id_hex": sid.to_hex(),
+                "params_hex": encode_hex(&params_cbor),
+                "state_delta_hex": encode_hex(&state_cbor),
+            }))
+        }
+        RpcRequest::DecodeSignalState { state_hex } => {
+            #[derive(Serialize, Deserialize)]
+            struct SignalStateDec {
+                signals: BTreeMap<(u8, Hash32, PubKey), SignalRecord>,
+            }
+            let raw = decode_hex(&state_hex).map_err(|e| e.to_string())?;
+            let decoded: SignalStateDec =
+                cbor_decode_strict(&raw).map_err(|e| format!("signal decode failed: {e}"))?;
+            let mut reports = Vec::new();
+            let mut countersign_counts: BTreeMap<String, u32> = BTreeMap::new();
+            let mut dispute_counts: BTreeMap<String, u32> = BTreeMap::new();
+            for rec in decoded.signals.values() {
+                let tid = rec.target_id.to_hex();
+                match rec.kind {
+                    SignalKind::Report => {
+                        reports.push(serde_json::json!({
+                            "signal_id_hex": rec.signal_id().to_hex(),
+                            "target_id_hex": tid,
+                            "author_pk_hex": rec.author_pk.to_hex(),
+                            "reason_code": rec.reason_code,
+                            "declared_day": rec.declared_day,
+                            "seq": rec.seq,
+                        }));
+                    }
+                    SignalKind::Countersign => {
+                        *countersign_counts.entry(tid).or_insert(0) += 1;
+                    }
+                    SignalKind::Dispute => {
+                        *dispute_counts.entry(tid).or_insert(0) += 1;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(serde_json::json!({
+                "reports": reports,
+                "countersign_counts": countersign_counts,
+                "dispute_counts": dispute_counts,
+                "total_signals": decoded.signals.len(),
+            }))
+        }
     }
+}
+
+fn parse_signal_kind(s: &str) -> Result<SignalKind, String> {
+    match s {
+        "Countersign" => Ok(SignalKind::Countersign),
+        "Dispute" => Ok(SignalKind::Dispute),
+        "Report" => Ok(SignalKind::Report),
+        "VoteUp" => Ok(SignalKind::VoteUp),
+        "VoteDown" => Ok(SignalKind::VoteDown),
+        _ => Err(format!("unsupported signal kind: {s}")),
+    }
+}
+
+fn encode_signal_params(layer_id: Hash32) -> Result<Vec<u8>, String> {
+    #[derive(Serialize)]
+    struct SignalParamsWire {
+        layer_id: Hash32,
+        signal_pow_q8: u16,
+        report_pow_q8: u16,
+        max_signals: u32,
+    }
+    cbor_encode_canonical(&SignalParamsWire {
+        layer_id,
+        signal_pow_q8: 12 * 256,
+        report_pow_q8: 14 * 256,
+        max_signals: 4_096,
+    })
 }
 
 fn derive_contract_id_and_key(wasm: &[u8], params_cbor: &[u8]) -> Result<(String, String), String> {

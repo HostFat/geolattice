@@ -135,6 +135,9 @@ export interface CivicLayer {
   ownerCanarySeq?: number;
   freenetModFilterContractId?: string;
   freenetModFilterKeyHex?: string;
+  /** Public SignalContract binding (`Report` / `Countersign` / `Dispute`). */
+  freenetSignalContractId?: string;
+  freenetSignalKeyHex?: string;
   /** Real Freenet ContractInstanceId of parent layer (set ONLY when forking an already-published layer). */
   parentFreenetContractId?: string;
   /** Live MediaChunkContract bindings keyed by `blobHash` (optional cache; also deterministically derivable!). */

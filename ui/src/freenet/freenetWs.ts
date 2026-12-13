@@ -192,6 +192,10 @@ export class FreenetWsClient {
   private activeWaiter: ((msg: Record<string, unknown>) => boolean) | null = null;
   private onNotificationCb?: (contractId: string, stateHex: string) => void;
   private onDisconnectCb?: (reason: string) => void;
+  private onReconnectCb?: () => void;
+  private reconnectTimer: number | null = null;
+  private reconnectDelayMs = 1500;
+  private autoReconnect = true;
 
   public delegateKeyBincodeHex: string | null = null;
   public delegateIdHex: string | null = null;
@@ -204,17 +208,40 @@ export class FreenetWsClient {
     wasm: GeoLatticeWasm,
     webappId: string,
     onNotification?: (contractId: string, stateHex: string) => void,
-    onDisconnect?: (reason: string) => void
+    onDisconnect?: (reason: string) => void,
+    onReconnect?: () => void
   ) {
     this.wsUrl = wsUrl;
     this.wasm = wasm;
     this.webappId = webappId;
     this.onNotificationCb = onNotification;
     this.onDisconnectCb = onDisconnect;
+    this.onReconnectCb = onReconnect;
+  }
+
+  private scheduleReconnect(): void {
+    if (!this.autoReconnect || this.reconnectTimer !== null || typeof window === "undefined") return;
+    const delay = this.reconnectDelayMs;
+    this.reconnectDelayMs = Math.min(20_000, Math.round(this.reconnectDelayMs * 1.8));
+    this.reconnectTimer = window.setTimeout(async () => {
+      this.reconnectTimer = null;
+      if (this.connected) return;
+      try {
+        await this.connect(5000);
+        this.reconnectDelayMs = 1500;
+        this.onReconnectCb?.();
+      } catch {
+        this.scheduleReconnect();
+      }
+    }, delay);
   }
 
   async connect(timeoutMs = 5000): Promise<void> {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) return;
+    if (this.reconnectTimer !== null && typeof window !== "undefined") {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     await new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(this.wsUrl);
       ws.binaryType = "arraybuffer";
@@ -227,6 +254,7 @@ export class FreenetWsClient {
         window.clearTimeout(timer);
         this.ws = ws;
         this.connected = true;
+        this.reconnectDelayMs = 1500;
         resolve();
       };
       ws.onerror = () => {
@@ -236,9 +264,13 @@ export class FreenetWsClient {
         reject(new Error("WebSocket connection error"));
       };
       ws.onclose = () => {
+        const wasConnected = this.connected;
         this.connected = false;
         this.delegateReady = false;
-        this.onDisconnectCb?.("WebSocket closed");
+        this.onDisconnectCb?.("WebSocket closed — auto-reconnecting…");
+        if (wasConnected) {
+          this.scheduleReconnect();
+        }
       };
       ws.onmessage = (ev) => {
         if (!(ev.data instanceof ArrayBuffer)) return;
@@ -869,6 +901,12 @@ export class FreenetWsClient {
       actor_pk_hex: string;
       declared_ts: number;
     }>;
+    overlayRedactions: Array<{
+      target_point_id: string;
+      phrases: string[];
+      actor_pk_hex: string;
+      declared_ts: number;
+    }>;
     layerMeta: { name: string; description: string } | null;
   }> {
     await this.connect();
@@ -887,6 +925,7 @@ export class FreenetWsClient {
     );
     const dec = this.wasm.decodeModFilterState(String(resp.state_hex ?? ""));
     const overlayNotes = dec.overlay_notes ?? [];
+    const overlayRedactions = dec.overlay_redactions ?? [];
     let layerMeta: { name: string; description: string } | null = null;
     let bestTs = -1;
     for (const n of overlayNotes) {
@@ -918,7 +957,267 @@ export class FreenetWsClient {
       overlayNotes: overlayNotes.filter(
         (n) => !(n.target_point_id === layer.layerId && n.note.startsWith("LAYER_META:"))
       ),
+      overlayRedactions,
       layerMeta,
+    };
+  }
+
+  /** Publish a delegate-signed `OverlayActionKind::RedactPoint` into `ModFilterContract v0.2`. */
+  async publishRedactPointOverlay(
+    layer: CivicLayer,
+    targetPointIdHex: string,
+    phrases: string[],
+    declaredTs: number
+  ): Promise<{ actionIdHex: string; modFilterContractId: string; modFilterKeyHex: string }> {
+    if (!this.delegateReady || !this.identityPublicKeyHex) {
+      throw new Error("user-delegate not initialized");
+    }
+    const actorPkHex = this.identityPublicKeyHex;
+    const targetPidHex = /^[0-9a-f]{64}$/i.test(targetPointIdHex)
+      ? targetPointIdHex.toLowerCase()
+      : this.wasm.blake3Hex(utf8ToHex(targetPointIdHex));
+    const cleanPhrases = phrases.map((p) => p.trim()).filter((p) => p.length > 0 && p.length <= 160);
+    if (cleanPhrases.length === 0) throw new Error("At least one non-empty phrase is required");
+
+    const prep = this.wasm.prepareRedactAction({
+      layerIdHex: layer.layerId,
+      targetPointIdHex: targetPidHex,
+      phrases: cleanPhrases,
+      declaredTs,
+      actorPkHex,
+    });
+    const sig = await this.signWithDelegate(prep.signing_bytes_hex);
+    const fin = this.wasm.finalizeModFilterRedactAction({
+      layerIdHex: layer.layerId,
+      authorityPkHex: actorPkHex,
+      targetPointIdHex: targetPidHex,
+      phrases: cleanPhrases,
+      declaredTs,
+      actorPkHex,
+      sigHex: sig.signatureHex,
+    });
+
+    if (
+      layer.freenetModFilterContractId &&
+      layer.freenetModFilterKeyHex &&
+      layer.ownerPk === actorPkHex
+    ) {
+      try {
+        const upd = this.wasm.freenetEncodeUpdateContract(
+          layer.freenetModFilterKeyHex,
+          fin.state_delta_hex
+        );
+        await this.sendFrameSerialized(
+          upd.frame_hex,
+          (m) => m.kind === "update_response" && m.contract_id === layer.freenetModFilterContractId,
+          `update:redact:${layer.freenetModFilterContractId.slice(0, 8)}`
+        );
+        return {
+          actionIdHex: fin.action_id_hex,
+          modFilterContractId: layer.freenetModFilterContractId,
+          modFilterKeyHex: layer.freenetModFilterKeyHex,
+        };
+      } catch {
+        // fallback to PUT
+      }
+    }
+
+    const modWasmHex = await this.fetchVerifiedContractWasmHex("mod-filter");
+    const put = this.wasm.freenetEncodePutContract({
+      wasmHex: modWasmHex,
+      paramsHex: fin.params_hex,
+      stateHex: fin.state_delta_hex,
+      subscribe: true,
+    });
+    const resp = await this.sendFrameSerialized(
+      put.frame_hex,
+      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      `put:redact:${put.contract_id.slice(0, 8)}`
+    );
+    return {
+      actionIdHex: fin.action_id_hex,
+      modFilterContractId: String(resp.contract_id ?? put.contract_id),
+      modFilterKeyHex: put.contract_key_hex,
+    };
+  }
+
+  /** Sign a `PresidioEpochAdvance` inside `user-delegate` and publish via `UPDATE` to `LayerContract v0.2`! */
+  async publishPresidioEpochAdvance(
+    layer: CivicLayer,
+    nextEpoch: number
+  ): Promise<{ advanceIdHex: string; presidioEpoch: number; contractId: string }> {
+    if (!this.delegateReady || !this.identityPublicKeyHex) {
+      throw new Error("user-delegate not initialized");
+    }
+    if (!layer.freenetLayerContractId || !layer.freenetLayerKeyHex) {
+      throw new Error("Layer is not published on Freenet yet");
+    }
+    const signerPkHex = this.identityPublicKeyHex;
+    const prep = this.wasm.preparePresidioAdvance({
+      layerIdHex: layer.layerId,
+      presidioEpoch: nextEpoch,
+      signerPkHex,
+    });
+    const sig = await this.signWithDelegate(prep.signing_bytes_hex);
+    const fin = this.wasm.finalizeLayerPresidioAdvance({
+      layerIdHex: layer.layerId,
+      presidioEpoch: nextEpoch,
+      signerPkHex,
+      sigHex: sig.signatureHex,
+    });
+    const upd = this.wasm.freenetEncodeUpdateContract(layer.freenetLayerKeyHex, fin.state_hex);
+    await this.sendFrameSerialized(
+      upd.frame_hex,
+      (m) => m.kind === "update_response" && m.contract_id === layer.freenetLayerContractId,
+      `update:presidio:${layer.freenetLayerContractId.slice(0, 8)}`
+    );
+    return {
+      advanceIdHex: fin.advance_id_hex,
+      presidioEpoch: nextEpoch,
+      contractId: layer.freenetLayerContractId,
+    };
+  }
+
+  /** Publish a delegate-signed + PoW `SignalRecord` (`Report` / `Countersign` / `Dispute`) to `SignalContract`. */
+  async publishSignalRecord(
+    layer: CivicLayer,
+    input: {
+      kind: "Report" | "Countersign" | "Dispute";
+      targetIdHex: string;
+      reasonCode: number;
+      seq: number;
+      declaredDay: number;
+    },
+    onProgress?: (checked: number) => void
+  ): Promise<{ signalIdHex: string; signalContractId: string; signalKeyHex: string; powNonce: number }> {
+    if (!this.delegateReady || !this.identityPublicKeyHex) {
+      throw new Error("user-delegate not initialized");
+    }
+    const authorPkHex = this.identityPublicKeyHex;
+    const targetIdHex = /^[0-9a-f]{64}$/i.test(input.targetIdHex)
+      ? input.targetIdHex.toLowerCase()
+      : this.wasm.blake3Hex(utf8ToHex(input.targetIdHex));
+
+    const prep1 = this.wasm.prepareSignalRecord({
+      layerIdHex: layer.layerId,
+      kind: input.kind,
+      targetIdHex,
+      authorPkHex,
+      seq: input.seq,
+      declaredDay: input.declaredDay,
+      reasonCode: input.reasonCode,
+    });
+    const powNonce = await solvePowAsync(
+      this.wasm,
+      prep1.pow_challenge_hex,
+      prep1.min_pow_q8,
+      onProgress
+    );
+    const prep2 = this.wasm.prepareSignalRecord({
+      layerIdHex: layer.layerId,
+      kind: input.kind,
+      targetIdHex,
+      authorPkHex,
+      seq: input.seq,
+      declaredDay: input.declaredDay,
+      reasonCode: input.reasonCode,
+      powNonce,
+    });
+    const sig = await this.signWithDelegate(prep2.signing_bytes_hex);
+    const fin = this.wasm.finalizeSignalRecord({
+      layerIdHex: layer.layerId,
+      kind: input.kind,
+      targetIdHex,
+      authorPkHex,
+      seq: input.seq,
+      declaredDay: input.declaredDay,
+      reasonCode: input.reasonCode,
+      powNonce,
+      sigHex: sig.signatureHex,
+    });
+
+    const signalWasmHex = await this.fetchVerifiedContractWasmHex("signal");
+    const derived = this.wasm.deriveSignalContract({
+      signalWasmHex,
+      layerIdHex: layer.layerId,
+    });
+
+    if (layer.freenetSignalContractId && layer.freenetSignalKeyHex) {
+      try {
+        const upd = this.wasm.freenetEncodeUpdateContract(
+          layer.freenetSignalKeyHex,
+          fin.state_delta_hex
+        );
+        await this.sendFrameSerialized(
+          upd.frame_hex,
+          (m) => m.kind === "update_response" && m.contract_id === layer.freenetSignalContractId,
+          `update:signal:${derived.contract_id.slice(0, 8)}`
+        );
+        return {
+          signalIdHex: fin.signal_id_hex,
+          signalContractId: derived.contract_id,
+          signalKeyHex: derived.contract_key_hex,
+          powNonce,
+        };
+      } catch {
+        // fallback to PUT
+      }
+    }
+
+    const put = this.wasm.freenetEncodePutContract({
+      wasmHex: signalWasmHex,
+      paramsHex: fin.params_hex,
+      stateHex: fin.state_delta_hex,
+      subscribe: true,
+    });
+    const resp = await this.sendFrameSerialized(
+      put.frame_hex,
+      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      `put:signal:${put.contract_id.slice(0, 8)}`
+    );
+    return {
+      signalIdHex: fin.signal_id_hex,
+      signalContractId: String(resp.contract_id ?? put.contract_id),
+      signalKeyHex: put.contract_key_hex,
+      powNonce,
+    };
+  }
+
+  /** Deterministically discover & fetch a layer's public `SignalContract` (`Report` / `Countersign` / `Dispute`). */
+  async discoverLayerSignals(layer: CivicLayer): Promise<{
+    contractId: string;
+    keyHex: string;
+    reports: Array<{
+      signal_id_hex: string;
+      target_id_hex: string;
+      author_pk_hex: string;
+      reason_code: number;
+      declared_day: number;
+      seq: number;
+    }>;
+    countersignCounts: Record<string, number>;
+    disputeCounts: Record<string, number>;
+  }> {
+    await this.connect();
+    const signalWasmHex = await this.fetchVerifiedContractWasmHex("signal");
+    const derived = this.wasm.deriveSignalContract({
+      signalWasmHex,
+      layerIdHex: layer.layerId,
+    });
+    const req = this.wasm.freenetEncodeGetContract(derived.contract_id, true);
+    const resp = await this.sendFrameSerialized(
+      req.frame_hex,
+      (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
+      `get:signal:${derived.contract_id.slice(0, 8)}`,
+      3_000
+    );
+    const dec = this.wasm.decodeSignalState(String(resp.state_hex ?? ""));
+    return {
+      contractId: derived.contract_id,
+      keyHex: derived.contract_key_hex,
+      reports: dec.reports,
+      countersignCounts: dec.countersign_counts,
+      disputeCounts: dec.dispute_counts,
     };
   }
 
@@ -1250,6 +1549,7 @@ export class FreenetWsClient {
     decodedBucketPoints: CivicPoint[] | null;
     decodedLayerCanaries: Array<{ owner_pk_hex: string; seq: number; declared_ts: number; cadence_days: number }> | null;
     decodedLayerRaid: { pow_epoch: number; elevated_point_pow_q8: number } | null;
+    decodedLayerPresidioEpoch: number | null;
     decodedModFilter: {
       events: Array<{
         rev: number;
@@ -1266,12 +1566,31 @@ export class FreenetWsClient {
         actor_pk_hex: string;
         declared_ts: number;
       }>;
+      overlay_redactions?: Array<{
+        target_point_id: string;
+        phrases: string[];
+        actor_pk_hex: string;
+        declared_ts: number;
+      }>;
     } | null;
     decodedMediaChunk: {
       retired: boolean;
       retirement_reason?: string | null;
       data_hex?: string | null;
       size_bytes: number;
+    } | null;
+    decodedSignals: {
+      reports: Array<{
+        signal_id_hex: string;
+        target_id_hex: string;
+        author_pk_hex: string;
+        reason_code: number;
+        declared_day: number;
+        seq: number;
+      }>;
+      countersign_counts: Record<string, number>;
+      dispute_counts: Record<string, number>;
+      total_signals: number;
     } | null;
   }> {
     await this.connect();
@@ -1293,6 +1612,7 @@ export class FreenetWsClient {
       cadence_days: number;
     }> | null = null;
     let decodedLayerRaid: { pow_epoch: number; elevated_point_pow_q8: number } | null = null;
+    let decodedLayerPresidioEpoch: number | null = null;
     let decodedModFilter: {
       events: Array<{
         rev: number;
@@ -1309,12 +1629,31 @@ export class FreenetWsClient {
         actor_pk_hex: string;
         declared_ts: number;
       }>;
+      overlay_redactions?: Array<{
+        target_point_id: string;
+        phrases: string[];
+        actor_pk_hex: string;
+        declared_ts: number;
+      }>;
     } | null = null;
     let decodedMediaChunk: {
       retired: boolean;
       retirement_reason?: string | null;
       data_hex?: string | null;
       size_bytes: number;
+    } | null = null;
+    let decodedSignals: {
+      reports: Array<{
+        signal_id_hex: string;
+        target_id_hex: string;
+        author_pk_hex: string;
+        reason_code: number;
+        declared_day: number;
+        seq: number;
+      }>;
+      countersign_counts: Record<string, number>;
+      dispute_counts: Record<string, number>;
+      total_signals: number;
     } | null = null;
 
     try {
@@ -1325,6 +1664,7 @@ export class FreenetWsClient {
         const l = this.wasm.decodeLayerState(stateHex);
         decodedLayerCanaries = l.canaries;
         decodedLayerRaid = l.raid_pow_epoch ?? null;
+        decodedLayerPresidioEpoch = l.presidio_epoch ?? null;
       } catch {
         try {
           decodedModFilter = this.wasm.decodeModFilterState(stateHex);
@@ -1332,7 +1672,11 @@ export class FreenetWsClient {
           try {
             decodedMediaChunk = this.wasm.decodeMediaChunkState(stateHex);
           } catch {
-            // other contract state format
+            try {
+              decodedSignals = this.wasm.decodeSignalState(stateHex);
+            } catch {
+              // other contract state format
+            }
           }
         }
       }
@@ -1344,8 +1688,10 @@ export class FreenetWsClient {
       decodedBucketPoints,
       decodedLayerCanaries,
       decodedLayerRaid,
+      decodedLayerPresidioEpoch,
       decodedModFilter,
       decodedMediaChunk,
+      decodedSignals,
     };
   }
 

@@ -562,6 +562,7 @@ export class GeoLatticeWasm {
       pow_epoch: number;
       elevated_point_pow_q8: number;
     } | null;
+    presidio_epoch?: number | null;
   } {
     return this.rpc({ op: "decode_layer_state", state_hex: stateHex });
   }
@@ -671,6 +672,12 @@ export class GeoLatticeWasm {
     overlay_notes?: Array<{
       target_point_id: string;
       note: string;
+      actor_pk_hex: string;
+      declared_ts: number;
+    }>;
+    overlay_redactions?: Array<{
+      target_point_id: string;
+      phrases: string[];
       actor_pk_hex: string;
       declared_ts: number;
     }>;
@@ -1119,5 +1126,146 @@ export class GeoLatticeWasm {
 
   decodePointCellCenter(cellU64: string): { lat: number; lon: number } {
     return this.rpc({ op: "decode_point_cell_center", cell_u64: cellU64 });
+  }
+
+  preparePresidioAdvance(input: {
+    layerIdHex: string;
+    presidioEpoch: number;
+    signerPkHex: string;
+  }): { signing_bytes_hex: string } {
+    return this.rpc({
+      op: "prepare_presidio_advance",
+      layer_id_hex: input.layerIdHex,
+      presidio_epoch: input.presidioEpoch,
+      signer_pk_hex: input.signerPkHex,
+    });
+  }
+
+  finalizeLayerPresidioAdvance(input: {
+    layerIdHex: string;
+    presidioEpoch: number;
+    signerPkHex: string;
+    sigHex: string;
+  }): { advance_id_hex: string; state_hex: string } {
+    return this.rpc({
+      op: "finalize_layer_presidio_advance",
+      layer_id_hex: input.layerIdHex,
+      presidio_epoch: input.presidioEpoch,
+      signer_pk_hex: input.signerPkHex,
+      sig_hex: input.sigHex,
+    });
+  }
+
+  prepareRedactAction(input: {
+    layerIdHex: string;
+    targetPointIdHex: string;
+    phrases: string[];
+    declaredTs: number;
+    actorPkHex: string;
+  }): { signing_bytes_hex: string } {
+    return this.rpc({
+      op: "prepare_redact_action",
+      layer_id_hex: input.layerIdHex,
+      target_point_id_hex: input.targetPointIdHex,
+      phrases: input.phrases,
+      declared_ts: input.declaredTs,
+      actor_pk_hex: input.actorPkHex,
+    });
+  }
+
+  finalizeModFilterRedactAction(input: {
+    layerIdHex: string;
+    authorityPkHex: string;
+    targetPointIdHex: string;
+    phrases: string[];
+    declaredTs: number;
+    actorPkHex: string;
+    sigHex: string;
+  }): { action_id_hex: string; params_hex: string; state_delta_hex: string } {
+    return this.rpc({
+      op: "finalize_mod_filter_redact_action",
+      layer_id_hex: input.layerIdHex,
+      authority_pk_hex: input.authorityPkHex,
+      target_point_id_hex: input.targetPointIdHex,
+      phrases: input.phrases,
+      declared_ts: input.declaredTs,
+      actor_pk_hex: input.actorPkHex,
+      sig_hex: input.sigHex,
+    });
+  }
+
+  deriveSignalContract(input: {
+    signalWasmHex: string;
+    layerIdHex: string;
+  }): { contract_id: string; contract_key_hex: string; params_hex: string } {
+    return this.rpc({
+      op: "derive_signal_contract",
+      signal_wasm_hex: input.signalWasmHex,
+      layer_id_hex: input.layerIdHex,
+    });
+  }
+
+  prepareSignalRecord(input: {
+    layerIdHex: string;
+    kind: "Countersign" | "Dispute" | "Report" | "VoteUp" | "VoteDown";
+    targetIdHex: string;
+    authorPkHex: string;
+    seq: number;
+    declaredDay: number;
+    reasonCode: number;
+    powNonce?: number;
+  }): { pow_challenge_hex: string; signing_bytes_hex: string; min_pow_q8: number } {
+    return this.rpc({
+      op: "prepare_signal_record",
+      layer_id_hex: input.layerIdHex,
+      kind: input.kind,
+      target_id_hex: input.targetIdHex,
+      author_pk_hex: input.authorPkHex,
+      seq: input.seq,
+      declared_day: input.declaredDay,
+      reason_code: input.reasonCode,
+      pow_nonce: input.powNonce ?? null,
+    });
+  }
+
+  finalizeSignalRecord(input: {
+    layerIdHex: string;
+    kind: "Countersign" | "Dispute" | "Report" | "VoteUp" | "VoteDown";
+    targetIdHex: string;
+    authorPkHex: string;
+    seq: number;
+    declaredDay: number;
+    reasonCode: number;
+    powNonce: number;
+    sigHex: string;
+  }): { signal_id_hex: string; params_hex: string; state_delta_hex: string } {
+    return this.rpc({
+      op: "finalize_signal_record",
+      layer_id_hex: input.layerIdHex,
+      kind: input.kind,
+      target_id_hex: input.targetIdHex,
+      author_pk_hex: input.authorPkHex,
+      seq: input.seq,
+      declared_day: input.declaredDay,
+      reason_code: input.reasonCode,
+      pow_nonce: input.powNonce,
+      sig_hex: input.sigHex,
+    });
+  }
+
+  decodeSignalState(stateHex: string): {
+    reports: Array<{
+      signal_id_hex: string;
+      target_id_hex: string;
+      author_pk_hex: string;
+      reason_code: number;
+      declared_day: number;
+      seq: number;
+    }>;
+    countersign_counts: Record<string, number>;
+    dispute_counts: Record<string, number>;
+    total_signals: number;
+  } {
+    return this.rpc({ op: "decode_signal_state", state_hex: stateHex });
   }
 }
