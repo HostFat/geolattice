@@ -1335,17 +1335,106 @@ export class FreenetWsClient {
     };
   }
 
-  /** Block 3: Physically retire a `MediaChunkContract v0.2` via delegate-signed `UPDATE` (wipes bytes on Freenet). */
+  /** Sign a `SafetyModDelegation` inside `user-delegate` and publish via `UPDATE` to `LayerContract v0.2`! */
+  async publishSafetyModDelegation(
+    layer: CivicLayer,
+    modPkHex: string,
+    delegatedSeq: number
+  ): Promise<{ delegationIdHex: string; delegationCborHex: string; modPkHex: string; contractId: string }> {
+    if (!this.delegateReady || !this.identityPublicKeyHex) {
+      throw new Error("user-delegate not initialized");
+    }
+    if (!layer.freenetLayerContractId || !layer.freenetLayerKeyHex) {
+      throw new Error("Layer is not published on Freenet yet");
+    }
+    const cleanModPk = modPkHex.trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(cleanModPk)) {
+      throw new Error("Safety Mod public key must be a valid 64-character hex Ed25519 key");
+    }
+    const ownerPkHex = this.identityPublicKeyHex;
+    const prep = this.wasm.prepareSafetyModDelegation({
+      layerIdHex: layer.layerId,
+      ownerPkHex,
+      modPkHex: cleanModPk,
+      delegatedSeq,
+    });
+    const sig = await this.signWithDelegate(prep.signing_bytes_hex);
+    const fin = this.wasm.finalizeLayerSafetyModDelegation({
+      layerIdHex: layer.layerId,
+      ownerPkHex,
+      modPkHex: cleanModPk,
+      delegatedSeq,
+      sigHex: sig.signatureHex,
+    });
+    const upd = this.wasm.freenetEncodeUpdateContract(layer.freenetLayerKeyHex, fin.state_hex);
+    await this.sendFrameSerialized(
+      upd.frame_hex,
+      (m) => m.kind === "update_response" && m.contract_id === layer.freenetLayerContractId,
+      `update:safety-mod:${layer.freenetLayerContractId.slice(0, 8)}`
+    );
+    return {
+      delegationIdHex: fin.delegation_id_hex,
+      delegationCborHex: fin.delegation_cbor_hex,
+      modPkHex: cleanModPk,
+      contractId: layer.freenetLayerContractId,
+    };
+  }
+
+  /** Sign a `SafetyModRevocation` inside `user-delegate` and publish via `UPDATE` to `LayerContract v0.2`! */
+  async publishSafetyModRevocation(
+    layer: CivicLayer,
+    targetDelegationIdHex: string
+  ): Promise<{ revocationIdHex: string; contractId: string }> {
+    if (!this.delegateReady || !this.identityPublicKeyHex) {
+      throw new Error("user-delegate not initialized");
+    }
+    if (!layer.freenetLayerContractId || !layer.freenetLayerKeyHex) {
+      throw new Error("Layer is not published on Freenet yet");
+    }
+    const ownerPkHex = this.identityPublicKeyHex;
+    const prep = this.wasm.prepareSafetyModRevocation({
+      layerIdHex: layer.layerId,
+      targetDelegationIdHex,
+      ownerPkHex,
+    });
+    const sig = await this.signWithDelegate(prep.signing_bytes_hex);
+    const fin = this.wasm.finalizeLayerSafetyModRevocation({
+      layerIdHex: layer.layerId,
+      targetDelegationIdHex,
+      ownerPkHex,
+      sigHex: sig.signatureHex,
+    });
+    const upd = this.wasm.freenetEncodeUpdateContract(layer.freenetLayerKeyHex, fin.state_hex);
+    await this.sendFrameSerialized(
+      upd.frame_hex,
+      (m) => m.kind === "update_response" && m.contract_id === layer.freenetLayerContractId,
+      `update:revoke-mod:${layer.freenetLayerContractId.slice(0, 8)}`
+    );
+    return {
+      revocationIdHex: fin.revocation_id_hex,
+      contractId: layer.freenetLayerContractId,
+    };
+  }
+
+  /** Block 3: Physically retire a `MediaChunkContract v0.2` via delegate-signed `UPDATE` (owner OR delegated Safety Mod!). */
   async retireMediaChunk(
     layer: CivicLayer,
     blobHashHex: string,
     chunkContractId: string,
     chunkKeyHex: string,
     reason: string
-  ): Promise<{ retirementIdHex: string }> {
+  ): Promise<{ retirementIdHex: string; asSafetyMod: boolean }> {
     if (!this.delegateReady || !this.identityPublicKeyHex) {
       throw new Error("user-delegate not initialized");
     }
+    const myPk = this.identityPublicKeyHex.toLowerCase();
+    // Automatically attach active SafetyModDelegation certificate if current identity is a delegated Safety Mod!
+    const myDelegations =
+      myPk !== layer.ownerPk.toLowerCase()
+        ? (layer.safetyMods ?? [])
+            .filter((d) => !d.revoked && d.modPk.toLowerCase() === myPk && d.delegationCborHex)
+            .map((d) => d.delegationCborHex)
+        : [];
     const prep = this.wasm.prepareMediaRetirement({
       layerIdHex: layer.layerId,
       chunkHashHex: blobHashHex,
@@ -1358,6 +1447,8 @@ export class FreenetWsClient {
       reason,
       ownerPkHex: this.identityPublicKeyHex,
       ownerSigHex: sig.signatureHex,
+      layerOwnerPkHex: layer.ownerPk,
+      delegationsCborHex: myDelegations,
     });
     const upd = this.wasm.freenetEncodeUpdateContract(chunkKeyHex, fin.state_hex);
     await this.sendFrameSerialized(
@@ -1365,7 +1456,7 @@ export class FreenetWsClient {
       (m) => m.kind === "update_response" && m.contract_id === chunkContractId,
       `update:retire-media:${chunkContractId.slice(0, 8)}`
     );
-    return { retirementIdHex: fin.retirement_id_hex };
+    return { retirementIdHex: fin.retirement_id_hex, asSafetyMod: myDelegations.length > 0 };
   }
 
   /**
@@ -1550,6 +1641,14 @@ export class FreenetWsClient {
     decodedLayerCanaries: Array<{ owner_pk_hex: string; seq: number; declared_ts: number; cadence_days: number }> | null;
     decodedLayerRaid: { pow_epoch: number; elevated_point_pow_q8: number } | null;
     decodedLayerPresidioEpoch: number | null;
+    decodedLayerSafetyMods: Array<{
+      delegation_id_hex: string;
+      owner_pk_hex: string;
+      mod_pk_hex: string;
+      delegated_seq: number;
+      revoked: boolean;
+      delegation_cbor_hex: string;
+    }> | null;
     decodedModFilter: {
       events: Array<{
         rev: number;
@@ -1613,6 +1712,14 @@ export class FreenetWsClient {
     }> | null = null;
     let decodedLayerRaid: { pow_epoch: number; elevated_point_pow_q8: number } | null = null;
     let decodedLayerPresidioEpoch: number | null = null;
+    let decodedLayerSafetyMods: Array<{
+      delegation_id_hex: string;
+      owner_pk_hex: string;
+      mod_pk_hex: string;
+      delegated_seq: number;
+      revoked: boolean;
+      delegation_cbor_hex: string;
+    }> | null = null;
     let decodedModFilter: {
       events: Array<{
         rev: number;
@@ -1665,6 +1772,7 @@ export class FreenetWsClient {
         decodedLayerCanaries = l.canaries;
         decodedLayerRaid = l.raid_pow_epoch ?? null;
         decodedLayerPresidioEpoch = l.presidio_epoch ?? null;
+        decodedLayerSafetyMods = l.safety_mods ?? null;
       } catch {
         try {
           decodedModFilter = this.wasm.decodeModFilterState(stateHex);
@@ -1689,6 +1797,7 @@ export class FreenetWsClient {
       decodedLayerCanaries,
       decodedLayerRaid,
       decodedLayerPresidioEpoch,
+      decodedLayerSafetyMods,
       decodedModFilter,
       decodedMediaChunk,
       decodedSignals,

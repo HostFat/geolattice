@@ -323,6 +323,10 @@ pub enum RpcRequest {
         reason: String,
         owner_pk_hex: String,
         owner_sig_hex: String,
+        #[serde(default)]
+        layer_owner_pk_hex: Option<String>,
+        #[serde(default)]
+        delegations_cbor_hex: Vec<String>,
     },
     /// Deterministically derive `MediaChunkContract v0.2` address from `(blob_hash, layer_id, owner_pk, quorum)`
     /// so ANY third-party user can fetch and display photos attached by other authors without private maps!
@@ -563,6 +567,34 @@ pub enum RpcRequest {
     /// Decode live `SignalContract` CBOR state into reports & countersigns.
     DecodeSignalState {
         state_hex: String,
+    },
+    /// Step 1 of delegate-signed `SafetyModDelegation` for `LayerContract v0.2`.
+    PrepareSafetyModDelegation {
+        layer_id_hex: String,
+        owner_pk_hex: String,
+        mod_pk_hex: String,
+        delegated_seq: u64,
+    },
+    /// Step 2 of delegate-signed `SafetyModDelegation`: emits a `LayerState` delta with `safety_mod_delegations`.
+    FinalizeLayerSafetyModDelegation {
+        layer_id_hex: String,
+        owner_pk_hex: String,
+        mod_pk_hex: String,
+        delegated_seq: u64,
+        sig_hex: String,
+    },
+    /// Step 1 of delegate-signed `SafetyModRevocation` for `LayerContract v0.2`.
+    PrepareSafetyModRevocation {
+        layer_id_hex: String,
+        target_delegation_id_hex: String,
+        owner_pk_hex: String,
+    },
+    /// Step 2 of delegate-signed `SafetyModRevocation`: emits a `LayerState` delta with `safety_mod_revocations`.
+    FinalizeLayerSafetyModRevocation {
+        layer_id_hex: String,
+        target_delegation_id_hex: String,
+        owner_pk_hex: String,
+        sig_hex: String,
     },
 }
 
@@ -1796,11 +1828,32 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 })
             });
             let presidio_epoch = decoded.presidio_advance.as_ref().map(|a| a.presidio_epoch);
+            let revoked_ids: BTreeSet<Hash32> = decoded
+                .safety_mod_revocations
+                .values()
+                .map(|r| r.target_delegation_id)
+                .collect();
+            let safety_mods: Vec<_> = decoded
+                .safety_mod_delegations
+                .iter()
+                .filter_map(|(did, del)| {
+                    let del_cbor = cbor_encode_canonical(del).ok()?;
+                    Some(serde_json::json!({
+                        "delegation_id_hex": did.to_hex(),
+                        "owner_pk_hex": del.owner_pk.to_hex(),
+                        "mod_pk_hex": del.mod_pk.to_hex(),
+                        "delegated_seq": del.delegated_seq,
+                        "revoked": revoked_ids.contains(did),
+                        "delegation_cbor_hex": encode_hex(&del_cbor),
+                    }))
+                })
+                .collect();
             Ok(serde_json::json!({
                 "canaries": canaries,
                 "co_mod_count": decoded.co_mod_certs.len(),
                 "raid_pow_epoch": raid_json,
                 "presidio_epoch": presidio_epoch,
+                "safety_mods": safety_mods,
             }))
         }
         RpcRequest::PrepareOwnerCanary {
@@ -2156,22 +2209,39 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             reason,
             owner_pk_hex,
             owner_sig_hex,
+            layer_owner_pk_hex,
+            delegations_cbor_hex,
         } => {
             let layer_id = parse_hash32(&layer_id_hex)?;
             let chunk_hash = parse_hash32(&chunk_hash_hex)?;
-            let owner_pk = parse_pubkey(&owner_pk_hex)?;
-            let owner_sig = parse_sig64(&owner_sig_hex)?;
+            let signer_pk = parse_pubkey(&owner_pk_hex)?;
+            let signer_sig = parse_sig64(&owner_sig_hex)?;
             let mut signatures = BTreeMap::new();
-            signatures.insert(owner_pk, owner_sig);
+            signatures.insert(signer_pk, signer_sig);
+            let mut delegations = Vec::with_capacity(delegations_cbor_hex.len());
+            for d_hex in &delegations_cbor_hex {
+                let d_bytes = decode_hex(d_hex).map_err(|e| e.to_string())?;
+                let del: SafetyModDelegation =
+                    cbor_decode_strict(&d_bytes).map_err(|e| format!("bad delegation CBOR: {e}"))?;
+                delegations.push(del);
+            }
+            let verify_owner_pk = if !delegations.is_empty() {
+                match layer_owner_pk_hex {
+                    Some(ref h) if !h.is_empty() => parse_pubkey(h)?,
+                    _ => delegations[0].owner_pk,
+                }
+            } else {
+                signer_pk
+            };
             let ret = MediaRetirement {
                 layer_id,
                 chunk_hash,
                 reason,
                 sig_algo: SIG_ALGO_ED25519,
                 signatures,
-                delegations: Vec::new(),
+                delegations,
             };
-            ret.verify_offline(&layer_id, &chunk_hash, &owner_pk, 1)
+            ret.verify_offline(&layer_id, &chunk_hash, &verify_owner_pk, 1)
                 .map_err(|e| e.to_string())?;
             let rid = ret.retirement_id();
 
@@ -3315,6 +3385,124 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 "countersign_counts": countersign_counts,
                 "dispute_counts": dispute_counts,
                 "total_signals": decoded.signals.len(),
+            }))
+        }
+        RpcRequest::PrepareSafetyModDelegation {
+            layer_id_hex,
+            owner_pk_hex,
+            mod_pk_hex,
+            delegated_seq,
+        } => {
+            let del = SafetyModDelegation {
+                layer_id: parse_hash32(&layer_id_hex)?,
+                owner_pk: parse_pubkey(&owner_pk_hex)?,
+                mod_pk: parse_pubkey(&mod_pk_hex)?,
+                delegated_seq,
+                sig_algo: SIG_ALGO_ED25519,
+                sig: Sig64::ZERO,
+            };
+            Ok(serde_json::json!({
+                "signing_bytes_hex": encode_hex(&del.signing_bytes()),
+            }))
+        }
+        RpcRequest::FinalizeLayerSafetyModDelegation {
+            layer_id_hex,
+            owner_pk_hex,
+            mod_pk_hex,
+            delegated_seq,
+            sig_hex,
+        } => {
+            let layer_id = parse_hash32(&layer_id_hex)?;
+            let del = SafetyModDelegation {
+                layer_id,
+                owner_pk: parse_pubkey(&owner_pk_hex)?,
+                mod_pk: parse_pubkey(&mod_pk_hex)?,
+                delegated_seq,
+                sig_algo: SIG_ALGO_ED25519,
+                sig: parse_sig64(&sig_hex)?,
+            };
+            del.verify_self(&layer_id).map_err(|e| e.to_string())?;
+            let did = del.delegation_id();
+            let del_cbor = cbor_encode_canonical(&del)?;
+            #[derive(Serialize)]
+            struct LayerStateSafetyModDeltaWire {
+                canaries: BTreeMap<PubKey, SignedOwnerCanary>,
+                co_mod_certs: BTreeMap<Hash32, ()>,
+                co_mod_revocations: BTreeMap<Hash32, ()>,
+                pow_ratchets: BTreeMap<u32, ()>,
+                successions: BTreeMap<Hash32, ()>,
+                safety_mod_delegations: BTreeMap<Hash32, SafetyModDelegation>,
+            }
+            let mut safety_mod_delegations = BTreeMap::new();
+            safety_mod_delegations.insert(did, del);
+            let state_cbor = cbor_encode_canonical(&LayerStateSafetyModDeltaWire {
+                canaries: BTreeMap::new(),
+                co_mod_certs: BTreeMap::new(),
+                co_mod_revocations: BTreeMap::new(),
+                pow_ratchets: BTreeMap::new(),
+                successions: BTreeMap::new(),
+                safety_mod_delegations,
+            })?;
+            Ok(serde_json::json!({
+                "delegation_id_hex": did.to_hex(),
+                "delegation_cbor_hex": encode_hex(&del_cbor),
+                "state_hex": encode_hex(&state_cbor),
+            }))
+        }
+        RpcRequest::PrepareSafetyModRevocation {
+            layer_id_hex,
+            target_delegation_id_hex,
+            owner_pk_hex,
+        } => {
+            let rev = SafetyModRevocation {
+                layer_id: parse_hash32(&layer_id_hex)?,
+                target_delegation_id: parse_hash32(&target_delegation_id_hex)?,
+                owner_pk: parse_pubkey(&owner_pk_hex)?,
+                sig_algo: SIG_ALGO_ED25519,
+                sig: Sig64::ZERO,
+            };
+            Ok(serde_json::json!({
+                "signing_bytes_hex": encode_hex(&rev.signing_bytes()),
+            }))
+        }
+        RpcRequest::FinalizeLayerSafetyModRevocation {
+            layer_id_hex,
+            target_delegation_id_hex,
+            owner_pk_hex,
+            sig_hex,
+        } => {
+            let layer_id = parse_hash32(&layer_id_hex)?;
+            let rev = SafetyModRevocation {
+                layer_id,
+                target_delegation_id: parse_hash32(&target_delegation_id_hex)?,
+                owner_pk: parse_pubkey(&owner_pk_hex)?,
+                sig_algo: SIG_ALGO_ED25519,
+                sig: parse_sig64(&sig_hex)?,
+            };
+            rev.verify_self(&layer_id).map_err(|e| e.to_string())?;
+            let rid = rev.revocation_id();
+            #[derive(Serialize)]
+            struct LayerStateSafetyModRevokeDeltaWire {
+                canaries: BTreeMap<PubKey, SignedOwnerCanary>,
+                co_mod_certs: BTreeMap<Hash32, ()>,
+                co_mod_revocations: BTreeMap<Hash32, ()>,
+                pow_ratchets: BTreeMap<u32, ()>,
+                successions: BTreeMap<Hash32, ()>,
+                safety_mod_revocations: BTreeMap<Hash32, SafetyModRevocation>,
+            }
+            let mut safety_mod_revocations = BTreeMap::new();
+            safety_mod_revocations.insert(rid, rev);
+            let state_cbor = cbor_encode_canonical(&LayerStateSafetyModRevokeDeltaWire {
+                canaries: BTreeMap::new(),
+                co_mod_certs: BTreeMap::new(),
+                co_mod_revocations: BTreeMap::new(),
+                pow_ratchets: BTreeMap::new(),
+                successions: BTreeMap::new(),
+                safety_mod_revocations,
+            })?;
+            Ok(serde_json::json!({
+                "revocation_id_hex": rid.to_hex(),
+                "state_hex": encode_hex(&state_cbor),
             }))
         }
     }

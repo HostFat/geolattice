@@ -563,6 +563,14 @@ export class GeoLatticeWasm {
       elevated_point_pow_q8: number;
     } | null;
     presidio_epoch?: number | null;
+    safety_mods?: Array<{
+      delegation_id_hex: string;
+      owner_pk_hex: string;
+      mod_pk_hex: string;
+      delegated_seq: number;
+      revoked: boolean;
+      delegation_cbor_hex: string;
+    }>;
   } {
     return this.rpc({ op: "decode_layer_state", state_hex: stateHex });
   }
@@ -728,6 +736,8 @@ export class GeoLatticeWasm {
     reason: string;
     ownerPkHex: string;
     ownerSigHex: string;
+    layerOwnerPkHex?: string;
+    delegationsCborHex?: string[];
   }): { retirement_id_hex: string; state_hex: string } {
     return this.rpc({
       op: "finalize_media_retirement_update",
@@ -736,6 +746,8 @@ export class GeoLatticeWasm {
       reason: input.reason,
       owner_pk_hex: input.ownerPkHex,
       owner_sig_hex: input.ownerSigHex,
+      layer_owner_pk_hex: input.layerOwnerPkHex ?? null,
+      delegations_cbor_hex: input.delegationsCborHex ?? [],
     });
   }
 
@@ -1267,5 +1279,65 @@ export class GeoLatticeWasm {
     total_signals: number;
   } {
     return this.rpc({ op: "decode_signal_state", state_hex: stateHex });
+  }
+
+  prepareSafetyModDelegation(input: {
+    layerIdHex: string;
+    ownerPkHex: string;
+    modPkHex: string;
+    delegatedSeq: number;
+  }): { signing_bytes_hex: string } {
+    return this.rpc({
+      op: "prepare_safety_mod_delegation",
+      layer_id_hex: input.layerIdHex,
+      owner_pk_hex: input.ownerPkHex,
+      mod_pk_hex: input.modPkHex,
+      delegated_seq: input.delegatedSeq,
+    });
+  }
+
+  finalizeLayerSafetyModDelegation(input: {
+    layerIdHex: string;
+    ownerPkHex: string;
+    modPkHex: string;
+    delegatedSeq: number;
+    sigHex: string;
+  }): { delegation_id_hex: string; delegation_cbor_hex: string; state_hex: string } {
+    return this.rpc({
+      op: "finalize_layer_safety_mod_delegation",
+      layer_id_hex: input.layerIdHex,
+      owner_pk_hex: input.ownerPkHex,
+      mod_pk_hex: input.modPkHex,
+      delegated_seq: input.delegatedSeq,
+      sig_hex: input.sigHex,
+    });
+  }
+
+  prepareSafetyModRevocation(input: {
+    layerIdHex: string;
+    targetDelegationIdHex: string;
+    ownerPkHex: string;
+  }): { signing_bytes_hex: string } {
+    return this.rpc({
+      op: "prepare_safety_mod_revocation",
+      layer_id_hex: input.layerIdHex,
+      target_delegation_id_hex: input.targetDelegationIdHex,
+      owner_pk_hex: input.ownerPkHex,
+    });
+  }
+
+  finalizeLayerSafetyModRevocation(input: {
+    layerIdHex: string;
+    targetDelegationIdHex: string;
+    ownerPkHex: string;
+    sigHex: string;
+  }): { revocation_id_hex: string; state_hex: string } {
+    return this.rpc({
+      op: "finalize_layer_safety_mod_revocation",
+      layer_id_hex: input.layerIdHex,
+      target_delegation_id_hex: input.targetDelegationIdHex,
+      owner_pk_hex: input.ownerPkHex,
+      sig_hex: input.sigHex,
+    });
   }
 }

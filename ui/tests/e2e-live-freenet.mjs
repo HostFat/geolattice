@@ -359,9 +359,10 @@ async function main() {
       .filter({ hasText: /Imported Ed25519 identity pk:/ })
       .waitFor({ timeout: 15_000 });
     const idTxtB = await root.locator("#freenet-identity-status").textContent();
+    const fullPkB = await root.locator("#freenet-identity-status").getAttribute("data-pk");
     const pkB = idTxtB?.match(/pk:([0-9a-f]{16})/i)?.[1];
-    if (!pkB || pkB === pkA) {
-      throw new Error(`Expected distinct 2nd identity pk_B != pk_A! pk_A=${pkA} pk_B=${pkB}`);
+    if (!pkB || pkB === pkA || !fullPkB || fullPkB.length !== 64) {
+      throw new Error(`Expected distinct 2nd identity pk_B != pk_A! pk_A=${pkA} pk_B=${pkB} full=${fullPkB}`);
     }
     console.log(`[live-freenet-e2e] Switched to Identity B (Third-Party User): pk:${pkB}… (!= pk:${pkA}…)`);
 
@@ -425,14 +426,27 @@ async function main() {
       .waitFor({ timeout: 10_000 });
     console.log(`[live-freenet-e2e] Foreign-layer Publish guard OK: ${await root.locator("#freenet-sync-status").textContent()}`);
 
-    // CRITICAL CRYPTOGRAPHIC ENFORCEMENT TEST: User B (pk_B) tries to Physically Retire User A's (pk_A) photo!
-    // The REAL Freenet node MUST reject this UPDATE because pk_B != layer_owner_pk (pk_A)!
+    // CRITICAL CRYPTOGRAPHIC ENFORCEMENT TEST: User B (pk_B) tries to Physically Retire User A's (pk_A) photo BEFORE delegation!
+    // The REAL Freenet node MUST reject this UPDATE because pk_B != layer_owner_pk (pk_A) and no delegation exists yet!
     await root.locator("button[data-retire-blob]").first().click();
     await root
       .locator("#freenet-sync-status")
       .filter({ hasText: /Media retirement error:/ })
       .waitFor({ timeout: 20_000 });
-    console.log(`[live-freenet-e2e] FREENET NODE CRYPTOGRAPHICALLY REJECTED unauthorized retirement by pk_B: ${await root.locator("#freenet-sync-status").textContent()}`);
+    console.log(`[live-freenet-e2e] FREENET NODE CRYPTOGRAPHICALLY REJECTED unauthorized retirement by pk_B (before delegation): ${await root.locator("#freenet-sync-status").textContent()}`);
+
+    // User B publishes LIVE Countersign & Dispute signals on Point A via SignalContract!
+    await root.locator("#btn-point-countersign").click();
+    await root
+      .locator("#freenet-sync-status")
+      .filter({ hasText: /Countersign LIVE on Freenet SignalContract/ })
+      .waitFor({ timeout: 25_000 });
+    await root.locator("#btn-point-dispute").click();
+    await root
+      .locator("#freenet-sync-status")
+      .filter({ hasText: /Dispute LIVE on Freenet SignalContract/ })
+      .waitFor({ timeout: 25_000 });
+    console.log(`[live-freenet-e2e] User B published LIVE Countersign & Dispute on SignalContract!`);
 
     // User B COLLABORATES by publishing a new 19-bit Raid-Mode point signed by pk_B into User A's layer!
     await root.locator("#draft-lat").fill("51.5150");
@@ -448,7 +462,7 @@ async function main() {
     console.log(`[live-freenet-e2e] User B (pk_B) collaborated inside User A's layer (19-bit Raid Mode PoW): ${await root.locator("#pow-status").textContent()}`);
 
     // =========================================================================
-    // 8. SEED RESTORE / MIGRATION (pk_B -> pk_A) + AUTHORIZED PHYSICAL RETIREMENT!
+    // 8. OWNER DELEGATES pk_B AS SAFETY MOD -> pk_B NOW SUCCEEDS IN RETIRING PHOTO ON FREENET!
     // =========================================================================
     await root.locator("#freenet-seed-box").fill(seedA);
     await root.locator("#btn-freenet-import-seed").click();
@@ -456,21 +470,33 @@ async function main() {
       .locator("#freenet-sync-status")
       .filter({ hasText: new RegExp(`Imported Ed25519 identity pk:${pkA.slice(0, 14)}`, "i") })
       .waitFor({ timeout: 15_000 });
-    console.log(`[live-freenet-e2e] Restored Owner Identity A (pk:${pkA}…) via Import Seed!`);
+    console.log(`[live-freenet-e2e] Restored Owner Identity A (pk:${pkA}…) to delegate Safety Mod pk_B…`);
 
-    // Reload page -> verify pk_A persists across reload AND auto-selects User A's photo point!
+    await root.locator("#tab-btn-mod").click();
+    await root.locator("#safety-mod-pk").fill(fullPkB);
+    await root.locator("#btn-delegate-safety-mod").click();
+    await root
+      .locator("#safety-mod-status")
+      .filter({ hasText: /SafetyMod DELEGATED LIVE on Freenet!/ })
+      .waitFor({ timeout: 25_000 });
+    console.log(`[live-freenet-e2e] ${await root.locator("#safety-mod-status").textContent()}`);
+
+    // Switch back to delegated Safety Mod pk_B & reload -> syncs SafetyModDelegation + live Countersign/Dispute counts!
+    await root.locator("#tab-btn-explore").click();
+    await root.locator("#freenet-seed-box").fill(seedB);
+    await root.locator("#btn-freenet-import-seed").click();
+    await root
+      .locator("#freenet-sync-status")
+      .filter({ hasText: new RegExp(`Imported Ed25519 identity pk:${pkB.slice(0, 14)}`, "i") })
+      .waitFor({ timeout: 15_000 });
+
     await page.reload({ waitUntil: "domcontentloaded", timeout: 30_000 });
     ({ hasIframe, root } = await getRoot());
     await root
       .locator("#freenet-sync-status")
       .filter({ hasText: /user-delegate v0\.4 verified/i })
       .waitFor({ timeout: 35_000 });
-    const idAfterReload = await root.locator("#freenet-identity-status").textContent();
-    if (!idAfterReload?.includes(pkA)) {
-      throw new Error(`Expected restored pk_A (${pkA}) after reload, got: ${idAfterReload}`);
-    }
 
-    // Re-select User A's layer to ensure photo point is focused in Inspector
     const optValAfterReload = await root
       .locator("#layer-select option")
       .evaluateAll((opts, title) => {
@@ -482,14 +508,25 @@ async function main() {
     }
     await root.locator("img[data-live-media-img]").waitFor({ timeout: 25_000 });
 
-    // Now pk_A (the TRUE owner!) clicks Physically Retire -> SUCCEEDS!
+    // Verify synced Countersigns: 1 & Disputes: 1 from SignalContract!
+    const inspSynced = await root.locator("#inspector").textContent();
+    if (!inspSynced?.includes("Countersigns: 1") || !inspSynced?.includes("Disputes: 1")) {
+      throw new Error(`Expected live Countersigns: 1 & Disputes: 1 after reload, got: ${inspSynced}`);
+    }
+    console.log(`[live-freenet-e2e] Post-reload SignalContract synced live Countersigns: 1 · Disputes: 1!`);
+
+    // NOW pk_B (as DELEGATED SAFETY MOD appointed AFTER photo upload!) clicks Physically Retire -> SUCCEEDS ON FREENET!
     const retireBtn = root.locator("button[data-retire-blob]").first();
     const retiredHash = await retireBtn.getAttribute("data-retire-blob");
     await retireBtn.click();
     await root
       .locator(`div[data-media-retired="${retiredHash}"]`)
       .waitFor({ timeout: 20_000 });
-    console.log(`[live-freenet-e2e] Owner pk_A Physical Media Retirement SUCCEEDED LIVE ON-CHAIN!`);
+    const retireStatus = await root.locator("#freenet-sync-status").textContent();
+    if (!retireStatus?.includes("via delegated Safety Mod")) {
+      throw new Error(`Expected delegated Safety Mod retirement confirmation, got: ${retireStatus}`);
+    }
+    console.log(`[live-freenet-e2e] DELEGATED SAFETY MOD (pk_B) PHYSICAL RETIREMENT SUCCEEDED LIVE ON FREENET: ${retireStatus}`);
 
     // Live GET on MediaChunkContract confirms retired=true, bytes=0, exif=none!
     await root.locator("#freenet-contract-id").fill(mediaChunkId);
@@ -498,7 +535,23 @@ async function main() {
       .locator("#freenet-sync-status")
       .filter({ hasText: "MediaChunkContract · retired=true, bytes=0, exif=none" })
       .waitFor({ timeout: 20_000 });
-    console.log(`[live-freenet-e2e] Live Node GET confirmed bytes erased: ${await root.locator("#freenet-sync-status").textContent()}`);
+    console.log(`[live-freenet-e2e] Live Node GET confirmed bytes erased by delegated Safety Mod: ${await root.locator("#freenet-sync-status").textContent()}`);
+
+    // Restore Owner pk_A & test live SafetyModRevocation!
+    await root.locator("#freenet-seed-box").fill(seedA);
+    await root.locator("#btn-freenet-import-seed").click();
+    await root
+      .locator("#freenet-sync-status")
+      .filter({ hasText: new RegExp(`Imported Ed25519 identity pk:${pkA.slice(0, 14)}`, "i") })
+      .waitFor({ timeout: 15_000 });
+    await root.locator("#tab-btn-mod").click();
+    await root.locator("button[data-revoke-mod]").first().click();
+    await root
+      .locator("#safety-mod-status")
+      .filter({ hasText: /SafetyMod REVOKED LIVE on Freenet/ })
+      .waitFor({ timeout: 25_000 });
+    console.log(`[live-freenet-e2e] ${await root.locator("#safety-mod-status").textContent()}`);
+    await root.locator("#tab-btn-explore").click();
 
     // Confirmed Workspace Import
     await root.locator("#freenet-import-ws-file").setInputFiles(wsPathA);

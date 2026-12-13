@@ -111,6 +111,15 @@ export interface CivicLayer {
   };
   raidPowEpoch?: number;
   retiredMediaHashes?: string[];
+  /** Live delegated Safety Mods synced from `LayerContract v0.2` (`SafetyModDelegation`). */
+  safetyMods?: Array<{
+    delegationId: string;
+    ownerPk: string;
+    modPk: string;
+    delegatedSeq: number;
+    revoked: boolean;
+    delegationCborHex: string;
+  }>;
   overlayRedactions?: Array<{ pointId: string; phrases: string[] }>;
   overlayNotes?: Array<{ pointId: string; note: string; actor: string }>;
   powSignal?: {

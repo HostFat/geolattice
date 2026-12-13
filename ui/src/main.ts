@@ -343,6 +343,18 @@ async function bootstrap(): Promise<void> {
           </section>
 
           <section class="card" style="margin-top:10px;">
+            <h3>Safety Mods Delegation (LayerContract v0.2)</h3>
+            <div class="row">
+              <input type="text" id="safety-mod-pk" placeholder="64-hex Ed25519 pubkey to delegate as Safety Mod" />
+            </div>
+            <div class="row">
+              <button id="btn-delegate-safety-mod" class="primary">Delegate Safety Mod</button>
+            </div>
+            <div id="safety-mod-list" style="display:flex;flex-direction:column;gap:4px;margin:6px 0;"></div>
+            <div id="safety-mod-status" class="mono">Delegated Safety Mods can physically retire illegal media on Freenet.</div>
+          </section>
+
+          <section class="card" style="margin-top:10px;">
             <h3>PoW Report (SignalRecord::Report)</h3>
             <div class="row">
               <input type="text" id="report-target-point" placeholder="Target point_id to report" />
@@ -492,6 +504,9 @@ async function bootstrap(): Promise<void> {
   const overlayStatus = document.getElementById("overlay-status") as HTMLElement;
   const presidioBadge = document.getElementById("presidio-badge") as HTMLElement;
   const presidioStatus = document.getElementById("presidio-status") as HTMLElement;
+  const safetyModPkInput = document.getElementById("safety-mod-pk") as HTMLInputElement;
+  const safetyModList = document.getElementById("safety-mod-list") as HTMLElement;
+  const safetyModStatus = document.getElementById("safety-mod-status") as HTMLElement;
   const freenetContractIdInput = document.getElementById("freenet-contract-id") as HTMLInputElement;
   const freenetSyncStatus = document.getElementById("freenet-sync-status") as HTMLElement;
   const freenetIdentityStatus = document.getElementById("freenet-identity-status") as HTMLElement;
@@ -587,6 +602,7 @@ async function bootstrap(): Promise<void> {
           points: hasLiveBuckets ? rest.points.filter((p) => !p.tags.includes("freenet-p2p")) : rest.points,
           freenetBuckets: rest.freenetShardManifestContractId ? {} : rest.freenetBuckets,
           freenetMediaContracts: {},
+          safetyMods: [],
           modEvents: rest.freenetModFilterContractId ? [] : rest.modEvents,
           overlayNotes: rest.freenetModFilterContractId ? [] : rest.overlayNotes,
           overlayRedactions: rest.freenetModFilterContractId ? [] : rest.overlayRedactions,
@@ -765,6 +781,16 @@ async function bootstrap(): Promise<void> {
           layer.presidio!.epoch = lr.decodedLayerPresidioEpoch;
           layer.presidio!.mediaInEpoch = 0;
         }
+        if (lr.decodedLayerSafetyMods) {
+          layer.safetyMods = lr.decodedLayerSafetyMods.map((d) => ({
+            delegationId: d.delegation_id_hex,
+            ownerPk: d.owner_pk_hex,
+            modPk: d.mod_pk_hex,
+            delegatedSeq: d.delegated_seq,
+            revoked: d.revoked,
+            delegationCborHex: d.delegation_cbor_hex,
+          }));
+        }
       } catch {
         // ignore transient GET error
       }
@@ -849,10 +875,14 @@ async function bootstrap(): Promise<void> {
       }
 
       // 1d. Multi-user SignalContract discovery (live PoW Reports / Countersigns / Disputes)
+      let liveCountersigns: Record<string, number> = {};
+      let liveDisputes: Record<string, number> = {};
       try {
         const sigs = await freenetWs.discoverLayerSignals(layer);
         layer.freenetSignalContractId = sigs.contractId;
         layer.freenetSignalKeyHex = sigs.keyHex;
+        liveCountersigns = sigs.countersignCounts;
+        liveDisputes = sigs.disputeCounts;
         for (const r of sigs.reports) {
           const already = reports.some(
             (x) => x.targetPointId === r.target_id_hex && x.challengeHex === r.signal_id_hex
@@ -874,9 +904,36 @@ async function bootstrap(): Promise<void> {
       } catch {
         // no SignalContract published for this layer yet
       }
+
+      // 2. Sync per-cell sharded SpatialBucketContracts (viewport-filtered when > 8 shards, with authoritative pruning)
+      layer.freenetBucketPointCounts = layer.freenetBucketPointCounts ?? {};
+      for (const entry of getLayerBucketEntries(layer, viewportOnly)) {
+        try {
+          const res = await freenetWs.getAndDecodeContract(entry.contractId, layer.freenetMediaContracts);
+          if (res.decodedBucketPoints !== null) {
+            reconcileBucketPointsOnLayer(layer, entry.contractId, res.decodedBucketPoints);
+            layer.freenetBucketPointCounts[entry.shardKey] = res.decodedBucketPoints.length;
+            syncedBucketIds.add(entry.contractId);
+            totalLivePts += res.decodedBucketPoints.length;
+          }
+        } catch {
+          // bucket may not be reachable yet
+        }
+      }
+
+      // Apply live SignalContract Countersign/Dispute counts onto synced points!
+      for (const pt of layer.points) {
+        if (liveCountersigns[pt.pointId] !== undefined) {
+          pt.countersigns = Math.max(pt.countersigns, liveCountersigns[pt.pointId]);
+        }
+        if (liveDisputes[pt.pointId] !== undefined) {
+          pt.disputes = Math.max(pt.disputes, liveDisputes[pt.pointId]);
+        }
+      }
+      return totalLivePts;
     }
 
-    // 2. Sync per-cell sharded SpatialBucketContracts (viewport-filtered when > 8 shards, with authoritative pruning)
+    // Fallback bucket sync if layer has buckets without freenetLayerContractId
     layer.freenetBucketPointCounts = layer.freenetBucketPointCounts ?? {};
     for (const entry of getLayerBucketEntries(layer, viewportOnly)) {
       try {
@@ -1249,8 +1306,10 @@ async function bootstrap(): Promise<void> {
       ${notesHtml}
       <div class="mono">ID: ${pt.pointId} · ${dateStr} · ${pt.geometry.kind}</div>
       <div class="mono">Countersigns: ${pt.countersigns} · Still Valid: ${pt.stillValidCount ?? pt.countersigns} · Disputes: ${pt.disputes}</div>
-      <div style="margin:6px 0;">
-        <button id="btn-point-still-valid">✓ Still Valid Here (PoW)</button>
+      <div style="display:flex;gap:5px;flex-wrap:wrap;margin:6px 0;">
+        <button id="btn-point-still-valid">✓ Still Valid (PoW)</button>
+        <button id="btn-point-countersign" title="Sign live SignalRecord::Countersign (12-bit PoW)">✓ Countersign</button>
+        <button id="btn-point-dispute" title="Sign live SignalRecord::Dispute (12-bit PoW)">⚑ Dispute</button>
       </div>
       ${reportsHtml}
       <div>${mediaHtml}</div>
@@ -1264,6 +1323,43 @@ async function bootstrap(): Promise<void> {
       renderInspector(pt);
       refreshLayerView();
     });
+
+    const handlePointSignal = async (kind: "Countersign" | "Dispute"): Promise<void> => {
+      if (freenetWs?.delegateReady && layer.freenetLayerContractId) {
+        vitalityStatus.textContent = `Solving 12-bit ${kind} PoW & publishing to SignalContract…`;
+        try {
+          const declaredDay = Math.floor(liveNowTs() / 86_400);
+          const live = await freenetWs.publishSignalRecord(layer, {
+            kind,
+            targetIdHex: pt.pointId,
+            reasonCode: 0,
+            seq: 1,
+            declaredDay,
+          });
+          layer.freenetSignalContractId = live.signalContractId;
+          layer.freenetSignalKeyHex = live.signalKeyHex;
+          if (kind === "Countersign") pt.countersigns += 1;
+          else pt.disputes += 1;
+          await persistWorkspace();
+          const msg = `${kind} LIVE on Freenet SignalContract (${live.signalContractId.slice(0, 12)}…) · nonce=${live.powNonce}`;
+          vitalityStatus.textContent = msg;
+          freenetSyncStatus.textContent = msg;
+          renderInspector(pt);
+          refreshLayerView();
+        } catch (err) {
+          vitalityStatus.textContent = `${kind} error: ${(err as Error).message}`;
+        }
+        return;
+      }
+      if (kind === "Countersign") pt.countersigns += 1;
+      else pt.disputes += 1;
+      schedulePersistWorkspace();
+      vitalityStatus.textContent = `${kind} recorded locally on ${pt.pointId.slice(0, 12)}….`;
+      renderInspector(pt);
+      refreshLayerView();
+    };
+    inspector.querySelector("#btn-point-countersign")?.addEventListener("click", () => void handlePointSignal("Countersign"));
+    inspector.querySelector("#btn-point-dispute")?.addEventListener("click", () => void handlePointSignal("Dispute"));
 
     inspector.querySelectorAll<HTMLButtonElement>("button[data-download-blob]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1301,7 +1397,10 @@ async function bootstrap(): Promise<void> {
             });
             layer.retiredMediaHashes = Array.from(new Set([...(layer.retiredMediaHashes ?? []), hash]));
             await persistWorkspace();
-            presidioStatus.textContent = `Media ${hash.slice(0, 10)}… PHYSICALLY RETIRED LIVE on Freenet MediaChunkContract (${chunkId.slice(0, 12)}…) — bytes erased!`;
+            const roleTag = ret.asSafetyMod ? " (via delegated Safety Mod)" : " (as Layer Owner)";
+            const okMsg = `Media ${hash.slice(0, 10)}… PHYSICALLY RETIRED LIVE${roleTag} on Freenet MediaChunkContract (${chunkId.slice(0, 12)}…) — bytes erased!`;
+            presidioStatus.textContent = okMsg;
+            freenetSyncStatus.textContent = okMsg;
             renderInspector(pt);
           } catch (err) {
             const msg = `Media retirement error: ${(err as Error).message}`;
@@ -1482,6 +1581,8 @@ async function bootstrap(): Promise<void> {
     const pr = layer.presidio!;
     presidioBadge.textContent = `Presidio E${pr.epoch}: ${pState} (${pr.mediaInEpoch}/${pr.quarantineAfter}q/${pr.freezeAfter}f)${layer.raidPowEpoch ? ` · Raid E${layer.raidPowEpoch}` : ""}`;
     presidioBadge.className = pState === "Normal" ? "pill ok" : pState === "Quarantined" ? "pill warn" : "pill danger";
+
+    renderSafetyModList(layer);
 
     const cStat = evaluateCanaryStatus(layer, cutoffTs);
     canaryBadge.textContent = `Canary: ${cStat.label}`;
@@ -2246,6 +2347,90 @@ async function bootstrap(): Promise<void> {
     if (selectedPoint) renderInspector(selectedPoint);
   });
 
+  function renderSafetyModList(layer: CivicLayer): void {
+    const mods = layer.safetyMods ?? [];
+    if (mods.length === 0) {
+      safetyModList.innerHTML = `<div class="mono">No delegated Safety Mods yet (Owner-only retirement).</div>`;
+      return;
+    }
+    safetyModList.innerHTML = mods
+      .map(
+        (m) => `<div class="row" style="padding:4px 6px;border:1px solid var(--panel-border);border-radius:6px;margin-bottom:0;">
+          <span class="mono" style="color:${m.revoked ? "var(--rose)" : "var(--emerald)"};">pk:${m.modPk.slice(0, 12)}… · seq=${m.delegatedSeq} · ${m.revoked ? "Revoked" : "Active"}</span>
+          ${m.revoked ? "" : `<button data-revoke-mod="${m.delegationId}" style="padding:2px 6px;font-size:11px;">Revoke</button>`}
+        </div>`
+      )
+      .join("");
+    safetyModList.querySelectorAll<HTMLButtonElement>("button[data-revoke-mod]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const did = btn.dataset.revokeMod;
+        if (!did) return;
+        const target = (layer.safetyMods ?? []).find((x) => x.delegationId === did);
+        if (!target) return;
+        if (freenetWs?.delegateReady && layer.freenetLayerContractId && layer.freenetLayerKeyHex) {
+          safetyModStatus.textContent = `Signing SafetyModRevocation inside user-delegate & updating LayerContract v0.2…`;
+          try {
+            const res = await freenetWs.publishSafetyModRevocation(layer, did);
+            target.revoked = true;
+            await persistWorkspace();
+            safetyModStatus.textContent = `SafetyMod REVOKED LIVE on Freenet (${res.revocationIdHex.slice(0, 12)}…) · pk:${target.modPk.slice(0, 10)}…`;
+            renderSafetyModList(layer);
+          } catch (err) {
+            safetyModStatus.textContent = `SafetyMod revoke error: ${(err as Error).message}`;
+          }
+          return;
+        }
+        target.revoked = true;
+        renderSafetyModList(layer);
+      });
+    });
+  }
+
+  document.getElementById("btn-delegate-safety-mod")?.addEventListener("click", async () => {
+    const layer = layers[activeLayerIdx];
+    if (!layer) return;
+    const modPk = safetyModPkInput.value.trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(modPk)) {
+      safetyModStatus.textContent = "Enter a valid 64-character hex Ed25519 public key.";
+      return;
+    }
+    const nextSeq = (layer.safetyMods ?? []).reduce((m, x) => Math.max(m, x.delegatedSeq), 0) + 1;
+    if (freenetWs?.delegateReady && layer.freenetLayerContractId && layer.freenetLayerKeyHex) {
+      safetyModStatus.textContent = `Signing SafetyModDelegation (seq=${nextSeq}) inside user-delegate & updating LayerContract v0.2…`;
+      try {
+        const res = await freenetWs.publishSafetyModDelegation(layer, modPk, nextSeq);
+        layer.safetyMods = layer.safetyMods ?? [];
+        layer.safetyMods.push({
+          delegationId: res.delegationIdHex,
+          ownerPk: freenetWs.identityPublicKeyHex ?? layer.ownerPk,
+          modPk: res.modPkHex,
+          delegatedSeq: nextSeq,
+          revoked: false,
+          delegationCborHex: res.delegationCborHex,
+        });
+        safetyModPkInput.value = "";
+        await persistWorkspace();
+        safetyModStatus.textContent = `SafetyMod DELEGATED LIVE on Freenet! pk:${res.modPkHex.slice(0, 12)}… · id=${res.delegationIdHex.slice(0, 12)}…`;
+        renderSafetyModList(layer);
+      } catch (err) {
+        safetyModStatus.textContent = `SafetyMod delegation error: ${(err as Error).message}`;
+      }
+      return;
+    }
+    layer.safetyMods = layer.safetyMods ?? [];
+    layer.safetyMods.push({
+      delegationId: `local-${Date.now()}`,
+      ownerPk: layer.ownerPk,
+      modPk,
+      delegatedSeq: nextSeq,
+      revoked: false,
+      delegationCborHex: "",
+    });
+    safetyModPkInput.value = "";
+    safetyModStatus.textContent = `SafetyMod pk:${modPk.slice(0, 12)}… delegated in local preview.`;
+    renderSafetyModList(layer);
+  });
+
   document.getElementById("btn-raid-mode")?.addEventListener("click", async () => {
     const layer = layers[activeLayerIdx];
     ensureLayerGovDefaults(layer, cutoffTs);
@@ -2392,6 +2577,8 @@ async function bootstrap(): Promise<void> {
       nodeStatus.textContent = "Node: LIVE + Delegate OK";
       nodeStatus.className = "pill ok";
       freenetIdentityStatus.textContent = `Identity: pk:${init.publicKeyHex.slice(0, 16)}… (${init.createdFreshKey ? "created" : "restored"} in user-delegate v0.4)`;
+      freenetIdentityStatus.dataset.pk = init.publicKeyHex;
+      freenetIdentityStatus.title = `Full Ed25519 public key: ${init.publicKeyHex}`;
       updatePersistenceNotice();
 
       // Restore durable workspace from user-delegate with strict schema validation (v1 & compact v2)
@@ -2600,6 +2787,8 @@ async function bootstrap(): Promise<void> {
     try {
       const pk = await freenetWs.importBackupSeedHex(seed);
       freenetIdentityStatus.textContent = `Identity: pk:${pk.slice(0, 16)}… (imported into user-delegate v0.4)`;
+      freenetIdentityStatus.dataset.pk = pk;
+      freenetIdentityStatus.title = `Full Ed25519 public key: ${pk}`;
       freenetSeedBox.value = "";
       freenetSyncStatus.textContent = `Imported Ed25519 identity pk:${pk.slice(0, 14)}… into user-delegate.`;
     } catch (err) {
@@ -2829,6 +3018,16 @@ async function bootstrap(): Promise<void> {
           layer.presidio!.epoch = res.decodedLayerPresidioEpoch;
           layer.presidio!.mediaInEpoch = 0;
         }
+        if (res.decodedLayerSafetyMods) {
+          layer.safetyMods = res.decodedLayerSafetyMods.map((d) => ({
+            delegationId: d.delegation_id_hex,
+            ownerPk: d.owner_pk_hex,
+            modPk: d.mod_pk_hex,
+            delegatedSeq: d.delegated_seq,
+            revoked: d.revoked,
+            delegationCborHex: d.delegation_cbor_hex,
+          }));
+        }
         refreshLayerView();
         const raidInfo = res.decodedLayerRaid
           ? `, raid_epoch=${res.decodedLayerRaid.pow_epoch} (${(res.decodedLayerRaid.elevated_point_pow_q8 / 256).toFixed(1)}b)`
@@ -2836,7 +3035,11 @@ async function bootstrap(): Promise<void> {
         const presInfo = res.decodedLayerPresidioEpoch
           ? `, presidio_epoch=${res.decodedLayerPresidioEpoch}`
           : "";
-        freenetSyncStatus.textContent = `GET + SUBSCRIBE OK on ${cid.slice(0, 14)}… (${res.stateBytes} B LayerContract · canaries=${res.decodedLayerCanaries.length}, max_seq=${maxSeq}${raidInfo}${presInfo}).`;
+        const modInfo =
+          res.decodedLayerSafetyMods && res.decodedLayerSafetyMods.length > 0
+            ? `, safety_mods=${res.decodedLayerSafetyMods.filter((m) => !m.revoked).length}`
+            : "";
+        freenetSyncStatus.textContent = `GET + SUBSCRIBE OK on ${cid.slice(0, 14)}… (${res.stateBytes} B LayerContract · canaries=${res.decodedLayerCanaries.length}, max_seq=${maxSeq}${raidInfo}${presInfo}${modInfo}).`;
       } else if (res.decodedModFilter !== null) {
         freenetSyncStatus.textContent = `GET + SUBSCRIBE OK on ${cid.slice(0, 14)}… (${res.stateBytes} B ModFilterContract · events=${res.decodedModFilter.events.length}, perm_illegal=${res.decodedModFilter.permanent_illegal_hashes.length}).`;
       } else if (res.decodedSignals !== null) {
