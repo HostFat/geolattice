@@ -268,6 +268,8 @@ export class FreenetWsClient {
     this.onReconnectCb = onReconnect;
   }
 
+  private reconnectInFlight: Promise<boolean> | null = null;
+
   private scheduleReconnect(): void {
     if (!this.autoReconnect || this.reconnectTimer !== null || typeof window === "undefined") return;
     const delay = this.reconnectDelayMs;
@@ -285,6 +287,81 @@ export class FreenetWsClient {
     }, delay);
   }
 
+  /**
+   * Immediately reset backoff, tear down any stale/zombie socket, and reconnect now.
+   * Used on mobile wake (`visibilitychange` / `online` / `focus`) and manual tap on the Node pill.
+   */
+  async forceReconnectNow(): Promise<boolean> {
+    if (this.reconnectInFlight) return this.reconnectInFlight;
+    const run = (async (): Promise<boolean> => {
+      if (this.reconnectTimer !== null && typeof window !== "undefined") {
+        window.clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+      this.reconnectDelayMs = 1500;
+      if (this.ws) {
+        const old = this.ws;
+        this.ws = null;
+        old.onopen = null;
+        old.onerror = null;
+        old.onclose = null;
+        old.onmessage = null;
+        try {
+          old.close();
+        } catch {
+          // ignore close errors on already-dead socket
+        }
+      }
+      this.connected = false;
+      this.delegateReady = false;
+      try {
+        await this.connect(5000);
+        this.reconnectDelayMs = 1500;
+        this.onReconnectCb?.();
+        return true;
+      } catch {
+        this.onDisconnectCb?.("Node unreachable — retrying…");
+        this.scheduleReconnect();
+        return false;
+      }
+    })();
+    this.reconnectInFlight = run;
+    try {
+      return await run;
+    } finally {
+      if (this.reconnectInFlight === run) this.reconnectInFlight = null;
+    }
+  }
+
+  /**
+   * Lightweight liveness probe after mobile sleep/resume to detect "zombie" WebSockets
+   * whose TCP connection died while the phone suspended the browser tab.
+   */
+  async verifyConnectionAlive(timeoutMs = 3_000): Promise<boolean> {
+    if (!this.connected || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    if (!this.delegateReady || !this.delegateKeyBincodeHex) {
+      return true;
+    }
+    try {
+      const enc = this.wasm.freenetEncodeDelegateCmd({
+        delegateKeyBincodeHex: this.delegateKeyBincodeHex,
+        webappId: this.webappId,
+        cmdOp: "list_keys",
+      });
+      await this.sendFrameSerialized(
+        enc.frame_hex,
+        (m) => m.kind === "delegate_response",
+        "delegate:ping",
+        timeoutMs
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async connect(timeoutMs = 5000): Promise<void> {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) return;
     if (this.reconnectTimer !== null && typeof window !== "undefined") {
@@ -294,9 +371,17 @@ export class FreenetWsClient {
     await new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(this.wsUrl);
       ws.binaryType = "arraybuffer";
+      let settled = false;
       const timer = window.setTimeout(() => {
-        ws.close();
-        reject(new Error("WebSocket connect timeout"));
+        if (!settled) {
+          settled = true;
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+          reject(new Error("WebSocket connect timeout"));
+        }
       }, timeoutMs);
 
       ws.onopen = () => {
@@ -304,20 +389,33 @@ export class FreenetWsClient {
         this.ws = ws;
         this.connected = true;
         this.reconnectDelayMs = 1500;
-        resolve();
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
       };
       ws.onerror = () => {
         window.clearTimeout(timer);
+        if (this.ws === ws) this.ws = null;
         this.connected = false;
         this.delegateReady = false;
-        reject(new Error("WebSocket connection error"));
+        if (!settled) {
+          settled = true;
+          reject(new Error("WebSocket connection error"));
+        }
       };
       ws.onclose = () => {
+        window.clearTimeout(timer);
+        if (this.ws === ws) this.ws = null;
         const wasConnected = this.connected;
         this.connected = false;
         this.delegateReady = false;
-        this.onDisconnectCb?.("WebSocket closed — auto-reconnecting…");
+        if (!settled) {
+          settled = true;
+          reject(new Error("WebSocket closed before opening"));
+        }
         if (wasConnected) {
+          this.onDisconnectCb?.("WebSocket closed — auto-reconnecting…");
           this.scheduleReconnect();
         }
       };

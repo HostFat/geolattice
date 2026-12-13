@@ -12,6 +12,7 @@ import { extractVideoMetadataAndCoverFrame, MAX_HEAVY_MEDIA_BYTES } from "./medi
 import { probeFreenetNode, resolveConfiguredNodeUrl } from "./freenet/nodeClient";
 import {
   createInitialGpsState,
+  GPS_ROUNDING_SPECS,
   GpsRoundingMode,
   requestOptInBrowserGps,
   roundCoordinate,
@@ -49,7 +50,7 @@ import {
   buildCompactWorkspacePayload,
   deduplicateLayersInPlace as deduplicateLayersArr,
   getLayerShardEntries,
-  isLayerSubscribedOrOwned,
+  isLayerFavorite,
   isValidCivicLayer,
   mergeLayerSuccessions,
   mergePointsIntoLayer,
@@ -143,16 +144,20 @@ async function bootstrap(): Promise<void> {
   const canvas = document.getElementById("map-canvas") as HTMLCanvasElement;
   const btnSearchThisArea = document.getElementById("btn-search-this-area") as HTMLButtonElement;
   const btnToggleHubs = document.getElementById("btn-toggle-hubs") as HTMLButtonElement;
+  const btnGpsOpen = document.getElementById("btn-gps-open") as HTMLButtonElement;
+  const gpsModal = document.getElementById("gps-modal") as HTMLElement;
+  const btnGpsClose = document.getElementById("btn-gps-close") as HTMLButtonElement;
+  const btnGpsConfirm = document.getElementById("btn-gps-confirm") as HTMLButtonElement;
+  const btnGpsDisable = document.getElementById("btn-gps-disable") as HTMLButtonElement;
   let forceShowHubs = false;
   const pqBundleBox = document.getElementById("pq-bundle-box") as HTMLInputElement;
   const wasmStatus = document.getElementById("wasm-status") as HTMLElement;
-  const nodeStatus = document.getElementById("node-status") as HTMLElement;
+  const nodeStatus = document.getElementById("node-status") as HTMLButtonElement;
   const scorePill = document.getElementById("score-pill") as HTMLElement;
   const powPill = document.getElementById("pow-pill") as HTMLElement;
   const clusterPill = document.getElementById("cluster-pill") as HTMLElement;
   const inspector = document.getElementById("inspector") as HTMLElement;
   const denylistUnreachable = document.getElementById("denylist-unreachable") as HTMLInputElement;
-  const gpsOptIn = document.getElementById("gps-opt-in") as HTMLInputElement;
   const gpsMode = document.getElementById("gps-mode") as HTMLSelectElement;
   const gpsOutput = document.getElementById("gps-output") as HTMLElement;
   const tmSlider = document.getElementById("tm-slider") as HTMLInputElement;
@@ -699,6 +704,8 @@ async function bootstrap(): Promise<void> {
   }
 
   function setSheetOpen(open: boolean): void {
+    sidebar.style.transition = "";
+    sidebar.style.transform = "";
     sidebar.classList.toggle("open", open);
     if (btnPanelToggle) {
       btnPanelToggle.textContent = open ? "✕ Map" : "☰ Panel";
@@ -706,6 +713,62 @@ async function bootstrap(): Promise<void> {
   }
   btnPanelToggle?.addEventListener("click", () => setSheetOpen(!sidebar.classList.contains("open")));
   document.getElementById("btn-sheet-close")?.addEventListener("click", () => setSheetOpen(false));
+
+  // Mobile UX: tapping the map while the bottom-sheet panel is open dismisses the panel cleanly
+  // (capture phase prevents placing an accidental draft point/vertex on that dismiss tap!)
+  const dismissSheetOnMapTap = (ev: Event): void => {
+    if (window.innerWidth <= 860 && sidebar.classList.contains("open")) {
+      setSheetOpen(false);
+      ev.stopImmediatePropagation();
+      ev.preventDefault();
+    }
+  };
+  canvas.addEventListener("click", dismissSheetOnMapTap, true);
+  canvas.addEventListener("touchend", dismissSheetOnMapTap, true);
+
+  // Mobile UX: dragging the top bar (.sheet-header) of the bottom sheet downward closes it smoothly
+  const sheetHeaderEl = sidebar.querySelector(".sheet-header") as HTMLElement | null;
+  if (sheetHeaderEl) {
+    let sheetDragStartY = 0;
+    let sheetDragDy = 0;
+    let sheetDragging = false;
+    sheetHeaderEl.addEventListener(
+      "touchstart",
+      (ev) => {
+        if (window.innerWidth > 860 || !sidebar.classList.contains("open") || ev.touches.length !== 1) return;
+        sheetDragging = true;
+        sheetDragStartY = ev.touches[0].clientY;
+        sheetDragDy = 0;
+        sidebar.style.transition = "none";
+      },
+      { passive: true }
+    );
+    sheetHeaderEl.addEventListener(
+      "touchmove",
+      (ev) => {
+        if (!sheetDragging || ev.touches.length !== 1) return;
+        const dy = Math.max(0, ev.touches[0].clientY - sheetDragStartY);
+        sheetDragDy = dy;
+        if (dy > 2) {
+          ev.preventDefault();
+          sidebar.style.transform = `translateY(${dy}px)`;
+        }
+      },
+      { passive: false }
+    );
+    const finishSheetDrag = (): void => {
+      if (!sheetDragging) return;
+      sheetDragging = false;
+      sidebar.style.transition = "";
+      sidebar.style.transform = "";
+      if (sheetDragDy >= 60) {
+        setSheetOpen(false);
+      }
+      sheetDragDy = 0;
+    };
+    sheetHeaderEl.addEventListener("touchend", finishSheetDrag, { passive: true });
+    sheetHeaderEl.addEventListener("touchcancel", finishSheetDrag, { passive: true });
+  }
   document.getElementById("btn-about-mobile")?.addEventListener("click", () => {
     aboutModal.style.display = "flex";
   });
@@ -784,7 +847,6 @@ async function bootstrap(): Promise<void> {
           nlStatus.textContent = `Genesis PoW: ${checked} hashes checked…`;
         }
       );
-      res.layer.subscribed = true;
       layers.push(res.layer);
       activeLayerIdx = layers.length - 1;
       await persistWorkspace();
@@ -1717,14 +1779,10 @@ async function bootstrap(): Promise<void> {
     const dateStr = new Date(cutoffTs * 1000).toISOString().slice(0, 10);
     tmLabel.textContent = `${dateStr} · ${snap.visiblePoints.length}/${snap.totalExistingAtCutoff} visible (${snap.hiddenPointIds.size} hidden)`;
 
-    // Update Favorite / Subscribed button & Evergreen / LDI Signal badges
-    const isSubOrFav = isLayerSubscribedOrOwned(
-      layer,
-      freenetWs?.identityPublicKeyHex ?? null,
-      DEFAULT_DEMO_LAYER_IDS
-    );
-    btnFavLayer.textContent = isSubOrFav ? "★" : "☆";
-    btnFavLayer.classList.toggle("fav-active", isSubOrFav);
+    // Update strictly explicit Favorite ★ button & Evergreen / LDI Signal badges
+    const isFav = isLayerFavorite(layer);
+    btnFavLayer.textContent = isFav ? "★" : "☆";
+    btnFavLayer.classList.toggle("fav-active", isFav);
     layerExplorer?.refresh();
 
     const buckets = classifyLayerBuckets(layer, cutoffTs);
@@ -1828,17 +1886,12 @@ async function bootstrap(): Promise<void> {
     const target = layers.find((l) => l.layerId === layerId);
     if (!target) return;
     ensureLayerGovDefaults(target, cutoffTs);
-    const currentlySub = isLayerSubscribedOrOwned(
-      target,
-      freenetWs?.identityPublicKeyHex ?? null,
-      DEFAULT_DEMO_LAYER_IDS
-    );
-    const next = !currentlySub;
+    const next = !isLayerFavorite(target);
     target.favorite = next;
-    target.subscribed = next;
+    target.subscribed = undefined;
     vitalityStatus.textContent = next
-      ? `Subscribed ★ "${target.name}" (persisted in user-delegate).`
-      : `Removed ★ from "${target.name}" (still accessible via Network / Mine).`;
+      ? `Added ★ "${target.name}" to Favorites (persisted in user-delegate).`
+      : `Removed ★ "${target.name}" from Favorites.`;
     void persistWorkspace();
     rebuildLayerDropdown();
     refreshLayerView();
@@ -1936,36 +1989,77 @@ async function bootstrap(): Promise<void> {
     }, 350);
   });
 
-  // GPS opt-in handler
-  async function updateGps(): Promise<void> {
-    gpsState.enabled = gpsOptIn.checked;
+  // Opt-in GPS button directly on map + precision confirmation modal (disabled by default)
+  function syncGpsModalUi(): void {
+    btnGpsOpen.classList.toggle("gps-active", gpsState.enabled);
+    btnGpsOpen.title = gpsState.enabled
+      ? `GPS active (${GPS_ROUNDING_SPECS[gpsState.mode].label}) — tap to re-center, change precision, or turn off`
+      : "Opt-in GPS Privacy (disabled by default)";
+    btnGpsDisable.style.display = gpsState.enabled ? "inline-flex" : "none";
+    btnGpsConfirm.textContent = gpsState.enabled ? "Re-center & Apply Precision" : "Enable GPS & Center Map";
+  }
+  syncGpsModalUi();
+
+  async function enableAndCenterGps(): Promise<void> {
     gpsState.mode = gpsMode.value as GpsRoundingMode;
-    if (!gpsState.enabled) {
-      gpsState.reading = null;
-      map.setGpsReading(null);
-      gpsOutput.textContent = "GPS disabled — no navigator.geolocation requests made.";
-      return;
-    }
+    gpsState.enabled = true;
+    btnGpsConfirm.disabled = true;
     gpsOutput.textContent = "Acquiring opt-in GPS position…";
     try {
       const reading = await requestOptInBrowserGps(gpsState.mode);
+      const spec = GPS_ROUNDING_SPECS[gpsState.mode];
       gpsState.reading = reading;
       setDraftCoord(reading.rounded);
       map.setGpsReading(reading);
-      map.setViewport({ centerLat: reading.rounded.lat, centerLon: reading.rounded.lon, zoom: 11 });
-      gpsOutput.textContent = `Rounded: ${reading.rounded.lat}, ${reading.rounded.lon} (${reading.coarseCellLabel}, r≈${reading.radiusMeters}m)`;
+      map.setViewport({
+        centerLat: reading.rounded.lat,
+        centerLon: reading.rounded.lon,
+        zoom: spec.recommendedZoom,
+      });
+      gpsOutput.textContent = `Centered @ ${reading.rounded.lat}, ${reading.rounded.lon} (${reading.coarseCellLabel}, r≈${reading.radiusMeters}m, z${spec.recommendedZoom})`;
+      syncGpsModalUi();
+      gpsModal.style.display = "none";
     } catch (err) {
+      gpsState.enabled = false;
+      gpsState.reading = null;
+      map.setGpsReading(null);
+      syncGpsModalUi();
       gpsOutput.textContent = `GPS unavailable: ${(err as Error).message}`;
+    } finally {
+      btnGpsConfirm.disabled = false;
     }
   }
-  gpsOptIn.addEventListener("change", () => void updateGps());
+
+  function disableGps(): void {
+    gpsState.enabled = false;
+    gpsState.reading = null;
+    map.setGpsReading(null);
+    gpsOutput.textContent = "GPS disabled — no navigator.geolocation requests made.";
+    syncGpsModalUi();
+    gpsModal.style.display = "none";
+  }
+
+  btnGpsOpen.addEventListener("click", () => {
+    gpsMode.value = gpsState.mode;
+    syncGpsModalUi();
+    gpsModal.style.display = "flex";
+  });
+  btnGpsClose.addEventListener("click", () => {
+    gpsModal.style.display = "none";
+  });
+  gpsModal.addEventListener("click", (ev) => {
+    if (ev.target === gpsModal) gpsModal.style.display = "none";
+  });
+  btnGpsConfirm.addEventListener("click", () => void enableAndCenterGps());
+  btnGpsDisable.addEventListener("click", () => disableGps());
   gpsMode.addEventListener("change", () => {
     gpsState.mode = gpsMode.value as GpsRoundingMode;
     if (gpsState.enabled && gpsState.reading) {
       const reRounded = roundCoordinate(gpsState.reading.rounded, gpsState.mode);
+      const spec = GPS_ROUNDING_SPECS[gpsState.mode];
       gpsState.reading = reRounded;
       map.setGpsReading(reRounded);
-      gpsOutput.textContent = `Rounded: ${reRounded.rounded.lat}, ${reRounded.rounded.lon} (${reRounded.coarseCellLabel})`;
+      gpsOutput.textContent = `Rounded: ${reRounded.rounded.lat}, ${reRounded.rounded.lon} (${reRounded.coarseCellLabel}, z${spec.recommendedZoom})`;
     }
   });
 
@@ -2251,7 +2345,6 @@ async function bootstrap(): Promise<void> {
           heavyBodyLoaded: true,
           revisions: [],
         };
-        layer.subscribed = true;
         mergePointsIntoLayer(layer, [createdHeavy]);
         selectedPoint = createdHeavy;
         freenetContractIdInput.value = pubH.pointHeavyContractId;
@@ -2531,7 +2624,6 @@ async function bootstrap(): Promise<void> {
             created.media[0].pqExifEnvelopeHex = uiMediaAttachments[0].pqExifEnvelopeHex;
           }
         }
-        layer.subscribed = true;
         mergePointsIntoLayer(layer, [created]);
         selectedPoint = created;
         freenetContractIdInput.value = pub.bucketContractId;
@@ -2853,7 +2945,6 @@ async function bootstrap(): Promise<void> {
       res.forkLayer.freenetGenesisCborHex = undefined;
       res.forkLayer.pqExifEnvelopes = {};
     }
-    res.forkLayer.subscribed = true;
     layers.push(res.forkLayer);
     activeLayerIdx = layers.length - 1;
     void persistWorkspace();
@@ -3735,15 +3826,34 @@ async function bootstrap(): Promise<void> {
     }
   }
 
+  let delegateRetryTimer: number | null = null;
+  let delegateRetryDelayMs = 2000;
+  let delegateInitInFlight = false;
+
+  function setNodeStatusUi(label: string, tone: "ok" | "warn" | "idle"): void {
+    nodeStatus.textContent = label;
+    const isAlert = tone === "warn";
+    nodeStatus.className = `pill hide-mobile node-status-btn${tone === "ok" ? " ok" : tone === "warn" ? " warn node-status-alert" : ""}`;
+    if (isAlert) {
+      nodeStatus.title = "Freenet node disconnected or retrying — tap to reconnect now";
+    } else {
+      nodeStatus.title = "Freenet node status — click to verify / reconnect";
+    }
+  }
+
   async function initAndRestoreDelegate(): Promise<void> {
-    if (!freenetWs) return;
-    nodeStatus.textContent = "Node: connecting…";
-    nodeStatus.className = "pill warn";
+    if (!freenetWs || delegateInitInFlight) return;
+    delegateInitInFlight = true;
+    if (delegateRetryTimer !== null) {
+      window.clearTimeout(delegateRetryTimer);
+      delegateRetryTimer = null;
+    }
+    setNodeStatusUi("Node: connecting…", "warn");
     freenetSyncStatus.textContent = "Connecting WebSocket & verifying user-delegate v0.4…";
     try {
       const init = await freenetWs.initDelegateCustody();
-      nodeStatus.textContent = "Node: LIVE + Delegate OK";
-      nodeStatus.className = "pill ok";
+      delegateRetryDelayMs = 2000;
+      setNodeStatusUi("Node: LIVE + Delegate OK", "ok");
       freenetIdentityStatus.textContent = `Identity: pk:${init.publicKeyHex.slice(0, 16)}… (${init.createdFreshKey ? "created" : "restored"} in user-delegate v0.4)`;
       freenetIdentityStatus.dataset.pk = init.publicKeyHex;
       freenetIdentityStatus.title = `Full Ed25519 public key: ${init.publicKeyHex}`;
@@ -3777,13 +3887,13 @@ async function bootstrap(): Promise<void> {
             const demoIds = new Set(baseDemos.map((d) => d.layerId));
             for (const custom of validSaved) {
               if (!demoIds.has(custom.layerId)) {
-                // Migrate pre-#30 persisted layers as subscribed so nothing is ever lost on upgrade
-                if (custom.subscribed === undefined) custom.subscribed = true;
+                // Keep explicit favorite flag untouched (never auto-star on upgrade/reload!)
+                custom.subscribed = undefined;
                 mergedLayers.push(custom);
               }
             }
           } else {
-            mergedLayers = validSaved.map((c) => ({ ...c, subscribed: c.subscribed ?? true }));
+            mergedLayers = validSaved.map((c) => ({ ...c, subscribed: undefined }));
           }
           if (mergedLayers.length > 0) {
             layers.splice(0, layers.length, ...mergedLayers);
@@ -3846,11 +3956,26 @@ async function bootstrap(): Promise<void> {
         renderInspector(bootPreferredPt);
       }
     } catch (err) {
-      nodeStatus.textContent = "Node: WS/Delegate error";
-      nodeStatus.className = "pill warn";
-      freenetIdentityStatus.textContent = "Identity: delegate unavailable (session-only)";
+      setNodeStatusUi("Node: WS/Delegate error (tap)", "warn");
+      freenetIdentityStatus.textContent = "Identity: delegate unavailable (retrying…)";
       updatePersistenceNotice();
-      freenetSyncStatus.textContent = `WS / Delegate init failed: ${(err as Error).message}`;
+      freenetSyncStatus.textContent = `WS / Delegate init failed: ${(err as Error).message} — retrying automatically…`;
+      // Resilient mobile boot retry: if the phone node is still restarting, keep retrying automatically!
+      if (freenetWs && delegateRetryTimer === null) {
+        const delay = delegateRetryDelayMs;
+        delegateRetryDelayMs = Math.min(15_000, Math.round(delegateRetryDelayMs * 1.8));
+        delegateRetryTimer = window.setTimeout(() => {
+          delegateRetryTimer = null;
+          if (!freenetWs) return;
+          if (!freenetWs.connected) {
+            void freenetWs.forceReconnectNow();
+          } else if (!freenetWs.delegateReady) {
+            void initAndRestoreDelegate();
+          }
+        }, delay);
+      }
+    } finally {
+      delegateInitInFlight = false;
     }
   }
 
@@ -3858,8 +3983,7 @@ async function bootstrap(): Promise<void> {
   nodeStatus.title = nodeProbe.detail;
   if (nodeProbe.mode === "gateway_reachable" && nodeProbe.wsUrl && wasm) {
     if (!nodeProbe.webappId) {
-      nodeStatus.textContent = "Node: missing webappId";
-      nodeStatus.className = "pill warn";
+      setNodeStatusUi("Node: missing webappId", "warn");
       freenetSyncStatus.textContent =
         "Freenet node reachable, but WebContainer ContractInstanceId (webappId) could not be resolved.";
     } else {
@@ -3892,8 +4016,7 @@ async function bootstrap(): Promise<void> {
           }
         },
         (reason) => {
-          nodeStatus.textContent = "Node: WS reconnecting…";
-          nodeStatus.className = "pill warn";
+          setNodeStatusUi("Node: WS reconnecting…", "warn");
           updatePersistenceNotice();
           freenetSyncStatus.textContent = `Freenet WebSocket disconnected (${reason}).`;
         },
@@ -3903,10 +4026,49 @@ async function bootstrap(): Promise<void> {
         }
       );
       await initAndRestoreDelegate();
+
+      // Mobile wake / zombie-socket resilience: immediately wake up & verify socket when tab resumes or network returns!
+      let wakeCheckAt = 0;
+      const checkAndResumeNodeConnection = async (): Promise<void> => {
+        if (!freenetWs) return;
+        const now = Date.now();
+        if (now - wakeCheckAt < 1200) return;
+        wakeCheckAt = now;
+        if (!freenetWs.connected) {
+          setNodeStatusUi("Node: reconnecting…", "warn");
+          await freenetWs.forceReconnectNow();
+          return;
+        }
+        if (!freenetWs.delegateReady) {
+          await initAndRestoreDelegate();
+          return;
+        }
+        const alive = await freenetWs.verifyConnectionAlive(3_000);
+        if (!alive) {
+          setNodeStatusUi("Node: WS reconnecting…", "warn");
+          await freenetWs.forceReconnectNow();
+        }
+      };
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") {
+          void checkAndResumeNodeConnection();
+        }
+      });
+      window.addEventListener("online", () => {
+        void checkAndResumeNodeConnection();
+      });
+      window.addEventListener("focus", () => {
+        void checkAndResumeNodeConnection();
+      });
+      nodeStatus.addEventListener("click", async () => {
+        if (!freenetWs) return;
+        setNodeStatusUi("Node: reconnecting…", "warn");
+        freenetSyncStatus.textContent = "Manual reconnect requested — reconnecting to Freenet node…";
+        await freenetWs.forceReconnectNow();
+      });
     }
   } else {
-    nodeStatus.textContent = "Node: Offline preview";
-    nodeStatus.className = "pill";
+    setNodeStatusUi("Node: Offline preview", "idle");
     freenetIdentityStatus.textContent = storageWritable
       ? "Identity: offline localStorage preview"
       : "Identity: ephemeral session-only preview";
@@ -4137,7 +4299,6 @@ async function bootstrap(): Promise<void> {
       });
       layer.layerId = res.layerIdHex;
       layer.ownerPk = res.creatorPkHex;
-      layer.subscribed = true;
       layer.genesisPointPowFloorQ8 = layer.genesisPointPowFloorQ8 ?? layer.pointPowFloorQ8;
       layer.freenetLayerContractId = res.contractId;
       layer.freenetLayerKeyHex = res.contractKeyHex;

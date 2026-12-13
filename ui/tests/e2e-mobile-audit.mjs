@@ -188,9 +188,15 @@ async function main() {
     }
     console.log(`[mobile-audit] Layer Explorer on 390x844 + Unhide 1 -> Hidden (6), Restore All -> Hidden (0) OK!`);
 
-    // 7. Layer Hub Pins toggle (#31): verify 🌐 button works on 390x844 with zero overlap!
-    await root.locator("#btn-sheet-close").click();
-    await page.waitForTimeout(250);
+    // 7. Tap-on-map closes open mobile bottom-sheet automatically (#36) + Layer Hub Pins toggle (#31) + GPS confirmation modal (#36)
+    await root.locator("#map-canvas").click({ position: { x: 250, y: 160 } });
+    await page.waitForTimeout(300);
+    const sheetStillOpen = await root.locator("#sidebar").evaluate((el) => el.classList.contains("open"));
+    if (sheetStillOpen) {
+      throw new Error("Expected tapping the map to automatically close the open mobile bottom sheet!");
+    }
+    console.log(`[mobile-audit] Tap-on-map auto-closed mobile bottom sheet cleanly!`);
+
     await root.locator("#btn-toggle-hubs").click();
     await page.waitForTimeout(200);
     const hubActive = await root.locator("#btn-toggle-hubs").evaluate((el) => el.classList.contains("hub-active"));
@@ -199,6 +205,16 @@ async function main() {
     }
     await root.locator("#btn-toggle-hubs").click();
     console.log(`[mobile-audit] Layer Hub Pins toggle (#31) verified cleanly at 390x844!`);
+
+    await root.locator("#btn-gps-open").click();
+    await page.waitForTimeout(200);
+    const gpsBox = await root.locator("#gps-modal .modal-card").boundingBox();
+    const gpsHelpCount = await root.locator('#gps-modal button.help-btn[data-help-topic="gps-privacy"]').count();
+    if (!gpsBox || gpsBox.width > 390 || gpsBox.height > 844 || gpsHelpCount !== 1) {
+      throw new Error(`GPS confirmation modal issue on 390x844: box=${JSON.stringify(gpsBox)}, helpCount=${gpsHelpCount}`);
+    }
+    await root.locator("#btn-gps-close").click();
+    console.log(`[mobile-audit] Map GPS confirmation modal + (i) help popover verified cleanly at 390x844!`);
 
     if (consoleErrors.length > 0) throw new Error(`Console errors: ${consoleErrors.join(" | ")}`);
     if (pageErrors.length > 0) throw new Error(`Page errors: ${pageErrors.join(" | ")}`);

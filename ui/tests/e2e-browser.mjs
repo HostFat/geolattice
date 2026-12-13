@@ -89,9 +89,9 @@ async function main() {
     );
     console.log("[e2e-browser] OK: WASM loaded & Live Freenet node reachable");
 
-    // 2. GPS opt-in MUST be unchecked by default
-    const gpsChecked = await page.locator("#gps-opt-in").isChecked();
-    if (gpsChecked) throw new Error("GPS opt-in must be false by default!");
+    // 2. GPS opt-in MUST be disabled by default
+    const gpsActive = await page.locator("#btn-gps-open").evaluate((el) => el.classList.contains("gps-active"));
+    if (gpsActive) throw new Error("GPS opt-in must be false by default!");
 
     // 3. PQ EXIF self-test in browser WASM
     await page.click("#btn-pq-test");

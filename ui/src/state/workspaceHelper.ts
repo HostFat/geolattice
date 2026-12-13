@@ -34,18 +34,9 @@ export function isValidCivicLayer(x: unknown): x is CivicLayer {
   );
 }
 
-export function isLayerSubscribedOrOwned(
-  layer: CivicLayer,
-  identityPk: string | null,
-  defaultDemoIds: Set<string>
-): boolean {
-  if (layer.subscribed === false && !layer.favorite) return false;
-  if (layer.subscribed === true || layer.favorite === true) return true;
-  if (identityPk && layer.ownerPk === identityPk) return true;
-  if (defaultDemoIds.has(layer.layerId)) return false;
-  if (layer.discoveredFromLdi) return false;
-  // User-created local/forked/published layers default to subscribed unless explicitly unstarred
-  return true;
+/** Strictly explicit user favorite (`★`): NEVER auto-enabled by ownership, LDI, or publishing. */
+export function isLayerFavorite(layer: CivicLayer): boolean {
+  return layer.favorite === true;
 }
 
 export function shouldPersistLayerInDelegate(
@@ -59,8 +50,7 @@ export function shouldPersistLayerInDelegate(
     const isUnmodifiedDemo =
       compactForDelegate &&
       !layer.freenetLayerContractId &&
-      !layer.favorite &&
-      !layer.subscribed &&
+      layer.favorite !== true &&
       !layer.raidPowEpoch &&
       (layer.modEvents?.length ?? 0) <= 3 &&
       (layer.overlayNotes?.length ?? 0) === 0 &&
@@ -69,20 +59,20 @@ export function shouldPersistLayerInDelegate(
     return !isUnmodifiedDemo;
   }
   if (!compactForDelegate) return true;
-  // Explicitly unsubscribed on-chain layers don't need to occupy the 128 KiB delegate slot (still discoverable via LDI)
-  if (layer.subscribed === false && !layer.favorite && layer.freenetLayerContractId) {
+  // Explicitly starred Favorites ★ are always persisted
+  if (layer.favorite === true) return true;
+  // Unpublished local layers / forks are always persisted so drafts are never lost
+  if (!layer.freenetLayerContractId && !layer.discoveredFromLdi) return true;
+  // Owned published layers stay in workspace cache unless explicitly unstarred (`favorite === false`),
+  // WITHOUT ever turning on the `★` favorite flag!
+  if (layer.favorite === false && layer.freenetLayerContractId) {
     return false;
   }
-  // Ephemeral LDI layers never bloat the 128 KiB delegate slot unless subscribed/owned!
-  if (
-    layer.discoveredFromLdi &&
-    !layer.subscribed &&
-    !layer.favorite &&
-    (!identityPk || layer.ownerPk !== identityPk)
-  ) {
-    return false;
+  if (identityPk && layer.ownerPk === identityPk) {
+    return true;
   }
-  return true;
+  // Ephemeral LDI layers stay in RAM unless explicitly starred!
+  return false;
 }
 
 export function buildCompactWorkspacePayload(opts: {
@@ -122,7 +112,7 @@ export function buildCompactWorkspacePayload(opts: {
         pqEntries.length > 6 ? Object.fromEntries(pqEntries.slice(-6)) : rest.pqExifEnvelopes;
       compactLayers.push({
         ...rest,
-        subscribed: rest.subscribed ?? true,
+        subscribed: undefined,
         points: stripHeaders(
           hasLiveBuckets ? rest.points.filter((p) => !p.tags.includes("freenet-p2p")) : rest.points
         ),

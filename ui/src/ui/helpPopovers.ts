@@ -36,8 +36,8 @@ export const HELP_TOPICS: Record<string, HelpTopic> = {
   "gps-privacy": {
     title: "Opt-in GPS Privacy",
     scope: "Local Only",
-    body: "Disabled by default — the browser never requests your location unless you enable this checkbox. Coordinates are rounded locally before touching any form or contract.",
-    tip: "Use 'Neighborhood (~1 km)' or 'Block (~100 m)' when reporting sensitive locations.",
+    body: "Disabled by default — the browser never requests your location until you open the map ⌖ GPS button and confirm. Coordinates are rounded locally before centering the map or filling any form, and the zoom level adapts automatically to your chosen precision.",
+    tip: "Use 'Neighborhood (~1.1 km)' or 'Block (~110 m)' when reporting sensitive locations.",
   },
   "inspector": {
     title: "Feature Inspector & Signals",
@@ -94,10 +94,10 @@ export const HELP_TOPICS: Record<string, HelpTopic> = {
     tip: "Use Light + Res2 for fast civic points; choose Heavy for detailed reports, multi-megabyte PDFs/audio, event videos, or points that need follow-up revisions.",
   },
   "layer-explorer": {
-    title: "Layer Explorer & Subscribed Split",
+    title: "Layer Explorer & Explicit Favorites",
     scope: "Freenet + Local",
-    body: "Browsing the Network LDI directory stays in RAM so the 128 KiB user-delegate slot never fills up with ephemeral layers. Only your own layers, forks, and starred (★ Subscribed) layers are persisted durably.",
-    tip: "Use 'In This Area' + 'Search this area' on the map to discover layers geographically as you pan around the world.",
+    body: "Browsing the Network LDI directory stays in RAM so the 128 KiB user-delegate slot never fills up. Favorites ★ are strictly explicit — a layer only becomes a favorite when you click its star (never automatically).",
+    tip: "Use 'In Area' + 'Search this area' on the map to discover layers geographically, and use the 'Mine' filter chip to view layers you own.",
   },
 };
 

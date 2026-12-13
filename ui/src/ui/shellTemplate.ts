@@ -25,10 +25,10 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <span id="nearby-layers-badge" class="nearby-badge" style="display:none;"></span>
             <span class="layer-picker-caret">▾</span>
           </button>
-          <button id="btn-fav-layer" title="Subscribe ★ (persist in user-delegate)">☆</button>
+          <button id="btn-fav-layer" title="Pin to Favorites ★">☆</button>
           <button id="btn-new-layer-open" class="primary">+ New</button>
           <button id="btn-panel-toggle" class="mobile-only">☰ Panel</button>
-          <span id="node-status" class="pill hide-mobile">Node: checking…</span>
+          <button type="button" id="node-status" class="pill hide-mobile node-status-btn" title="Freenet node status — click to reconnect">Node: checking…</button>
           <button id="btn-about-open" class="pill hide-mobile" style="cursor:pointer;">About</button>
         </div>
 
@@ -36,12 +36,43 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
           <div class="zoom-controls">
             <button id="zoom-in" title="Zoom in">+</button>
             <button id="zoom-out" title="Zoom out">−</button>
-            <button id="reset-view" title="Center on active layer">◎</button>
+            <button id="reset-view" title="Center map on active layer">⌂</button>
             <button type="button" id="btn-toggle-hubs" title="Toggle spatial Layer Hub Pins on map (auto-enabled when zoomed out <= z7)">🌐</button>
+            <button type="button" id="btn-gps-open" title="Opt-in GPS Privacy (disabled by default)">⌖</button>
           </div>
           <button type="button" id="btn-search-this-area" class="search-area-btn" style="display:none;" title="Query Freenet LDI layers in this map area">
             🔍 Search this area
           </button>
+        </div>
+      </div>
+
+      <!-- OPT-IN GPS CONFIRMATION & PRECISION MODAL -->
+      <div id="gps-modal" class="modal-backdrop">
+        <div class="card modal-card" style="max-width:420px;">
+          <div class="row" style="margin-bottom:6px;">
+            <div style="display:flex;align-items:center;gap:6px;">
+              <h3 style="margin:0;">GPS Privacy (Opt-In)</h3>
+              ${helpIconHtml("gps-privacy")}
+            </div>
+            <button type="button" id="btn-gps-close">Close ✕</button>
+          </div>
+          <p class="muted" style="margin:0 0 8px 0;">
+            GPS is <strong>disabled by default</strong>. Choose your privacy precision below before allowing the browser to read your location — coordinates are rounded locally before centering the map or filling any form.
+          </p>
+          <div class="row">
+            <label for="gps-mode" class="mono" style="white-space:nowrap;">Precision:</label>
+            <select id="gps-mode" style="flex:1;">
+              <option value="district_11km">${GPS_ROUNDING_SPECS.district_11km.label}</option>
+              <option value="neighborhood_1km" selected>${GPS_ROUNDING_SPECS.neighborhood_1km.label}</option>
+              <option value="block_100m">${GPS_ROUNDING_SPECS.block_100m.label}</option>
+              <option value="exact">${GPS_ROUNDING_SPECS.exact.label}</option>
+            </select>
+          </div>
+          <div class="row" style="margin-top:8px;">
+            <button type="button" id="btn-gps-disable" style="display:none;">Turn Off GPS</button>
+            <button type="button" id="btn-gps-confirm" class="primary" style="flex:1;">Enable GPS &amp; Center Map</button>
+          </div>
+          <div id="gps-output" class="mono" style="margin-top:4px;">GPS disabled — no navigator.geolocation requests made.</div>
         </div>
       </div>
 
@@ -64,7 +95,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
           </div>
           <div id="le-tabs" class="le-tabs">
             <button type="button" data-le-tab="area" class="active">In Area</button>
-            <button type="button" data-le-tab="subscribed">Subscribed ★</button>
+            <button type="button" data-le-tab="subscribed">Favorites ★</button>
             <button type="button" data-le-tab="global">Global</button>
             <button type="button" data-le-tab="network">Network</button>
             <button type="button" data-le-tab="samples">Samples</button>
@@ -339,26 +370,6 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               </div>
             </details>
             <div id="freenet-sync-status" class="mono" style="margin-top:4px;">Offline preview — open via Freenet gateway (or ?node=...) for live P2P sync.</div>
-          </section>
-
-          <section class="card" style="margin-top:10px;">
-            <div class="section-title-row">
-              <h3>GPS Privacy (Opt-In)</h3>
-              ${helpIconHtml("gps-privacy")}
-            </div>
-            <div class="row">
-              <label style="display:flex;align-items:center;gap:5px;white-space:nowrap;">
-                <input type="checkbox" id="gps-opt-in" />
-                GPS
-              </label>
-              <select id="gps-mode" style="flex:1;">
-                <option value="district_11km">${GPS_ROUNDING_SPECS.district_11km.label}</option>
-                <option value="neighborhood_1km" selected>${GPS_ROUNDING_SPECS.neighborhood_1km.label}</option>
-                <option value="block_100m">${GPS_ROUNDING_SPECS.block_100m.label}</option>
-                <option value="exact">${GPS_ROUNDING_SPECS.exact.label}</option>
-              </select>
-            </div>
-            <div id="gps-output" class="mono">GPS disabled — no navigator.geolocation requests made.</div>
           </section>
         </div>
 

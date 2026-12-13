@@ -14,36 +14,41 @@ export interface GpsRoundingSpec {
   decimals: number;
   radiusMeters: number;
   coarseTag: string;
+  recommendedZoom: number;
 }
 
 export const GPS_ROUNDING_SPECS: Record<GpsRoundingMode, GpsRoundingSpec> = {
   exact: {
     mode: "exact",
-    label: "Exact (~1 m, 5 dec)",
+    label: "Exact (~1 m, 5 dec · z15.5)",
     decimals: 5,
     radiusMeters: 2,
     coarseTag: "H3-r10",
+    recommendedZoom: 15.5,
   },
   block_100m: {
     mode: "block_100m",
-    label: "Block (~110 m, 3 dec)",
+    label: "Block (~110 m, 3 dec · z14.5)",
     decimals: 3,
     radiusMeters: 110,
     coarseTag: "H3-r8",
+    recommendedZoom: 14.5,
   },
   neighborhood_1km: {
     mode: "neighborhood_1km",
-    label: "Neighborhood (~1.1 km, 2 dec)",
+    label: "Neighborhood (~1.1 km, 2 dec · z12.5)",
     decimals: 2,
     radiusMeters: 1110,
     coarseTag: "H3-r6",
+    recommendedZoom: 12.5,
   },
   district_11km: {
     mode: "district_11km",
-    label: "District (~11 km, 1 dec)",
+    label: "District (~11 km, 1 dec · z10)",
     decimals: 1,
     radiusMeters: 11100,
     coarseTag: "H3-r4",
+    recommendedZoom: 10.0,
   },
 };
 

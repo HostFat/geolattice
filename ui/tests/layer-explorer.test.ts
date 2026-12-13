@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createInitialLayers, DEMO_NOW_TS } from "../src/state/sampleData";
-import { buildCompactWorkspacePayload, shouldPersistLayerInDelegate } from "../src/state/workspaceHelper";
+import { buildCompactWorkspacePayload, isLayerFavorite, shouldPersistLayerInDelegate } from "../src/state/workspaceHelper";
+import { GPS_ROUNDING_SPECS } from "../src/geo/gps";
 import { haversineKm, queryExplorerLayers } from "../src/ui/layerExplorer";
 import { clusterLayerHubs, formatHubLabel } from "../src/map/layerHubs";
 import { CivicLayer } from "../src/types/model";
@@ -42,8 +43,8 @@ describe("Scalable Layer Explorer & Delegate Split (#30)", () => {
     for (let i = 1; i <= 250; i++) {
       layers.push(makeSyntheticLdiLayer(i));
     }
-    // Star/subscribe 2 remote layers and own 1 layer
-    layers[demos.length + 3].subscribed = true;
+    // Star 2 remote layers explicitly and own 1 layer (without starring it!)
+    layers[demos.length + 3].favorite = true;
     layers[demos.length + 7].favorite = true;
     layers[demos.length + 12].ownerPk = myPk;
 
@@ -57,15 +58,16 @@ describe("Scalable Layer Explorer & Delegate Split (#30)", () => {
       compactForDelegate: true,
     });
 
-    // Out of 257 total layers in RAM, only the 3 subscribed/owned layers should be written to delegate!
+    // Out of 257 total layers in RAM, only the 2 Favorites + 1 owned layer are persisted in delegate!
     expect(payload.layers.length).toBe(3);
     expect(JSON.stringify(payload).length).toBeLessThan(8_000);
     expect(shouldPersistLayerInDelegate(layers[demos.length], myPk, demoIds, true)).toBe(false);
     expect(shouldPersistLayerInDelegate(layers[demos.length + 3], myPk, demoIds, true)).toBe(true);
     expect(shouldPersistLayerInDelegate(layers[demos.length + 12], myPk, demoIds, true)).toBe(true);
+    // Owned layer MUST NOT become a Favorite ★ automatically!
+    expect(isLayerFavorite(layers[demos.length + 12])).toBe(false);
 
-    // Explicitly unstarring a "Mine" (owned) layer must remove it from Subscribed ★ and delegate!
-    layers[demos.length + 12].subscribed = false;
+    // Explicitly unstarring a "Mine" (owned) layer keeps it non-favorite AND drops it from delegate!
     layers[demos.length + 12].favorite = false;
     expect(shouldPersistLayerInDelegate(layers[demos.length + 12], myPk, demoIds, true)).toBe(false);
     const afterUnstar = buildCompactWorkspacePayload({
@@ -89,7 +91,7 @@ describe("Scalable Layer Explorer & Delegate Split (#30)", () => {
     for (let i = 1; i <= 250; i++) {
       layers.push(makeSyntheticLdiLayer(i));
     }
-    layers[demos.length + 1].subscribed = true;
+    layers[demos.length + 1].favorite = true;
     layers[demos.length + 2].ownerPk = myPk;
     const hidden = new Set<string>([demos[demos.length - 1].layerId]);
 
@@ -115,7 +117,14 @@ describe("Scalable Layer Explorer & Delegate Split (#30)", () => {
     expect(networkPage.remaining).toBe(225);
     expect(networkPage.tabCounts.samples).toBe(demos.length - 1);
     expect(networkPage.tabCounts.hidden).toBe(1);
-    expect(networkPage.tabCounts.subscribed).toBe(2);
+    // Only the 1 explicitly starred layer appears in Favorites ★ (owned layer does NOT auto-star!)
+    expect(networkPage.tabCounts.subscribed).toBe(1);
+
+    // Precision-scaled GPS zoom sanity check
+    expect(GPS_ROUNDING_SPECS.district_11km.recommendedZoom).toBe(10.0);
+    expect(GPS_ROUNDING_SPECS.neighborhood_1km.recommendedZoom).toBe(12.5);
+    expect(GPS_ROUNDING_SPECS.block_100m.recommendedZoom).toBe(14.5);
+    expect(GPS_ROUNDING_SPECS.exact.recommendedZoom).toBe(15.5);
 
     const heavySearch = queryExplorerLayers({
       layers,

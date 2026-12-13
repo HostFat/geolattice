@@ -11,7 +11,7 @@ import {
   ensureLayerGovDefaults,
   evaluatePowSignalStatus,
 } from "../governance/zeroCreator";
-import { isLayerSubscribedOrOwned } from "../state/workspaceHelper";
+import { isLayerFavorite } from "../state/workspaceHelper";
 import { CivicLayer, Coord } from "../types/model";
 
 export type ExplorerTab = "area" | "subscribed" | "global" | "network" | "samples" | "hidden";
@@ -119,7 +119,7 @@ export function queryExplorerLayers(opts: {
     const isHidden = opts.hiddenLayerIds.has(layer.layerId);
     const isSample = opts.defaultDemoIds.has(layer.layerId) && !layer.freenetLayerContractId;
     const isMine = Boolean(opts.identityPk && layer.ownerPk === opts.identityPk);
-    const isSubscribed = isLayerSubscribedOrOwned(layer, opts.identityPk, opts.defaultDemoIds);
+    const isSubscribed = isLayerFavorite(layer);
     const inArea = isLayerInArea(layer, opts.mapCenter, opts.bounds);
     const distanceKm = layer.center ? haversineKm(layer.center, opts.mapCenter) : null;
     const evergreenScore = computeEvergreenVitality(layer);
@@ -308,9 +308,7 @@ export function createLayerExplorer(opts: {
 
     // Update topbar picker button label & nearby badge
     if (activeLayer && !hiddenSet.has(activeLayer.layerId)) {
-      const star = isLayerSubscribedOrOwned(activeLayer, opts.getIdentityPk(), opts.defaultDemoIds)
-        ? "★ "
-        : "";
+      const star = isLayerFavorite(activeLayer) ? "★ " : "";
       const tag = activeLayer.weightClass === "Heavy" ? " [H]" : "";
       btnLabel.textContent = `${star}${activeLayer.name}${tag}`;
       btnOpen.title = `${activeLayer.name} (${activeLayer.weightClass}) — Click to browse or switch layers`;
@@ -336,7 +334,7 @@ export function createLayerExplorer(opts: {
     // Update tab badges
     const tabLabels: Record<ExplorerTab, string> = {
       area: `In Area (${result.tabCounts.area})`,
-      subscribed: `Subscribed ★ (${result.tabCounts.subscribed})`,
+      subscribed: `Favorites ★ (${result.tabCounts.subscribed})`,
       global: `Global (${result.tabCounts.global})`,
       network: `Network (${result.tabCounts.network})`,
       samples: `Samples (${result.tabCounts.samples})`,
@@ -351,7 +349,7 @@ export function createLayerExplorer(opts: {
     // Only rebuild the card list when modal is open (zero DOM cost while browsing map!)
     if (modal.style.display !== "flex") return;
 
-    summaryEl.textContent = `Showing ${result.pageItems.length} of ${result.totalMatching} layer(s) · Delegate persists Subscribed/Owned only (${result.tabCounts.subscribed})`;
+    summaryEl.textContent = `Showing ${result.pageItems.length} of ${result.totalMatching} layer(s) · Explicit Favorites ★: ${result.tabCounts.subscribed}`;
 
     // Contextual batch actions for Samples / Hidden tabs
     if (activeTab === "samples" && result.tabCounts.samples > 0) {
@@ -375,7 +373,7 @@ export function createLayerExplorer(opts: {
         activeTab === "network" || activeTab === "area"
           ? "No layers match here yet. Pan the map and click 'Discover Here (LDI)' or '+ New' to create one."
           : activeTab === "subscribed"
-            ? "No subscribed layers yet. Star (★) any network layer or create your own."
+            ? "No Favorites yet. Click ☆ on any layer to pin it here."
             : activeTab === "hidden"
               ? "No locally hidden layers."
               : "No layers match your search/filter.";
@@ -404,7 +402,7 @@ export function createLayerExplorer(opts: {
                 : "";
           const subBtn = row.isHidden
             ? ""
-            : `<button type="button" class="le-act-btn ${row.isSubscribed ? "fav-active" : ""}" data-le-sub="${escHtml(row.layer.layerId)}" title="${row.isSubscribed ? "Subscribed (persisted in delegate) — click to unstar" : "Subscribe ★ (persist in delegate)"}">${row.isSubscribed ? "★" : "☆"}</button>`;
+            : `<button type="button" class="le-act-btn ${row.isSubscribed ? "fav-active" : ""}" data-le-sub="${escHtml(row.layer.layerId)}" title="${row.isSubscribed ? "Remove from Favorites ★" : "Add to Favorites ★"}">${row.isSubscribed ? "★" : "☆"}</button>`;
           const hideBtn = row.isHidden
             ? `<button type="button" class="le-act-btn primary" data-le-unhide="${escHtml(row.layer.layerId)}">Restore</button>`
             : `<button type="button" class="le-act-btn" data-le-hide="${escHtml(row.layer.layerId)}" title="Hide locally">Hide</button>`;
