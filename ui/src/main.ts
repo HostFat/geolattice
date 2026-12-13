@@ -141,6 +141,8 @@ async function bootstrap(): Promise<void> {
 
   const canvas = document.getElementById("map-canvas") as HTMLCanvasElement;
   const btnSearchThisArea = document.getElementById("btn-search-this-area") as HTMLButtonElement;
+  const btnToggleHubs = document.getElementById("btn-toggle-hubs") as HTMLButtonElement;
+  let forceShowHubs = false;
   const pqBundleBox = document.getElementById("pq-bundle-box") as HTMLInputElement;
   const wasmStatus = document.getElementById("wasm-status") as HTMLElement;
   const nodeStatus = document.getElementById("node-status") as HTMLElement;
@@ -289,7 +291,12 @@ async function bootstrap(): Promise<void> {
       } else if (draftVertices.length > 0) {
         mapInstance.setDraftGeometry(buildDraftGeometry());
       } else {
-        mapInstance.setDraftGeometry({ kind: "Point", coord: { ...draftCoord } });
+        // Pass active multi-vertex kind even with 0 vertices so Layer Hub Pins auto-suppress while drawing
+        mapInstance.setDraftGeometry(
+          draftGeomKind === "LineString"
+            ? { kind: "LineString", vertices: [], directed: draftDirected }
+            : { kind: "Polygon", outer: [] }
+        );
       }
     }
   }
@@ -908,11 +915,30 @@ async function bootstrap(): Promise<void> {
   }
   syncTimeMachineRangeForLayer(layers[activeLayerIdx]);
 
+  function syncMapLayerHubs(): void {
+    if (!mapInstance) return;
+    const activeId = layers[activeLayerIdx]?.layerId ?? null;
+    const hubs = layers
+      .filter((l) => !hiddenLayerIds.has(l.layerId) && l.center && l.ldiTier !== 0)
+      .map((l) => ({
+        layerId: l.layerId,
+        name: l.name,
+        center: l.center!,
+        areaKm2: l.areaKm2,
+        weightClass: l.weightClass,
+        isActive: l.layerId === activeId,
+        isSample: DEFAULT_DEMO_LAYER_IDS.has(l.layerId) && !l.freenetLayerContractId,
+      }));
+    mapInstance.setLayerHubs(hubs);
+    btnToggleHubs.classList.toggle("hub-active", forceShowHubs || mapInstance.isLayerHubsVisible());
+  }
+
   function rebuildLayerDropdown(): void {
     deduplicateLayersInPlace();
     ensureActiveLayerVisible();
     layers.forEach((l) => ensureLayerGovDefaults(l, cutoffTs));
     btnHiddenLayersOpen.textContent = `Hidden (${hiddenLayerIds.size})`;
+    syncMapLayerHubs();
     layerExplorer?.refresh();
   }
 
@@ -1551,6 +1577,7 @@ async function bootstrap(): Promise<void> {
         if (freenetWs?.connected && distFromLastSearch >= 25) {
           btnSearchThisArea.style.display = "inline-flex";
         }
+        btnToggleHubs.classList.toggle("hub-active", forceShowHubs || Boolean(mapInstance?.isLayerHubsVisible()));
         layerExplorer?.refresh();
 
         // Scalability (Bug D fix): lazy-sync newly intersecting viewport shards on pan/zoom for BOTH Light & Heavy!
@@ -1631,10 +1658,33 @@ async function bootstrap(): Promise<void> {
         }
         setDraftCoord(rounded);
       },
+      onSelectLayerHub: (cluster) => {
+        if (cluster.layers.length === 1) {
+          const idx = layers.findIndex((l) => l.layerId === cluster.layers[0].layerId);
+          if (idx >= 0) {
+            switchToLayer(idx);
+            return;
+          }
+        }
+        map.setViewport({
+          centerLat: cluster.center.lat,
+          centerLon: cluster.center.lon,
+          zoom: Math.max(map.getViewport().zoom, 9.5),
+        });
+        layerExplorer?.open("area");
+      },
     }
   );
   mapInstance = map;
   updateDraftGeometryUi();
+  btnToggleHubs.addEventListener("click", () => {
+    forceShowHubs = !forceShowHubs;
+    map.setForceShowLayerHubs(forceShowHubs);
+    btnToggleHubs.classList.toggle("hub-active", forceShowHubs || map.isLayerHubsVisible());
+    vitalityStatus.textContent = forceShowHubs
+      ? "Layer Hub Pins ON (tap any hub pin on the map to switch or explore that area)."
+      : "Layer Hub Pins auto mode (visible when zoomed out ≤ z7).";
+  });
 
   function refreshLayerView(): void {
     const layer = layers[activeLayerIdx];

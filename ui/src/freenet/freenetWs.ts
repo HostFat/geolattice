@@ -340,6 +340,17 @@ export class FreenetWsClient {
     });
   }
 
+  /**
+   * Freenet 0.2.16 PUT acknowledgement helper: on `PUT(subscribe: true)`, the node sometimes delivers
+   * `UpdateNotification(contract_id)` before/instead of `PutResponse` once stored & subscribed.
+   */
+  private isPutAck(m: Record<string, unknown>, contractId: string): boolean {
+    return (
+      (m.kind === "put_response" || m.kind === "update_notification") &&
+      m.contract_id === contractId
+    );
+  }
+
   /** Serialized RPC execution: guarantees zero waiter collisions across concurrent UI actions. */
   private sendFrameSerialized(
     frameHex: string,
@@ -691,7 +702,7 @@ export class FreenetWsClient {
     });
     const resp = await this.sendFrameSerialized(
       put.frame_hex,
-      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      (m) => this.isPutAck(m, put.contract_id),
       `put:layer:${put.contract_id.slice(0, 8)}`
     );
     return {
@@ -835,7 +846,7 @@ export class FreenetWsClient {
     });
     const resp = await this.sendFrameSerialized(
       put.frame_hex,
-      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      (m) => this.isPutAck(m, put.contract_id),
       `put:mod-filter:${put.contract_id.slice(0, 8)}`
     );
     return {
@@ -918,7 +929,7 @@ export class FreenetWsClient {
     });
     const resp = await this.sendFrameSerialized(
       put.frame_hex,
-      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      (m) => this.isPutAck(m, put.contract_id),
       `put:mod-note:${put.contract_id.slice(0, 8)}`
     );
     return {
@@ -1083,7 +1094,7 @@ export class FreenetWsClient {
     });
     const resp = await this.sendFrameSerialized(
       put.frame_hex,
-      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      (m) => this.isPutAck(m, put.contract_id),
       `put:redact:${put.contract_id.slice(0, 8)}`
     );
     return {
@@ -1224,7 +1235,7 @@ export class FreenetWsClient {
     });
     const resp = await this.sendFrameSerialized(
       put.frame_hex,
-      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      (m) => this.isPutAck(m, put.contract_id),
       `put:signal:${put.contract_id.slice(0, 8)}`
     );
     return {
@@ -1403,7 +1414,7 @@ export class FreenetWsClient {
     });
     const resp = await this.sendFrameSerialized(
       put.frame_hex,
-      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      (m) => this.isPutAck(m, put.contract_id),
       `put:succession-ack:${put.contract_id.slice(0, 8)}`
     );
     return {
@@ -1622,7 +1633,7 @@ export class FreenetWsClient {
     });
     const resp = await this.sendFrameSerialized(
       put.frame_hex,
-      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      (m) => this.isPutAck(m, put.contract_id),
       `put:join-fork:${put.contract_id.slice(0, 8)}`
     );
     return {
@@ -1761,7 +1772,7 @@ export class FreenetWsClient {
     });
     const resp = await this.sendFrameSerialized(
       put.frame_hex,
-      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      (m) => this.isPutAck(m, put.contract_id),
       `put:media-chunk:${put.contract_id.slice(0, 8)}`
     );
     return {
@@ -2090,7 +2101,7 @@ export class FreenetWsClient {
     });
     const resp = await this.sendFrameSerialized(
       put.frame_hex,
-      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      (m) => this.isPutAck(m, put.contract_id),
       `put:bucket:${put.contract_id.slice(0, 8)}`
     );
     return {
@@ -2597,7 +2608,7 @@ export class FreenetWsClient {
     });
     const resp = await this.sendFrameSerialized(
       put.frame_hex,
-      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      (m) => this.isPutAck(m, put.contract_id),
       `put:shard-manifest:${put.contract_id.slice(0, 8)}`
     );
     return {
@@ -2708,7 +2719,7 @@ export class FreenetWsClient {
     });
     const resp = await this.sendFrameSerialized(
       put.frame_hex,
-      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      (m) => this.isPutAck(m, put.contract_id),
       `put:ldi:${put.contract_id.slice(0, 8)}`
     );
     return {
@@ -2865,7 +2876,7 @@ export class FreenetWsClient {
     });
     const resp = await this.sendFrameSerialized(
       put.frame_hex,
-      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      (m) => this.isPutAck(m, put.contract_id),
       `put:pow-signal:${put.contract_id.slice(0, 8)}`
     );
     return {
@@ -3010,7 +3021,7 @@ export class FreenetWsClient {
     });
     const resp = await this.sendFrameSerialized(
       put.frame_hex,
-      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      (m) => this.isPutAck(m, put.contract_id),
       `put:media-manifest:${put.contract_id.slice(0, 8)}`
     );
     return {
@@ -3259,7 +3270,7 @@ export class FreenetWsClient {
     });
     const respHeavy = await this.sendFrameSerialized(
       putHeavy.frame_hex,
-      (m) => m.kind === "put_response" && m.contract_id === putHeavy.contract_id,
+      (m) => this.isPutAck(m, putHeavy.contract_id),
       `put:point-heavy:${putHeavy.contract_id.slice(0, 8)}`
     );
 
@@ -3311,7 +3322,7 @@ export class FreenetWsClient {
       });
       const respTile = await this.sendFrameSerialized(
         putTile.frame_hex,
-        (m) => m.kind === "put_response" && m.contract_id === putTile.contract_id,
+        (m) => this.isPutAck(m, putTile.contract_id),
         `put:tile-index:${putTile.contract_id.slice(0, 8)}`
       );
       tileContractId = String(respTile.contract_id ?? putTile.contract_id);

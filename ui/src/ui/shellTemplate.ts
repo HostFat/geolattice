@@ -37,6 +37,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <button id="zoom-in" title="Zoom in">+</button>
             <button id="zoom-out" title="Zoom out">−</button>
             <button id="reset-view" title="Center on active layer">◎</button>
+            <button type="button" id="btn-toggle-hubs" title="Toggle spatial Layer Hub Pins on map (auto-enabled when zoomed out <= z7)">🌐</button>
           </div>
           <button type="button" id="btn-search-this-area" class="search-area-btn" style="display:none;" title="Query Freenet LDI layers in this map area">
             🔍 Search this area

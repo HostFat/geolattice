@@ -13,6 +13,13 @@ import { RoundedGpsReading } from "../geo/gps";
 import { aggregateForZoom, CLUSTER_ZOOM_THRESHOLD, MapRenderItem } from "./aggregation";
 import { OFFLINE_LANDMASSES, REFERENCE_CITIES } from "./basemapData";
 import { GlMapRing, GlWorldMap, loadOfflineWorldMap } from "./glmapLoader";
+import {
+  clusterLayerHubs,
+  formatHubLabel,
+  LAYER_HUB_AUTO_ZOOM_MAX,
+  LayerHubCluster,
+  LayerHubInput,
+} from "./layerHubs";
 import { CivicPoint, Coord, PointGeometry, PROVENANCE_COLORS } from "../types/model";
 
 export interface MapViewport {
@@ -25,6 +32,7 @@ export interface MapCallbacks {
   onSelectPoint: (pt: CivicPoint | null) => void;
   onViewportChange: (vp: MapViewport, renderedCount: number, clusterCount: number) => void;
   onMapClickCoord: (coord: Coord) => void;
+  onSelectLayerHub?: (cluster: LayerHubCluster) => void;
 }
 
 const TILE_SIZE = 256;
@@ -88,6 +96,10 @@ export class OfflineVectorMap {
   private worldMap: GlWorldMap | null = null;
   private hoverCoord: Coord | null = null;
   private draftGeometry: PointGeometry | null = null;
+  private layerHubs: LayerHubInput[] = [];
+  private forceShowLayerHubs = false;
+  private suppressLayerHubs = false;
+  private lastHubClusters: LayerHubCluster[] = [];
 
   private dragging = false;
   private dragMoved = false;
@@ -123,7 +135,23 @@ export class OfflineVectorMap {
 
   setDraftGeometry(draft: PointGeometry | null): void {
     this.draftGeometry = draft;
+    this.suppressLayerHubs = Boolean(draft && (draft.kind === "LineString" || draft.kind === "Polygon"));
     this.render();
+  }
+
+  setLayerHubs(hubs: LayerHubInput[]): void {
+    this.layerHubs = hubs;
+    this.render();
+  }
+
+  setForceShowLayerHubs(enabled: boolean): void {
+    this.forceShowLayerHubs = enabled;
+    this.render();
+  }
+
+  isLayerHubsVisible(): boolean {
+    if (this.suppressLayerHubs || this.layerHubs.length === 0) return false;
+    return this.forceShowLayerHubs || this.vp.zoom <= LAYER_HUB_AUTO_ZOOM_MAX;
   }
 
   getVisibleBounds(marginDeg = 0.25): { minLat: number; maxLat: number; minLon: number; maxLon: number } {
@@ -511,10 +539,103 @@ export class OfflineVectorMap {
       this.drawDraftGeometry(w, h, this.draftGeometry);
     }
 
+    // 6c. Spatial Layer Hub Pins / footprints (auto at zoom <= 7 or when toggled ON; hidden while drawing Line/Polygon)
+    if (this.isLayerHubsVisible()) {
+      this.drawLayerHubs(w, h);
+    } else {
+      this.lastHubClusters = [];
+    }
+
     // 7. Dynamic metric scale bar + cursor coordinates (positioned cleanly above Time Machine)
     this.drawScaleAndHud(w, h);
 
     this.callbacks.onViewportChange(this.getViewport(), this.lastItems.length, clusterCount);
+  }
+
+  private drawLayerHubs(w: number, h: number): void {
+    const ctx = this.ctx;
+    const clusters = clusterLayerHubs(
+      this.layerHubs,
+      (lon, lat) => this.project(lon, lat, w, h),
+      w,
+      h
+    );
+    this.lastHubClusters = clusters;
+
+    ctx.save();
+    ctx.font = "600 11px system-ui, -apple-system, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    for (const c of clusters) {
+      const sx = c.screenX;
+      const sy = c.screenY;
+
+      // Subtle translucent footprint halo scaled by layer area
+      const metersPerPx =
+        (156543.03392 * Math.cos((c.center.lat * Math.PI) / 180)) / Math.pow(2, this.vp.zoom);
+      const radiusMeters = Math.sqrt(Math.max(1, c.maxAreaKm2) / Math.PI) * 1000;
+      const haloPx = Math.max(14, Math.min(54, radiusMeters / Math.max(1, metersPerPx)));
+
+      ctx.fillStyle = c.hasActive
+        ? "rgba(56, 189, 248, 0.14)"
+        : c.hasHeavy
+          ? "rgba(52, 211, 153, 0.14)"
+          : "rgba(167, 139, 250, 0.14)";
+      ctx.strokeStyle = c.hasActive
+        ? "rgba(56, 189, 248, 0.65)"
+        : c.hasHeavy
+          ? "rgba(52, 211, 153, 0.65)"
+          : "rgba(167, 139, 250, 0.65)";
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(sx, sy, haloPx, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Crisp rounded Hub Pin badge
+      const label = formatHubLabel(c);
+      const tw = ctx.measureText(label).width;
+      const padX = 9;
+      const pillW = Math.max(54, tw + padX * 2 + 12);
+      const pillH = 22;
+      const px = sx - pillW / 2;
+      const py = sy - pillH / 2;
+
+      ctx.fillStyle = c.hasActive ? "rgba(2, 132, 199, 0.94)" : "rgba(15, 23, 42, 0.92)";
+      ctx.strokeStyle = c.hasActive ? "#7dd3fc" : c.hasHeavy ? "#34d399" : "#a78bfa";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(px, py, pillW, pillH, 11);
+      ctx.fill();
+      ctx.stroke();
+
+      // Pin dot inside pill
+      ctx.fillStyle = c.hasActive ? "#f8fafc" : c.hasHeavy ? "#34d399" : "#c4b5fd";
+      ctx.beginPath();
+      ctx.arc(px + 10, sy, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = "#f8fafc";
+      ctx.fillText(label, sx + 5, sy + 0.5);
+
+      c.hitBox = { x1: px - 4, y1: py - 4, x2: px + pillW + 4, y2: py + pillH + 4 };
+    }
+    ctx.restore();
+  }
+
+  private hitTestLayerHub(x: number, y: number, extraPad = 0): LayerHubCluster | null {
+    if (!this.isLayerHubsVisible()) return null;
+    for (let i = this.lastHubClusters.length - 1; i >= 0; i--) {
+      const c = this.lastHubClusters[i];
+      const b = c.hitBox;
+      if (b && x >= b.x1 - extraPad && x <= b.x2 + extraPad && y >= b.y1 - extraPad && y <= b.y2 + extraPad) {
+        return c;
+      }
+    }
+    return null;
   }
 
   private drawDraftGeometry(w: number, h: number, draft: PointGeometry): void {
@@ -752,6 +873,13 @@ export class OfflineVectorMap {
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
 
+      // Hit-test Layer Hub Pins first when hubs are visible
+      const hitHub = this.hitTestLayerHub(x, y, 2);
+      if (hitHub && this.callbacks.onSelectLayerHub) {
+        this.callbacks.onSelectLayerHub(hitHub);
+        return;
+      }
+
       for (const item of this.lastItems) {
         const [ix, iy] = this.project(item.centroid.lon, item.centroid.lat, rect.width, rect.height);
         const dist = Math.hypot(x - ix, y - iy);
@@ -847,6 +975,11 @@ export class OfflineVectorMap {
             const rect = this.canvas.getBoundingClientRect();
             const x = t.clientX - rect.left;
             const y = t.clientY - rect.top;
+            const hitHub = this.hitTestLayerHub(x, y, 8);
+            if (hitHub && this.callbacks.onSelectLayerHub) {
+              this.callbacks.onSelectLayerHub(hitHub);
+              return;
+            }
             for (const item of this.lastItems) {
               const [ix, iy] = this.project(item.centroid.lon, item.centroid.lat, rect.width, rect.height);
               const dist = Math.hypot(x - ix, y - iy);

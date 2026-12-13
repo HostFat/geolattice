@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createInitialLayers, DEMO_NOW_TS } from "../src/state/sampleData";
 import { buildCompactWorkspacePayload, shouldPersistLayerInDelegate } from "../src/state/workspaceHelper";
 import { haversineKm, queryExplorerLayers } from "../src/ui/layerExplorer";
+import { clusterLayerHubs, formatHubLabel } from "../src/map/layerHubs";
 import { CivicLayer } from "../src/types/model";
 
 function makeSyntheticLdiLayer(idx: number, opts?: Partial<CivicLayer>): CivicLayer {
@@ -122,5 +123,23 @@ describe("Scalable Layer Explorer & Delegate Split (#30)", () => {
     const londonToParis = haversineKm({ lat: 51.5074, lon: -0.1278 }, { lat: 48.8566, lon: 2.3522 });
     expect(londonToParis).toBeGreaterThan(330);
     expect(londonToParis).toBeLessThan(360);
+  });
+
+  it("clusters nearby spatial Layer Hub Pins while keeping distant cities distinct (#31)", () => {
+    const hubs = [
+      { layerId: "a", name: "London — Cycleways", center: { lat: 51.5074, lon: -0.1278 }, areaKm2: 50, weightClass: "Light" as const, isActive: true, isSample: false },
+      { layerId: "b", name: "London — Parks", center: { lat: 51.515, lon: -0.11 }, areaKm2: 30, weightClass: "Heavy" as const, isActive: false, isSample: false },
+      { layerId: "c", name: "Paris — Seine", center: { lat: 48.8566, lon: 2.3522 }, areaKm2: 40, weightClass: "Light" as const, isActive: false, isSample: false },
+    ];
+    // Simple equirectangular projection at ~Europe scale
+    const project = (lon: number, lat: number): [number, number] => [400 + lon * 30, 300 - (lat - 50) * 30];
+    const clusters = clusterLayerHubs(hubs, project, 800, 600, 48);
+    expect(clusters.length).toBe(2);
+    const londonCluster = clusters.find((c) => c.layers.length === 2);
+    const parisCluster = clusters.find((c) => c.layers.length === 1);
+    expect(londonCluster?.hasActive).toBe(true);
+    expect(londonCluster?.hasHeavy).toBe(true);
+    expect(formatHubLabel(londonCluster!)).toBe("London · 2 layers");
+    expect(formatHubLabel(parisCluster!)).toBe("Paris");
   });
 });

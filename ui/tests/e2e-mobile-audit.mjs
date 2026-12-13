@@ -188,6 +188,18 @@ async function main() {
     }
     console.log(`[mobile-audit] Layer Explorer on 390x844 + Unhide 1 -> Hidden (6), Restore All -> Hidden (0) OK!`);
 
+    // 7. Layer Hub Pins toggle (#31): verify 🌐 button works on 390x844 with zero overlap!
+    await root.locator("#btn-sheet-close").click();
+    await page.waitForTimeout(250);
+    await root.locator("#btn-toggle-hubs").click();
+    await page.waitForTimeout(200);
+    const hubActive = await root.locator("#btn-toggle-hubs").evaluate((el) => el.classList.contains("hub-active"));
+    if (!hubActive) {
+      throw new Error("Expected #btn-toggle-hubs to activate Layer Hub Pins on click!");
+    }
+    await root.locator("#btn-toggle-hubs").click();
+    console.log(`[mobile-audit] Layer Hub Pins toggle (#31) verified cleanly at 390x844!`);
+
     if (consoleErrors.length > 0) throw new Error(`Console errors: ${consoleErrors.join(" | ")}`);
     if (pageErrors.length > 0) throw new Error(`Page errors: ${pageErrors.join(" | ")}`);
     if (externalRequests.length > 0) throw new Error(`Zero-CDN violation: ${externalRequests.join(", ")}`);

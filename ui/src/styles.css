@@ -468,6 +468,12 @@ button.fav-active {
   padding: 0;
 }
 
+.zoom-controls button.hub-active {
+  background: rgba(2, 132, 199, 0.92);
+  border-color: var(--accent);
+  color: #f8fafc;
+}
+
 .timemachine {
   position: absolute;
   left: 12px;
