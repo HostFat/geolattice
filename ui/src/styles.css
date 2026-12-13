@@ -460,6 +460,21 @@ button.fav-active {
   font-size: 11px;
 }
 
+.le-current-badge {
+  font-size: 11px;
+  padding: 2px 8px;
+  font-weight: 600;
+  cursor: default;
+}
+
+.le-discover-status {
+  margin: -2px 0 6px 0;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid var(--panel-border);
+}
+
 .zoom-controls button {
   width: 34px;
   height: 34px;

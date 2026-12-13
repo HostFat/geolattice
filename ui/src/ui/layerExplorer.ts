@@ -251,7 +251,7 @@ export function createLayerExplorer(opts: {
   onUnhideLayer: (layerId: string) => void;
   onHideAllSamples: () => void;
   onRestoreAllHidden: () => void;
-  onDiscoverHere: () => Promise<void>;
+  onDiscoverHere: () => Promise<{ status: string; discoveredCount: number; ok: boolean }>;
 }): LayerExplorerController {
   const modal = document.getElementById("layer-explorer-modal") as HTMLElement;
   const btnOpen = document.getElementById("btn-layer-explorer") as HTMLButtonElement;
@@ -267,6 +267,7 @@ export function createLayerExplorer(opts: {
   const batchActionsEl = document.getElementById("le-batch-actions") as HTMLElement;
   const btnMore = document.getElementById("btn-le-more") as HTMLButtonElement;
   const btnDiscover = document.getElementById("btn-le-discover") as HTMLButtonElement;
+  const discoverStatusEl = document.getElementById("le-discover-status") as HTMLElement;
   const btnHiddenOpen = document.getElementById("btn-hidden-layers-open") as HTMLButtonElement | null;
 
   let activeTab: ExplorerTab = "area";
@@ -407,7 +408,9 @@ export function createLayerExplorer(opts: {
             : `<button type="button" class="le-act-btn" data-le-hide="${escHtml(row.layer.layerId)}" title="Hide locally">Hide</button>`;
           const openBtn = row.isHidden
             ? ""
-            : `<button type="button" class="le-act-btn ${isActive ? "" : "primary"}" data-le-open="${row.index}">${isActive ? "Active" : "Open"}</button>`;
+            : isActive
+              ? `<span class="pill ok le-current-badge" title="Currently open on the map">✓ Current</span>`
+              : `<button type="button" class="le-act-btn primary" data-le-open="${row.index}">Open</button>`;
 
           return `<div class="le-card ${isActive ? "active" : ""}" data-explorer-layer-id="${escHtml(row.layer.layerId)}">
             <div class="le-card-top">
@@ -532,14 +535,25 @@ export function createLayerExplorer(opts: {
   });
 
   btnDiscover.addEventListener("click", async () => {
+    const c = opts.getMapCenter();
     btnDiscover.disabled = true;
-    const prev = btnDiscover.textContent;
-    btnDiscover.textContent = "Searching LDI…";
+    btnDiscover.textContent = "⏳ Searching…";
+    discoverStatusEl.style.display = "block";
+    discoverStatusEl.style.color = "var(--accent)";
+    discoverStatusEl.textContent = `Querying Freenet LDI shards near ${c.lat.toFixed(2)}, ${c.lon.toFixed(2)}…`;
     try {
-      await opts.onDiscoverHere();
+      const res = await opts.onDiscoverHere();
+      discoverStatusEl.style.color = res.ok ? "var(--emerald)" : "var(--amber)";
+      discoverStatusEl.textContent = res.status;
+      if (res.discoveredCount > 0 && (activeTab === "samples" || activeTab === "hidden")) {
+        activeTab = "network";
+      }
+    } catch (err) {
+      discoverStatusEl.style.color = "var(--rose)";
+      discoverStatusEl.textContent = `LDI search error: ${(err as Error).message}`;
     } finally {
       btnDiscover.disabled = false;
-      btnDiscover.textContent = prev || "Discover Here (LDI)";
+      btnDiscover.textContent = "Discover Here (LDI)";
       render();
     }
   });

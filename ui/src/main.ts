@@ -1853,12 +1853,22 @@ async function bootstrap(): Promise<void> {
     onHideAllSamples: () => hideAllDemoLayersLocally(),
     onRestoreAllHidden: () => restoreAllHiddenLayersLocally(),
     onDiscoverHere: async () => {
+      const vp = map.getViewport();
       if (!freenetWs?.connected) {
-        freenetSyncStatus.textContent = "Connect via live Freenet WebContainer first.";
-        return;
+        const msg = "Offline preview — open via Freenet node to query live LDI.";
+        freenetSyncStatus.textContent = msg;
+        vitalityStatus.textContent = msg;
+        return { status: msg, discoveredCount: 0, ok: false };
       }
       const res = await discoverFromFreenetLdi(false);
+      const netTotal = layers.filter((l) => !DEFAULT_DEMO_LAYER_IDS.has(l.layerId) && !hiddenLayerIds.has(l.layerId)).length;
+      const msg =
+        res.discoveredCount > 0
+          ? `✓ Found +${res.discoveredCount} new network layer(s) near ${vp.centerLat.toFixed(2)}, ${vp.centerLon.toFixed(2)} (${netTotal} in directory).`
+          : `✓ Checked LDI near ${vp.centerLat.toFixed(2)}, ${vp.centerLon.toFixed(2)}: no new layers here (${netTotal} known in directory).`;
       freenetSyncStatus.textContent = `LDI Discovery OK! +${res.discoveredCount} new network layer(s) in directory.`;
+      vitalityStatus.textContent = msg;
+      return { status: msg, discoveredCount: res.discoveredCount, ok: true };
     },
   });
   rebuildLayerDropdown();
@@ -3892,17 +3902,35 @@ async function bootstrap(): Promise<void> {
       : "Identity: ephemeral session-only preview";
   }
 
-  document.getElementById("btn-freenet-discover-ldi")?.addEventListener("click", async () => {
+  const btnDiscoverLdiSidebar = document.getElementById("btn-freenet-discover-ldi") as HTMLButtonElement | null;
+  btnDiscoverLdiSidebar?.addEventListener("click", async () => {
+    const vp = map.getViewport();
     if (!freenetWs?.connected) {
-      freenetSyncStatus.textContent = "Connect via live Freenet WebContainer first.";
+      const msg = "Offline preview — open via Freenet node to query live LDI.";
+      freenetSyncStatus.textContent = msg;
+      vitalityStatus.textContent = msg;
       return;
     }
-    freenetSyncStatus.textContent = "Discovering public layers & shards from Freenet LDI + ShardManifest…";
+    btnDiscoverLdiSidebar.disabled = true;
+    btnDiscoverLdiSidebar.textContent = "⏳ Searching…";
+    const startMsg = `Querying Freenet LDI near ${vp.centerLat.toFixed(2)}, ${vp.centerLon.toFixed(2)}…`;
+    freenetSyncStatus.textContent = startMsg;
+    vitalityStatus.textContent = startMsg;
     try {
       const res = await discoverFromFreenetLdi(true);
+      const netTotal = layers.filter((l) => !DEFAULT_DEMO_LAYER_IDS.has(l.layerId) && !hiddenLayerIds.has(l.layerId)).length;
       freenetSyncStatus.textContent = `LDI Discovery OK! +${res.discoveredCount} new network layer(s), ${res.syncedPoints} live point(s) synced across ShardManifest buckets.`;
+      vitalityStatus.textContent =
+        res.discoveredCount > 0
+          ? `✓ LDI near ${vp.centerLat.toFixed(2)}, ${vp.centerLon.toFixed(2)}: +${res.discoveredCount} new layer(s), ${res.syncedPoints} live pt(s) (${netTotal} in directory).`
+          : `✓ Checked LDI near ${vp.centerLat.toFixed(2)}, ${vp.centerLon.toFixed(2)}: no new layers here (${netTotal} in directory).`;
     } catch (err) {
-      freenetSyncStatus.textContent = `LDI discovery error: ${(err as Error).message}`;
+      const errMsg = `LDI discovery error: ${(err as Error).message}`;
+      freenetSyncStatus.textContent = errMsg;
+      vitalityStatus.textContent = errMsg;
+    } finally {
+      btnDiscoverLdiSidebar.disabled = false;
+      btnDiscoverLdiSidebar.textContent = "Discover Here (LDI)";
     }
   });
 

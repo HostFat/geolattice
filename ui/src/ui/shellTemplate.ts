@@ -54,10 +54,11 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               ${helpIconHtml("layer-explorer")}
             </div>
             <div style="display:flex;gap:6px;">
-              <button type="button" id="btn-le-discover" class="primary">Discover Here (LDI)</button>
+              <button type="button" id="btn-le-discover" title="Query Freenet LDI shards near the current map center & Global tier">Discover Here (LDI)</button>
               <button type="button" id="btn-le-close">Close ✕</button>
             </div>
           </div>
+          <div id="le-discover-status" class="mono le-discover-status" style="display:none;"></div>
           <div class="row" style="margin-bottom:6px;">
             <input type="text" id="le-search" placeholder="Search layers by title, description, layer ID, or owner pk…" />
           </div>

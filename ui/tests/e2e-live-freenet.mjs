@@ -589,10 +589,15 @@ async function main() {
     await root.locator("#draft-lon").dispatchEvent("change");
     await root.locator("#btn-pan-to-draft").click();
     await root.locator("#btn-freenet-discover-ldi").click();
-    await root.locator("#btn-freenet-discover-ldi").click();
     await root
       .locator("#freenet-sync-status")
       .filter({ hasText: /LDI Discovery OK! \+[1-9]/ })
+      .waitFor({ timeout: 35_000 });
+    // Second click after discovery finishes must cleanly report +0 new layers & zero duplicates
+    await root.locator("#btn-freenet-discover-ldi").click();
+    await root
+      .locator("#freenet-sync-status")
+      .filter({ hasText: /LDI Discovery OK! \+0/ })
       .waitFor({ timeout: 35_000 });
     console.log(`[live-freenet-e2e] User B LDI Discovery OK: ${await root.locator("#freenet-sync-status").textContent()}`);
 
@@ -756,7 +761,7 @@ async function main() {
     await root.locator('#le-tabs button[data-le-tab="subscribed"]').click();
     await root.locator("#le-search").fill(uniqueLayerName);
     await page.waitForTimeout(250);
-    await root.locator("#le-list .le-card button[data-le-open]").first().click();
+    await root.locator("#le-list .le-card [data-le-open]").first().click();
     await root.locator("img[data-live-media-img]").waitFor({ timeout: 25_000 });
 
     // Verify synced Countersigns: 1 & Disputes: 1 from SignalContract!
