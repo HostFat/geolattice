@@ -1,0 +1,33 @@
+[package]
+name = "geolattice-user-delegate"
+version = "0.3.0"
+edition = "2021"
+license = "LGPL-3.0-or-later"
+publish = false
+
+# Isolated workspace root: keeps its own Cargo.lock and target/ directory.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["freenet-main-delegate"]
+freenet-main-delegate = []
+trace = []
+
+[dependencies]
+blake3 = "=1.8.2"
+ciborium = "=0.2.2"
+ed25519-dalek = { version = "=2.1.1", default-features = false, features = ["fast"] }
+freenet-migrate = { version = "=0.8.0", default-features = false, features = ["delegate"] }
+freenet-stdlib = { version = "=0.12.3", features = ["contract"] }
+geolattice-common = { path = "../../common", features = ["pq-crypto"] }
+serde = { version = "=1.0.219", features = ["derive"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

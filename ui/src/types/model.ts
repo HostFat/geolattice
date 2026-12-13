@@ -1,0 +1,134 @@
+export type ProvenanceTier = 0 | 1 | 2 | 3 | 4;
+
+export const PROVENANCE_LABELS: Record<ProvenanceTier, string> = {
+  0: "Unverified Claim",
+  1: "Secondary Source",
+  2: "Direct Observation",
+  3: "Documentary Record",
+  4: "Hardware Attested",
+};
+
+export const PROVENANCE_COLORS: Record<ProvenanceTier, string> = {
+  0: "#94a3b8",
+  1: "#60a5fa",
+  2: "#34d399",
+  3: "#fbbf24",
+  4: "#a78bfa",
+};
+
+export interface Coord {
+  lat: number;
+  lon: number;
+}
+
+export type PointGeometry =
+  | { kind: "Point"; coord: Coord }
+  | { kind: "LineString"; vertices: Coord[]; directed: boolean }
+  | { kind: "Polygon"; outer: Coord[] };
+
+export interface CivicMediaAttachment {
+  blobHash: string;
+  kind: "Image" | "Audio" | "Video" | "Document";
+  sizeBytes: number;
+  coverHash?: string;
+  hasPqExif?: boolean;
+  hasC2pa?: boolean;
+  durationMs?: number;
+  denylistSeverity?: "soft" | "hard";
+}
+
+export interface CivicPoint {
+  pointId: string;
+  layerId: string;
+  authorPk: string;
+  authorLabel: string;
+  createdTs: number;
+  vocabCode: number;
+  categoryLabel: string;
+  provenance: ProvenanceTier;
+  isEvent: boolean;
+  geometry: PointGeometry;
+  bodyText: string;
+  tags: string[];
+  dagParents: string[];
+  countersigns: number;
+  disputes: number;
+  stillValidCount?: number;
+  media: CivicMediaAttachment[];
+}
+
+export type ModAction = "Hide" | "Unhide" | "PermanentIllegalMedia";
+
+export interface ModFilterEventItem {
+  rev: number;
+  declaredTs: number;
+  authorityPk: string;
+  targetPointId: string;
+  targetMediaHash?: string;
+  action: ModAction;
+  reason: string;
+}
+
+export interface CivicLayer {
+  layerId: string;
+  name: string;
+  description: string;
+  weightClass: "Light" | "Heavy";
+  ldiTier: 0 | 1 | 2 | 3; // 0=Global, 1=Res0, 2=Res1, 3=Res2
+  areaKm2: number;
+  pointPowFloorQ8: number;
+  ownerPk: string;
+  ownerCanaryTs: number;
+  ownerCanaryCadenceDays: number;
+  parentLayerId?: string;
+  parentSnapshotTips: string[];
+  recentArrivals: number;
+  center?: Coord;
+  defaultZoom?: number;
+  points: CivicPoint[];
+  modEvents: ModFilterEventItem[];
+  favorite?: boolean;
+  vitality?: {
+    layerVotes: number;
+    pointConfirmations: number;
+    favoritePings: number;
+    lastPingTs: number;
+  };
+  presidio?: {
+    epoch: number;
+    mediaInEpoch: number;
+    quarantineAfter: number;
+    freezeAfter: number;
+    safetyModQuorum: number;
+  };
+  raidPowEpoch?: number;
+  retiredMediaHashes?: string[];
+  overlayRedactions?: Array<{ pointId: string; phrases: string[] }>;
+  overlayNotes?: Array<{ pointId: string; note: string; actor: string }>;
+  powSignal?: {
+    deboostUnits: number;
+    defendUnits: number;
+    prevDeboostUnits: number;
+    prevDefendUnits: number;
+  };
+}
+
+export function toCoordE7(c: Coord): { lat_e7: number; lon_e7: number } {
+  return {
+    lat_e7: Math.round(c.lat * 1e7),
+    lon_e7: Math.round(c.lon * 1e7),
+  };
+}
+
+export function geometryCentroid(g: PointGeometry): Coord {
+  if (g.kind === "Point") return g.coord;
+  const pts = g.kind === "LineString" ? g.vertices : g.outer;
+  if (pts.length === 0) return { lat: 0, lon: 0 };
+  let lat = 0;
+  let lon = 0;
+  for (const p of pts) {
+    lat += p.lat;
+    lon += p.lon;
+  }
+  return { lat: lat / pts.length, lon: lon / pts.length };
+}

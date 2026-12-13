@@ -1,0 +1,207 @@
+# GeoLattice — Registry of Legacy WASM Generations (freenet-migrate)
+#
+# RULE (enforced before every deliberate contract/delegate WASM change):
+# Register the outgoing code_hash here BEFORE rebuilding and committing the
+# successor WASM. Never remove an entry that may still hold live user state.
+#
+# Schema matches `freenet-migrate` [[entry]] format.
+
+[[entry]]
+component = "user-delegate"
+generation = 1
+stdlib = "0.12.3"
+code_hash = "c6e4771b65175729137c9b4bb72237828128d9a8c823b3afceec16f77f1c4426"
+recorded_at = "2026-12-12"
+note = "Phase 1 v0.1 baseline Ed25519 custody + migrate export"
+
+[[entry]]
+component = "vocab"
+generation = 1
+stdlib = "0.12.3"
+code_hash = "1d9a2215ba9a5c386043b6a87596b2942a186b799e86a352cce80b1a58f10cc3"
+recorded_at = "2026-12-12"
+note = "Phase 2 v0.1 baseline"
+
+[[entry]]
+component = "maintainer-registry"
+generation = 1
+stdlib = "0.12.3"
+code_hash = "5e8f757f970c70b4b26224b28fb35b447b8b1de38c1f1dee91884e4db3b81e95"
+recorded_at = "2026-12-12"
+note = "Phase 2 v0.1 baseline"
+
+[[entry]]
+component = "deny-shard"
+generation = 1
+stdlib = "0.12.3"
+code_hash = "fb7bc8b55193f0d22e5aa3772ff8ff9748b9da7a8c9b8255ec592d653660305d"
+recorded_at = "2026-12-12"
+note = "Phase 2 v0.1 baseline"
+
+[[entry]]
+component = "layer"
+generation = 1
+stdlib = "0.12.3"
+code_hash = "0a8465dba67a511e2c5ff3f8296bdd2c26b7f585f7e9636713e5a1fbd8edb8fd"
+recorded_at = "2026-12-12"
+note = "Phase 4 v0.1 baseline — exercised in v0.1->v0.2 freenet-migrate test"
+
+[[entry]]
+component = "spatial-bucket"
+generation = 1
+stdlib = "0.12.3"
+code_hash = "7bbdd3fe5ecc83c0ae8cad98ab0498fbfd05eec31da457d03defb01c4331afc8"
+recorded_at = "2026-12-12"
+note = "Phase 4 v0.1 baseline"
+
+[[entry]]
+component = "shard-manifest"
+generation = 1
+stdlib = "0.12.3"
+code_hash = "64f42a09b0891bd1cf093c55e185edd0b2247a0ea9333b7e4619add1ec9eb9eb"
+recorded_at = "2026-12-12"
+note = "Phase 4 v0.1 baseline"
+
+[[entry]]
+component = "mod-filter"
+generation = 1
+stdlib = "0.12.3"
+code_hash = "f88af0caf49ba7fda5b6263e242938131132f92a80953609da99c10101e61b65"
+recorded_at = "2026-12-12"
+note = "Phase 4 v0.1 baseline"
+
+[[entry]]
+component = "signal"
+generation = 1
+stdlib = "0.12.3"
+code_hash = "c14f6a033bc4c581d2d4aa154be0d7dcd26d771ff80cd4d4d9c17d76a4960c4f"
+recorded_at = "2026-12-12"
+note = "Phase 4 v0.1 baseline"
+
+[[entry]]
+component = "ldi-announce"
+generation = 1
+stdlib = "0.12.3"
+code_hash = "abcba5a6dc642816258ca0b7ed95988991a80095e1e27121fa80b914a4c2239f"
+recorded_at = "2026-12-12"
+note = "Phase 5 v0.1 baseline — Strada A ownerless LDI (Global/r0/r1/r2) with mod-8 sharding"
+
+[[entry]]
+component = "ldi-refine"
+generation = 1
+stdlib = "0.12.3"
+code_hash = "c248f83144cd38accc580f57f49948f95579550c8afe8c775ee69498320ea8a9"
+recorded_at = "2026-12-12"
+note = "Phase 5 v0.1 baseline — r3 Refine-gating index"
+
+[[entry]]
+component = "join"
+generation = 1
+stdlib = "0.12.3"
+code_hash = "9fa1a4eed6b4b41ed99615a4b2c3878ecb678f965281cb1737b3fcd330af6d8c"
+recorded_at = "2026-12-12"
+note = "Phase 5 v0.1 baseline — Curated/OpenWithPow cross-layer Join + fork_notices"
+
+[[entry]]
+component = "user-delegate"
+generation = 2
+stdlib = "0.12.3"
+code_hash = "b58ac52c6404e6e98974fb53014bee33b5cd03b4d9e7e169d1b10c5cbf1b4f05"
+recorded_at = "2026-12-12"
+note = "Phase 6 v0.2 — adds hybrid PQ EXIF encryption (ML-KEM-768 + X25519 + XChaCha20-Poly1305) and unified geolattice: secret export"
+
+[[entry]]
+component = "point-heavy"
+generation = 1
+stdlib = "0.12.3"
+code_hash = "ea618ca1f43207a6c7df94fdd9f13eb40c174c8eca7cb164b5f9b38e81d46a0e"
+recorded_at = "2026-12-12"
+note = "Phase 6 v0.1 baseline — per-point Heavy contract + CoMod revisions + audio transcripts"
+
+[[entry]]
+component = "tile-index"
+generation = 1
+stdlib = "0.12.3"
+code_hash = "0ebc55371526a9036153d0508e3ed7156cb85389fd4af4f588ba1f4a2c2a7ece"
+recorded_at = "2026-12-12"
+note = "Phase 6 v0.1 baseline — compact TilePointSummary spatial index for Heavy layers"
+
+[[entry]]
+component = "media-manifest"
+generation = 1
+stdlib = "0.12.3"
+code_hash = "a0acd4abc41b02878c665546d24228effa9c3d16ee6a17f14b665d4fa9408529"
+recorded_at = "2026-12-12"
+note = "Phase 6 v0.1 baseline — content-addressed media manifest with SanitizedExif, PqExifEnvelope, C2PA sidecar"
+
+[[entry]]
+component = "media-chunk"
+generation = 1
+stdlib = "0.12.3"
+code_hash = "6fa699842067fb5614b2bca8930f61452071c052f5774998e98e808cdda2fdaf"
+recorded_at = "2026-12-12"
+note = "Phase 6 v0.1 baseline — immutable content-addressed chunk store (DataChunk/ModelChunk <=512KiB, C2paSidecar <=256KiB, CoverFrame <=64KiB)"
+
+[[entry]]
+component = "user-delegate"
+generation = 3
+stdlib = "0.12.3"
+code_hash = "8eca7d8b00d5b7ca3e528d4b0b610da66f5006af4fa02f1605c61ee2815dd021"
+recorded_at = "2026-12-12"
+note = "Phase 8 v0.3 — IndexedDelegateCtx avoids __frnt__delegate__list_secrets* host import; live-verified on Freenet 0.2.16 Wasmtime + compatible with 0.3+"
+
+[[entry]]
+component = "maintainer-registry"
+generation = 2
+stdlib = "0.12.3"
+code_hash = "f91fb099cef0001b8711c1dce158bc6733ddfb073be12d6db839cf33be04acea"
+recorded_at = "2026-12-13"
+note = "v0.2 — single unique operator key (no multisig): members.len() == 1, single-key signed rotation"
+
+[[entry]]
+component = "deny-shard"
+generation = 2
+stdlib = "0.12.3"
+code_hash = "0b6307f712f2c5a1f18aa021fdcd60eddcf4ceec128af51f810404d47cc32100"
+recorded_at = "2026-12-13"
+note = "v0.2 — legacy single-key denylist (retired in favor of Zero Global Creator Power per-layer safety)"
+
+[[entry]]
+component = "pow-signal"
+generation = 1
+stdlib = "0.12.3"
+code_hash = "11057b323f7734442caa827cf03b85141b50e02cb0378f774cc8c6f6ec31774a"
+recorded_at = "2026-12-13"
+note = "v0.1 — ownerless 72h epoch Deboost/Defend BLAKE3 PoW signal (Fora-inspired)"
+
+[[entry]]
+component = "media-chunk"
+generation = 2
+stdlib = "0.12.3"
+code_hash = "b85a51a9a14ed0d013995b1622c58364383c92a3ed01eaa685e2ffdb935a74ef"
+recorded_at = "2026-12-13"
+note = "v0.2 — per-layer Owner/SafetyMod physical media retirement tombstones (zero global creator key)"
+
+[[entry]]
+component = "layer"
+generation = 2
+stdlib = "0.12.3"
+code_hash = "ddca8390da4a30e110c93b517a8cdbdd190c9e24c2345004a276c7e7e33dfd32"
+recorded_at = "2026-12-13"
+note = "v0.2 — SafetyModDelegation, Presidio Epochs (auto-quarantine/freeze), and Raid Mode PoW epochs"
+
+[[entry]]
+component = "mod-filter"
+generation = 2
+stdlib = "0.12.3"
+code_hash = "80300237cf4069a659b8d8789c97c2010c4a31b79015424b46e3425ae8962557"
+recorded_at = "2026-12-13"
+note = "v0.2 — Community Soft Moderation Overlays (co-mod teams, partial text redactions, context ModNotes)"
+
+[[entry]]
+component = "ldi-announce"
+generation = 2
+stdlib = "0.12.3"
+code_hash = "73b3cd85a07a6bfe3a9aa8f7a00a882b74774e111e55b58c8ff73cc40b234007"
+recorded_at = "2026-12-13"
+note = "v0.2 — Evergreen LDI VitalityPings (LayerVote, PointStillValid, opt-in FavoritePing)"

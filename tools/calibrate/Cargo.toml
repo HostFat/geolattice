@@ -1,0 +1,8 @@
+[package]
+name = "geolattice-calibrate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+geolattice-common = { path = "../../common" }

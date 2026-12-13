@@ -1,0 +1,28 @@
+[package]
+name = "geolattice-maintainer-registry"
+version = "0.2.0"
+edition = "2021"
+license = "LGPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["freenet-main-contract"]
+freenet-main-contract = []
+trace = []
+
+[dependencies]
+freenet-stdlib = { version = "=0.12.3", features = ["contract"] }
+geolattice-common = { path = "../../common" }
+serde = { version = "=1.0.219", features = ["derive"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

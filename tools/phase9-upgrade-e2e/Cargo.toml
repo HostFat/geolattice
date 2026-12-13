@@ -1,0 +1,20 @@
+[package]
+name = "geolattice-phase9-upgrade-e2e"
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[dependencies]
+blake3 = "=1.8.2"
+freenet-migrate = { version = "=0.8.0", default-features = false, features = ["contract", "delegate"] }
+freenet-stdlib = { version = "=0.12.3", features = ["net"] }
+geolattice-common = { path = "../../common", features = ["pq-crypto"] }
+geolattice-deny-shard = { path = "../../contracts/deny-shard", default-features = false }
+geolattice-layer = { path = "../../contracts/layer", default-features = false }
+geolattice-maintainer-registry = { path = "../../contracts/maintainer-registry", default-features = false }
+geolattice-user-delegate = { path = "../../delegates/user-delegate", default-features = false }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+tokio-tungstenite = "=0.27.0"

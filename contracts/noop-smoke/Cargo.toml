@@ -1,0 +1,29 @@
+[package]
+name = "geolattice-noop-smoke"
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-3.0-or-later"
+publish = false
+
+# Isolated workspace root: keeps its own Cargo.lock and target/ directory.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["freenet-main-contract"]
+freenet-main-contract = []
+
+[dependencies]
+blake3 = "=1.8.2"
+ciborium = "=0.2.2"
+freenet-stdlib = { version = "=0.12.3", features = ["contract"] }
+serde = { version = "=1.0.219", features = ["derive"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

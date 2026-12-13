@@ -1,0 +1,17 @@
+[package]
+name = "geolattice-e2e-real-node"
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[dependencies]
+blake3 = "=1.8.2"
+freenet-stdlib = { version = "=0.12.3", features = ["net"] }
+geolattice-common = { path = "../../common", features = ["pq-crypto"] }
+geolattice-layer = { path = "../../contracts/layer", default-features = false }
+geolattice-spatial-bucket = { path = "../../contracts/spatial-bucket", default-features = false }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+tokio-tungstenite = "=0.27.0"

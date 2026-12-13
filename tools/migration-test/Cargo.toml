@@ -1,0 +1,16 @@
+[package]
+name = "geolattice-migration-test"
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[dependencies]
+blake3 = "=1.8.2"
+freenet-migrate = "=0.8.0"
+freenet-stdlib = { version = "=0.12.3", default-features = false }
+geolattice-common = { path = "../../common" }
+geolattice-layer = { path = "../../contracts/layer", default-features = false }
+serde = { version = "=1.0.219", features = ["derive"] }

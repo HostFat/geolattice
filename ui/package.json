@@ -1,0 +1,17 @@
+{
+  "name": "geolattice-ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "test": "vitest run",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "typescript": "5.7.3",
+    "vite": "6.2.0",
+    "vitest": "3.0.8"
+  }
+}

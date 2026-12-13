@@ -1,0 +1,765 @@
+/**
+ * Pure offline HTML5 Canvas Mercator Vector Map Renderer (z1.5–z16).
+ * - Renders vendored Natural Earth 50m offline world map (`world-ne50m.glmap`,
+ *   239 countries/territories, 373 lakes, 254 rivers, 650 cities, Public Domain)
+ *   with ZERO CDN and instant fallback while loading.
+ * - Includes horizontal world wrap, collision-free progressive labels,
+ *   dynamic metric scale bar, and live cursor coordinates.
+ * - Renders zoom-adaptive clusters (z < 9) and individual Point/LineString/Polygon
+ *   geometries (z >= 9) + GPS privacy rounding ring + selection highlight.
+ */
+
+import { RoundedGpsReading } from "../geo/gps";
+import { aggregateForZoom, CLUSTER_ZOOM_THRESHOLD, MapRenderItem } from "./aggregation";
+import { OFFLINE_LANDMASSES, REFERENCE_CITIES } from "./basemapData";
+import { GlMapRing, GlWorldMap, loadOfflineWorldMap } from "./glmapLoader";
+import { CivicPoint, Coord, PROVENANCE_COLORS } from "../types/model";
+
+export interface MapViewport {
+  centerLat: number;
+  centerLon: number;
+  zoom: number; // 1.5 .. 16
+}
+
+export interface MapCallbacks {
+  onSelectPoint: (pt: CivicPoint | null) => void;
+  onViewportChange: (vp: MapViewport, renderedCount: number, clusterCount: number) => void;
+  onMapClickCoord: (coord: Coord) => void;
+}
+
+const TILE_SIZE = 256;
+
+function clampLat(lat: number): number {
+  return Math.max(-85.0511, Math.min(85.0511, lat));
+}
+
+function wrapLon(lon: number): number {
+  let l = lon;
+  while (l > 180) l -= 360;
+  while (l < -180) l += 360;
+  return l;
+}
+
+function lonToWorldX(lon: number, zoom: number): number {
+  return ((lon + 180) / 360) * TILE_SIZE * Math.pow(2, zoom);
+}
+
+function latToWorldY(lat: number, zoom: number): number {
+  const rad = (clampLat(lat) * Math.PI) / 180;
+  const merc = Math.log(Math.tan(Math.PI / 4 + rad / 2));
+  return ((1 - merc / Math.PI) / 2) * TILE_SIZE * Math.pow(2, zoom);
+}
+
+function worldXToLon(wx: number, zoom: number): number {
+  return (wx / (TILE_SIZE * Math.pow(2, zoom))) * 360 - 180;
+}
+
+function worldYToLat(wy: number, zoom: number): number {
+  const n = Math.PI - (2 * Math.PI * wy) / (TILE_SIZE * Math.pow(2, zoom));
+  return (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+}
+
+interface LabelBox {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+function collides(boxes: LabelBox[], box: LabelBox): boolean {
+  for (let i = 0; i < boxes.length; i++) {
+    const b = boxes[i];
+    if (box.x1 < b.x2 && box.x2 > b.x1 && box.y1 < b.y2 && box.y2 > b.y1) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export class OfflineVectorMap {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly callbacks: MapCallbacks;
+  private vp: MapViewport;
+  private points: CivicPoint[] = [];
+  private selectedPointId: string | null = null;
+  private gpsReading: RoundedGpsReading | null = null;
+  private lastItems: MapRenderItem[] = [];
+  private worldMap: GlWorldMap | null = null;
+  private hoverCoord: Coord | null = null;
+
+  private dragging = false;
+  private dragMoved = false;
+  private lastMouseX = 0;
+  private lastMouseY = 0;
+  private pinchDist = 0;
+  private touchStartX = 0;
+  private touchStartY = 0;
+  private touchMoved = false;
+
+  constructor(canvas: HTMLCanvasElement, initial: MapViewport, callbacks: MapCallbacks) {
+    this.canvas = canvas;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("2D canvas context unavailable");
+    this.ctx = ctx;
+    this.vp = { ...initial };
+    this.callbacks = callbacks;
+
+    this.attachEvents();
+    this.resize();
+
+    void loadOfflineWorldMap().then((loaded) => {
+      if (loaded) {
+        this.worldMap = loaded;
+        this.render();
+      }
+    });
+  }
+
+  getViewport(): MapViewport {
+    return { ...this.vp };
+  }
+
+  setViewport(vp: Partial<MapViewport>): void {
+    this.vp = {
+      centerLat: clampLat(vp.centerLat ?? this.vp.centerLat),
+      centerLon: wrapLon(vp.centerLon ?? this.vp.centerLon),
+      zoom: Math.max(1.5, Math.min(16, vp.zoom ?? this.vp.zoom)),
+    };
+    this.render();
+  }
+
+  setPoints(points: CivicPoint[]): void {
+    this.points = points;
+    this.render();
+  }
+
+  setSelectedPoint(pointId: string | null): void {
+    this.selectedPointId = pointId;
+    this.render();
+  }
+
+  setGpsReading(reading: RoundedGpsReading | null): void {
+    this.gpsReading = reading;
+    this.render();
+  }
+
+  zoomBy(delta: number): void {
+    this.setViewport({ zoom: this.vp.zoom + delta });
+  }
+
+  resize(): void {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const rect = this.canvas.getBoundingClientRect();
+    const w = Math.max(320, Math.floor(rect.width));
+    const h = Math.max(240, Math.floor(rect.height));
+    this.canvas.width = Math.floor(w * dpr);
+    this.canvas.height = Math.floor(h * dpr);
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.render();
+  }
+
+  private project(lon: number, lat: number, w: number, h: number, lonOffset = 0): [number, number] {
+    const cx = lonToWorldX(this.vp.centerLon, this.vp.zoom);
+    const cy = latToWorldY(this.vp.centerLat, this.vp.zoom);
+    const px = lonToWorldX(lon + lonOffset, this.vp.zoom);
+    const py = latToWorldY(lat, this.vp.zoom);
+    return [w / 2 + (px - cx), h / 2 + (py - cy)];
+  }
+
+  private unproject(sx: number, sy: number, w: number, h: number): Coord {
+    const cx = lonToWorldX(this.vp.centerLon, this.vp.zoom);
+    const cy = latToWorldY(this.vp.centerLat, this.vp.zoom);
+    const wx = cx + (sx - w / 2);
+    const wy = cy + (sy - h / 2);
+    return {
+      lat: clampLat(worldYToLat(wy, this.vp.zoom)),
+      lon: wrapLon(worldXToLon(wx, this.vp.zoom)),
+    };
+  }
+
+  private drawRingPath(ring: GlMapRing, w: number, h: number, lonOffset: number, closed: boolean): void {
+    const ctx = this.ctx;
+    const c = ring.coords;
+    const len = c.length;
+    ctx.beginPath();
+    for (let i = 0; i < len; i += 2) {
+      const [sx, sy] = this.project(c[i], c[i + 1], w, h, lonOffset);
+      if (i === 0) ctx.moveTo(sx, sy);
+      else ctx.lineTo(sx, sy);
+    }
+    if (closed) ctx.closePath();
+  }
+
+  render(): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const w = Math.max(320, rect.width);
+    const h = Math.max(240, rect.height);
+    const ctx = this.ctx;
+
+    // 1. Ocean background with subtle depth gradient
+    const oceanGrad = ctx.createLinearGradient(0, 0, 0, h);
+    oceanGrad.addColorStop(0, "#081426");
+    oceanGrad.addColorStop(0.5, "#0b1a30");
+    oceanGrad.addColorStop(1, "#071222");
+    ctx.fillStyle = oceanGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    // 2. Graticule / fine metric lattice
+    this.drawGrid(w, h);
+
+    // Determine visible geographic bounds for O(1) bbox culling
+    const worldPx = TILE_SIZE * Math.pow(2, this.vp.zoom);
+    const cx = lonToWorldX(this.vp.centerLon, this.vp.zoom);
+    const cy = latToWorldY(this.vp.centerLat, this.vp.zoom);
+    const rawMinLon = worldXToLon(cx - w / 2, this.vp.zoom);
+    const rawMaxLon = worldXToLon(cx + w / 2, this.vp.zoom);
+    const visMaxLat = clampLat(worldYToLat(cy - h / 2, this.vp.zoom));
+    const visMinLat = clampLat(worldYToLat(cy + h / 2, this.vp.zoom));
+    const wrapOffsets = worldPx < w * 1.4 || rawMinLon < -180 || rawMaxLon > 180 ? [-360, 0, 360] : [0];
+
+    const ringVisible = (r: GlMapRing, lonOff: number): boolean => {
+      if (r.maxLat < visMinLat || r.minLat > visMaxLat) return false;
+      if (r.maxLon + lonOff < rawMinLon || r.minLon + lonOff > rawMaxLon) return false;
+      return true;
+    };
+
+    // 3. Offline Real Vector Basemap (Natural Earth 50m) or coarse fallback
+    if (this.worldMap) {
+      const landFill = this.vp.zoom >= 9 ? "#15253b" : "#182b45";
+      const borderStroke = this.vp.zoom >= 9 ? "#32527a" : "#3a5e8c";
+
+      // 3a. Countries (land fill + crisp coastlines/borders)
+      ctx.fillStyle = landFill;
+      ctx.strokeStyle = borderStroke;
+      ctx.lineWidth = this.vp.zoom >= 6 ? 1.1 : 0.85;
+      ctx.lineJoin = "round";
+
+      for (const lonOff of wrapOffsets) {
+        for (const country of this.worldMap.countries) {
+          for (const ring of country.rings) {
+            if (!ringVisible(ring, lonOff)) continue;
+            this.drawRingPath(ring, w, h, lonOff, true);
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
+      }
+
+      // 3b. Major Lakes (inland water)
+      ctx.fillStyle = "#0b1a30";
+      ctx.strokeStyle = "#2b4d78";
+      ctx.lineWidth = 0.7;
+      for (const lonOff of wrapOffsets) {
+        for (const lake of this.worldMap.lakes) {
+          if (!ringVisible(lake, lonOff)) continue;
+          this.drawRingPath(lake, w, h, lonOff, true);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+
+      // 3c. Major Rivers (visible at z3+)
+      if (this.vp.zoom >= 3.0) {
+        ctx.strokeStyle = "rgba(56, 139, 214, 0.36)";
+        ctx.lineWidth = this.vp.zoom >= 6 ? 1.2 : 0.8;
+        for (const lonOff of wrapOffsets) {
+          for (const river of this.worldMap.rivers) {
+            if (!ringVisible(river, lonOff)) continue;
+            this.drawRingPath(river, w, h, lonOff, false);
+            ctx.stroke();
+          }
+        }
+      }
+
+      // 4. Collision-free progressive labels (Cities + Country names)
+      const placed: LabelBox[] = [];
+      const pad = 4;
+
+      // 4a. Cities first (higher priority at medium/high zoom)
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      for (const city of this.worldMap.cities) {
+        if (this.vp.zoom < city.minZoom) continue;
+        if (city.lat < visMinLat || city.lat > visMaxLat) continue;
+        for (const lonOff of wrapOffsets) {
+          const [sx, sy] = this.project(city.lon, city.lat, w, h, lonOff);
+          if (sx < 16 || sx > w - 60 || sy < 40 || sy > h - 90) continue;
+          ctx.font = city.isCapital
+            ? "600 11px system-ui, -apple-system, sans-serif"
+            : "10.5px system-ui, -apple-system, sans-serif";
+          const tw = ctx.measureText(city.name).width;
+          const box: LabelBox = {
+            x1: sx - 4 - pad,
+            y1: sy - 7 - pad,
+            x2: sx + 7 + tw + pad,
+            y2: sy + 7 + pad,
+          };
+          if (collides(placed, box)) continue;
+          placed.push(box);
+
+          if (city.isCapital) {
+            ctx.fillStyle = "#e2e8f0";
+            ctx.strokeStyle = "#0b1526";
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(sx, sy, 2.7, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = "#cbd5e1";
+          } else {
+            ctx.fillStyle = "#64748b";
+            ctx.beginPath();
+            ctx.arc(sx, sy, 1.9, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = "#94a3b8";
+          }
+          ctx.fillText(city.name, sx + 6, sy);
+        }
+      }
+
+      // 4b. Country names (subtle uppercase at z1.8..z6.8)
+      if (this.vp.zoom >= 1.8 && this.vp.zoom <= 6.8) {
+        ctx.font = "600 10px system-ui, -apple-system, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        for (const country of this.worldMap.countries) {
+          if (this.vp.zoom < country.minZoom) continue;
+          if (country.labelLat < visMinLat || country.labelLat > visMaxLat) continue;
+          const label = country.name.toUpperCase();
+          const tw = ctx.measureText(label).width;
+          for (const lonOff of wrapOffsets) {
+            const [sx, sy] = this.project(country.labelLon, country.labelLat, w, h, lonOff);
+            if (sx < 40 || sx > w - 40 || sy < 40 || sy > h - 90) continue;
+            const box: LabelBox = {
+              x1: sx - tw / 2 - pad,
+              y1: sy - 6 - pad,
+              x2: sx + tw / 2 + pad,
+              y2: sy + 6 + pad,
+            };
+            if (collides(placed, box)) continue;
+            placed.push(box);
+            ctx.fillStyle = "rgba(148, 163, 184, 0.55)";
+            ctx.fillText(label, sx, sy);
+          }
+        }
+      }
+    } else {
+      // Instant fallback while world-ne50m.glmap loads
+      ctx.fillStyle = "#16263f";
+      ctx.strokeStyle = "#33527d";
+      ctx.lineWidth = 1.0;
+      for (const land of OFFLINE_LANDMASSES) {
+        for (const ring of land.rings) {
+          ctx.beginPath();
+          for (let i = 0; i < ring.length; i++) {
+            const [sx, sy] = this.project(ring[i][0], ring[i][1], w, h);
+            if (i === 0) ctx.moveTo(sx, sy);
+            else ctx.lineTo(sx, sy);
+          }
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+      ctx.font = "11px system-ui, -apple-system, sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      for (const city of REFERENCE_CITIES) {
+        if (this.vp.zoom < city.minZoom) continue;
+        const [sx, sy] = this.project(city.lon, city.lat, w, h);
+        if (sx < -40 || sx > w + 40 || sy < -20 || sy > h + 20) continue;
+        ctx.fillStyle = "#64748b";
+        ctx.beginPath();
+        ctx.arc(sx, sy, 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#94a3b8";
+        ctx.fillText(city.name, sx + 5, sy);
+      }
+    }
+
+    // 5. GPS privacy rounding ring (opt-in only)
+    if (this.gpsReading) {
+      const [gx, gy] = this.project(
+        this.gpsReading.rounded.lon,
+        this.gpsReading.rounded.lat,
+        w,
+        h
+      );
+      const metersPerPx =
+        (156543.03392 * Math.cos((this.gpsReading.rounded.lat * Math.PI) / 180)) /
+        Math.pow(2, this.vp.zoom);
+      const pxRadius = Math.max(8, Math.min(180, this.gpsReading.radiusMeters / metersPerPx));
+      ctx.fillStyle = "rgba(56, 189, 248, 0.14)";
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(gx, gy, pxRadius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = "#38bdf8";
+      ctx.beginPath();
+      ctx.arc(gx, gy, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 6. Layer geometries & zoom-adaptive clusters
+    this.lastItems = aggregateForZoom(this.points, this.vp.zoom);
+    let clusterCount = 0;
+
+    for (const item of this.lastItems) {
+      if (item.kind === "cluster") {
+        clusterCount++;
+        const [sx, sy] = this.project(item.centroid.lon, item.centroid.lat, w, h);
+        const r = Math.min(28, 13 + Math.log2(item.count) * 4);
+        ctx.fillStyle = "rgba(15, 23, 42, 0.92)";
+        ctx.strokeStyle = PROVENANCE_COLORS[item.maxProvenance];
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = "#f8fafc";
+        ctx.font = "bold 12px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(String(item.count), sx, sy);
+        continue;
+      }
+
+      const pt = item.point;
+      const isSelected = pt.pointId === this.selectedPointId;
+      const color = PROVENANCE_COLORS[pt.provenance];
+
+      if (pt.geometry.kind === "Polygon") {
+        ctx.beginPath();
+        pt.geometry.outer.forEach((v, idx) => {
+          const [sx, sy] = this.project(v.lon, v.lat, w, h);
+          if (idx === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        });
+        ctx.closePath();
+        ctx.fillStyle = isSelected ? "rgba(251, 191, 36, 0.28)" : "rgba(52, 211, 153, 0.18)";
+        ctx.strokeStyle = isSelected ? "#fbbf24" : color;
+        ctx.lineWidth = isSelected ? 2.5 : 1.8;
+        ctx.fill();
+        ctx.stroke();
+      } else if (pt.geometry.kind === "LineString") {
+        ctx.beginPath();
+        const verts = pt.geometry.vertices.map((v) => this.project(v.lon, v.lat, w, h));
+        verts.forEach(([sx, sy], idx) => {
+          if (idx === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        });
+        ctx.strokeStyle = isSelected ? "#fbbf24" : color;
+        ctx.lineWidth = isSelected ? 3.5 : 2.4;
+        ctx.stroke();
+
+        if (pt.geometry.directed && verts.length >= 2) {
+          const [x1, y1] = verts[verts.length - 2];
+          const [x2, y2] = verts[verts.length - 1];
+          const ang = Math.atan2(y2 - y1, x2 - x1);
+          ctx.fillStyle = isSelected ? "#fbbf24" : color;
+          ctx.beginPath();
+          ctx.moveTo(x2, y2);
+          ctx.lineTo(x2 - 9 * Math.cos(ang - 0.45), y2 - 9 * Math.sin(ang - 0.45));
+          ctx.lineTo(x2 - 9 * Math.cos(ang + 0.45), y2 - 9 * Math.sin(ang + 0.45));
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+
+      const [mx, my] = this.project(item.centroid.lon, item.centroid.lat, w, h);
+      if (isSelected) {
+        ctx.strokeStyle = "#f8fafc";
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(mx, my, 11, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.fillStyle = color;
+      ctx.strokeStyle = "#0b1526";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(mx, my, isSelected ? 7.5 : 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // 7. Dynamic metric scale bar + cursor coordinates (positioned cleanly above Time Machine)
+    this.drawScaleAndHud(w, h);
+
+    this.callbacks.onViewportChange(this.getViewport(), this.lastItems.length, clusterCount);
+  }
+
+  private drawScaleAndHud(_w: number, h: number): void {
+    const ctx = this.ctx;
+    const baseY = h - 72;
+
+    // Metric scale bar
+    const metersPerPx =
+      (156543.03392 * Math.cos((this.vp.centerLat * Math.PI) / 180)) /
+      Math.pow(2, this.vp.zoom);
+    const niceSteps = [
+      2_000_000, 1_000_000, 500_000, 200_000, 100_000, 50_000, 20_000, 10_000,
+      5_000, 2_000, 1_000, 500, 200, 100, 50,
+    ];
+    let scaleMeters = 100_000;
+    for (const s of niceSteps) {
+      const px = s / metersPerPx;
+      if (px >= 55 && px <= 140) {
+        scaleMeters = s;
+        break;
+      }
+    }
+    const barPx = Math.max(40, Math.min(150, scaleMeters / metersPerPx));
+    const scaleLabel = scaleMeters >= 1000 ? `${scaleMeters / 1000} km` : `${scaleMeters} m`;
+
+    const coordText = this.hoverCoord
+      ? `${this.hoverCoord.lat.toFixed(3)}°, ${this.hoverCoord.lon.toFixed(3)}°`
+      : `${this.vp.centerLat.toFixed(3)}°, ${this.vp.centerLon.toFixed(3)}°`;
+    const mapSource = this.worldMap ? "NE 50m Offline" : "Offline Coarse";
+    const hudText = `z${this.vp.zoom.toFixed(1)} · ${mapSource} · ${coordText}`;
+
+    ctx.font = "11px ui-monospace, SFMono-Regular, monospace";
+    const hudW = Math.max(250, ctx.measureText(hudText).width + barPx + 42);
+
+    ctx.fillStyle = "rgba(15, 23, 42, 0.84)";
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.2)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(12, baseY - 22, hudW, 24, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    // Scale bracket
+    const sx = 20;
+    const sy = baseY - 7;
+    ctx.strokeStyle = "#94a3b8";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy - 4);
+    ctx.lineTo(sx, sy);
+    ctx.lineTo(sx + barPx, sy);
+    ctx.lineTo(sx + barPx, sy - 4);
+    ctx.stroke();
+
+    ctx.fillStyle = "#cbd5e1";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    ctx.fillText(scaleLabel, sx + barPx / 2, sy - 2);
+
+    ctx.fillStyle = "#94a3b8";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(hudText, sx + barPx + 14, baseY - 10);
+  }
+
+  private drawGrid(w: number, h: number): void {
+    const ctx = this.ctx;
+    const step = this.vp.zoom < 3.5 ? 30 : this.vp.zoom < 6.5 ? 10 : this.vp.zoom < 9.5 ? 2 : 0.1;
+    const cx = lonToWorldX(this.vp.centerLon, this.vp.zoom);
+    const cy = latToWorldY(this.vp.centerLat, this.vp.zoom);
+    const minLon = worldXToLon(cx - w / 2, this.vp.zoom);
+    const maxLon = worldXToLon(cx + w / 2, this.vp.zoom);
+    const maxLat = clampLat(worldYToLat(cy - h / 2, this.vp.zoom));
+    const minLat = clampLat(worldYToLat(cy + h / 2, this.vp.zoom));
+
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.07)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+
+    const startLon = Math.floor(minLon / step) * step;
+    const endLon = Math.ceil(maxLon / step) * step;
+    for (let lon = startLon; lon <= endLon; lon += step) {
+      const [sx] = this.project(lon, this.vp.centerLat, w, h);
+      ctx.moveTo(sx, 0);
+      ctx.lineTo(sx, h);
+    }
+
+    const startLat = Math.floor(minLat / step) * step;
+    const endLat = Math.ceil(maxLat / step) * step;
+    for (let lat = startLat; lat <= endLat; lat += step) {
+      const [, sy] = this.project(this.vp.centerLon, lat, w, h);
+      ctx.moveTo(0, sy);
+      ctx.lineTo(w, sy);
+    }
+    ctx.stroke();
+  }
+
+  private attachEvents(): void {
+    this.canvas.addEventListener("mousedown", (e) => {
+      this.dragging = true;
+      this.dragMoved = false;
+      this.lastMouseX = e.clientX;
+      this.lastMouseY = e.clientY;
+    });
+
+    this.canvas.addEventListener("mousemove", (e) => {
+      const rect = this.canvas.getBoundingClientRect();
+      this.hoverCoord = this.unproject(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
+      if (!this.dragging) {
+        this.render();
+      }
+    });
+
+    window.addEventListener("mousemove", (e) => {
+      if (!this.dragging) return;
+      const dx = e.clientX - this.lastMouseX;
+      const dy = e.clientY - this.lastMouseY;
+      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) this.dragMoved = true;
+      this.lastMouseX = e.clientX;
+      this.lastMouseY = e.clientY;
+
+      const cx = lonToWorldX(this.vp.centerLon, this.vp.zoom) - dx;
+      const cy = latToWorldY(this.vp.centerLat, this.vp.zoom) - dy;
+      this.vp.centerLon = wrapLon(worldXToLon(cx, this.vp.zoom));
+      this.vp.centerLat = clampLat(worldYToLat(cy, this.vp.zoom));
+      this.render();
+    });
+
+    window.addEventListener("mouseup", () => {
+      this.dragging = false;
+    });
+
+    this.canvas.addEventListener(
+      "wheel",
+      (e) => {
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 0.6 : -0.6;
+        this.zoomBy(delta);
+      },
+      { passive: false }
+    );
+
+    this.canvas.addEventListener("click", (e) => {
+      if (this.dragMoved) return;
+      const rect = this.canvas.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+
+      for (const item of this.lastItems) {
+        const [ix, iy] = this.project(item.centroid.lon, item.centroid.lat, rect.width, rect.height);
+        const dist = Math.hypot(x - ix, y - iy);
+        if (item.kind === "cluster" && dist <= 24) {
+          this.setViewport({
+            centerLat: item.centroid.lat,
+            centerLon: item.centroid.lon,
+            zoom: Math.max(CLUSTER_ZOOM_THRESHOLD + 0.5, this.vp.zoom + 2.5),
+          });
+          return;
+        }
+        if (item.kind === "feature" && dist <= 16) {
+          this.selectedPointId = item.point.pointId;
+          this.callbacks.onSelectPoint(item.point);
+          this.render();
+          return;
+        }
+      }
+
+      const coord = this.unproject(x, y, rect.width, rect.height);
+      this.callbacks.onMapClickCoord(coord);
+    });
+
+    this.canvas.addEventListener(
+      "touchstart",
+      (e) => {
+        if (e.touches.length === 1) {
+          this.dragging = true;
+          this.touchMoved = false;
+          this.pinchDist = 0;
+          this.lastMouseX = e.touches[0].clientX;
+          this.lastMouseY = e.touches[0].clientY;
+          this.touchStartX = this.lastMouseX;
+          this.touchStartY = this.lastMouseY;
+        } else if (e.touches.length === 2) {
+          this.dragging = false;
+          this.touchMoved = true;
+          this.pinchDist = Math.hypot(
+            e.touches[0].clientX - e.touches[1].clientX,
+            e.touches[0].clientY - e.touches[1].clientY
+          );
+        }
+      },
+      { passive: true }
+    );
+
+    this.canvas.addEventListener(
+      "touchmove",
+      (e) => {
+        if (e.touches.length === 1 && this.dragging) {
+          e.preventDefault();
+          const t = e.touches[0];
+          const dx = t.clientX - this.lastMouseX;
+          const dy = t.clientY - this.lastMouseY;
+          if (Math.hypot(t.clientX - this.touchStartX, t.clientY - this.touchStartY) > 6) {
+            this.touchMoved = true;
+          }
+          this.lastMouseX = t.clientX;
+          this.lastMouseY = t.clientY;
+          const cx = lonToWorldX(this.vp.centerLon, this.vp.zoom) - dx;
+          const cy = latToWorldY(this.vp.centerLat, this.vp.zoom) - dy;
+          this.vp.centerLon = wrapLon(worldXToLon(cx, this.vp.zoom));
+          this.vp.centerLat = clampLat(worldYToLat(cy, this.vp.zoom));
+          this.render();
+        } else if (e.touches.length === 2) {
+          e.preventDefault();
+          const dist = Math.hypot(
+            e.touches[0].clientX - e.touches[1].clientX,
+            e.touches[0].clientY - e.touches[1].clientY
+          );
+          if (this.pinchDist > 0 && dist > 0) {
+            const ratio = dist / this.pinchDist;
+            if (Math.abs(ratio - 1) > 0.015) {
+              this.zoomBy(Math.log2(ratio));
+              this.pinchDist = dist;
+            }
+          } else {
+            this.pinchDist = dist;
+          }
+        }
+      },
+      { passive: false }
+    );
+
+    this.canvas.addEventListener(
+      "touchend",
+      (e) => {
+        if (e.touches.length === 0) {
+          this.dragging = false;
+          this.pinchDist = 0;
+          if (!this.touchMoved && e.changedTouches.length === 1) {
+            const t = e.changedTouches[0];
+            const rect = this.canvas.getBoundingClientRect();
+            const x = t.clientX - rect.left;
+            const y = t.clientY - rect.top;
+            for (const item of this.lastItems) {
+              const [ix, iy] = this.project(item.centroid.lon, item.centroid.lat, rect.width, rect.height);
+              const dist = Math.hypot(x - ix, y - iy);
+              if (item.kind === "cluster" && dist <= 30) {
+                this.setViewport({
+                  centerLat: item.centroid.lat,
+                  centerLon: item.centroid.lon,
+                  zoom: Math.max(CLUSTER_ZOOM_THRESHOLD + 0.5, this.vp.zoom + 2.5),
+                });
+                return;
+              }
+              if (item.kind === "feature" && dist <= 24) {
+                this.selectedPointId = item.point.pointId;
+                this.callbacks.onSelectPoint(item.point);
+                this.render();
+                return;
+              }
+            }
+            this.callbacks.onMapClickCoord(this.unproject(x, y, rect.width, rect.height));
+          }
+        }
+      },
+      { passive: true }
+    );
+
+    window.addEventListener("resize", () => this.resize());
+  }
+}

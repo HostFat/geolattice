@@ -1,0 +1,165 @@
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+import {
+  auditSuccessionQuorum,
+  evaluateCanaryStatus,
+  refreshOwnerCanary,
+} from "../src/governance/canary";
+import { createNewLayer } from "../src/governance/createLayer";
+import { evaluateDenylistPolicy, shardIdForBlobHash } from "../src/governance/denylist";
+import {
+  captureParentSnapshotTips,
+  createOneClickFork,
+  MAX_FORK_SNAPSHOT_TIPS,
+} from "../src/governance/fork";
+import { appendModFilterEvent } from "../src/governance/modFilter";
+import { solvePowReport } from "../src/governance/report";
+import {
+  applyOverlayRedactions,
+  classifyLayerBuckets,
+  ensureLayerGovDefaults,
+  evaluatePowSignalStatus,
+  evaluatePresidioStatus,
+  solveVitalityPingPow,
+  submitPowSignalBallot,
+} from "../src/governance/zeroCreator";
+import { decodeGlMap } from "../src/map/glmapLoader";
+import { createInitialLayers, DEMO_NOW_TS } from "../src/state/sampleData";
+import { evaluateTimeMachine } from "../src/state/timeMachine";
+import { GeoLatticeWasm } from "../src/wasm/bridge";
+
+describe("Phase 8 — ModFilter, 1-Click Fork, OwnerCanary, PoW Report & Fail-Soft Denylist", () => {
+  it("runs all Phase 8 governance flows against the real geolattice_common.wasm binary", async () => {
+    const wasmBytes = await readFile(resolve(process.cwd(), "public/geolattice_common.wasm"));
+    const wasm = await GeoLatticeWasm.fromBytes(wasmBytes);
+    const layers = createInitialLayers();
+    const roma = layers[0];
+    const alps = layers[2];
+
+    // 1. ModFilter composer Hide -> Time Machine hides target immediately
+    const ev = appendModFilterEvent(roma, {
+      action: "Hide",
+      targetPointId: "pt-roma-01",
+      reason: "Test hide",
+      declaredTs: DEMO_NOW_TS,
+    });
+    expect(ev.rev).toBe(4);
+    expect(evaluateTimeMachine(roma, DEMO_NOW_TS, true).hiddenPointIds.has("pt-roma-01")).toBe(
+      true
+    );
+
+    // 2. 1-click Hard Fork captures parent_snapshot_tips (<= 32) and evaluates ForkNotice promotion
+    const tips = captureParentSnapshotTips(roma);
+    expect(tips.length).toBeGreaterThan(0);
+    expect(tips.length).toBeLessThanOrEqual(MAX_FORK_SNAPSHOT_TIPS);
+
+    const hard = createOneClickFork(roma, "hard", "Roma Fork Civico", DEMO_NOW_TS, wasm);
+    expect(hard.kind).toBe("hard");
+    expect(hard.forkLayer.layerId).not.toBe(roma.layerId);
+    expect(hard.forkLayer.parentLayerId).toBe(roma.layerId);
+    expect(hard.capturedTips.length).toBe(tips.length);
+    expect(hard.requiredCreationBits).toBeGreaterThanOrEqual(18);
+
+    const soft = createOneClickFork(roma, "soft", "Roma Overlay", DEMO_NOW_TS, wasm);
+    expect(soft.forkLayer.layerId).toBe(roma.layerId);
+    expect(soft.requiredCreationBits).toBe(0);
+
+    // 3. OwnerCanary expired detection (Alps layer) -> refresh -> active
+    expect(evaluateCanaryStatus(alps, DEMO_NOW_TS).state).toBe("expired_abandonment_eligible");
+    const refreshed = refreshOwnerCanary(alps, 1, DEMO_NOW_TS, wasm);
+    expect(refreshed.seq).toBe(2);
+    expect(refreshed.freshnessAnchorHex.length).toBe(64);
+    expect(evaluateCanaryStatus(alps, DEMO_NOW_TS).state).toBe("active");
+
+    // 4. Contested succession explicitly surfaces "Contested succession"
+    const contested = auditSuccessionQuorum(wasm, 35, 17.5, 200.0);
+    expect(contested.verdict).toBe("contested_advisory_failed");
+    expect(contested.uiHeadline).toContain("Contested succession");
+
+    // 5. Resumable BLAKE3 PoW Report solver + verifier
+    const report = await solvePowReport(wasm, {
+      layerId: roma.layerId,
+      targetPointId: "pt-roma-02",
+      reasonCode: 1,
+      reasonLabel: "Spam",
+      targetQ8: 9 * 256,
+    });
+    expect(report.verified).toBe(true);
+    expect(report.attempts).toBeGreaterThan(0);
+
+    // 6. Fail-soft global denylist policy
+    expect(shardIdForBlobHash("deadbeef")).toBe(0xde);
+    expect(
+      evaluateDenylistPolicy(
+        { blobHash: "deadbeef", kind: "Image", sizeBytes: 1000, denylistSeverity: "hard" },
+        false
+      ).action
+    ).toBe("block_hard");
+    expect(
+      evaluateDenylistPolicy(
+        { blobHash: "f2020000", kind: "Audio", sizeBytes: 1000, denylistSeverity: "soft" },
+        false
+      ).action
+    ).toBe("click_to_download_soft");
+    expect(
+      evaluateDenylistPolicy({ blobHash: "cc010000", kind: "Image", sizeBytes: 1000 }, true).action
+    ).toBe("click_to_download_fail_soft");
+    // 7. Create a brand-new layer from scratch via real WASM BLAKE3 PoW + target_q8
+    const created = await createNewLayer(
+      {
+        name: "Milano — Piste Ciclabili",
+        description: "Rilievo civico locale",
+        weightClass: "Light",
+        ldiTier: 3,
+        areaKm2: 180,
+        center: { lat: 45.4642, lon: 9.19 },
+        nowTs: DEMO_NOW_TS,
+        previewPowTargetQ8: 8 * 256,
+      },
+      wasm
+    );
+    expect(created.previewPowVerified).toBe(true);
+    expect(created.layer.layerId.length).toBe(64);
+    expect(created.frozenNetworkTargetBits).toBeGreaterThan(18);
+    expect(created.layer.center).toEqual({ lat: 45.4642, lon: 9.19 });
+
+    // 8. Natural Earth 50m binary offline basemap decoder
+    const glmapBuf = await readFile(resolve(process.cwd(), "public/world-ne50m.glmap"));
+    const world = decodeGlMap(
+      glmapBuf.buffer.slice(glmapBuf.byteOffset, glmapBuf.byteOffset + glmapBuf.byteLength)
+    );
+    expect(world.countries.length).toBeGreaterThan(200);
+    expect(world.lakes.length).toBeGreaterThan(200);
+    expect(world.rivers.length).toBeGreaterThan(150);
+    expect(world.cities.length).toBeGreaterThan(500);
+
+    // 9. Zero-Creator-Power: Evergreen vitality PoW, Presidio quarantine/freeze, Overlay redaction, 72h PowSignal
+    ensureLayerGovDefaults(roma, DEMO_NOW_TS);
+    const vit = solveVitalityPingPow(wasm, roma, "LayerVote", DEMO_NOW_TS);
+    expect(vit.vitalityScore).toBeGreaterThan(0);
+    expect(classifyLayerBuckets(roma, DEMO_NOW_TS)).toContain("Evergreen");
+
+    roma.presidio!.mediaInEpoch = roma.presidio!.quarantineAfter;
+    expect(evaluatePresidioStatus(roma)).toBe("Quarantined");
+    roma.presidio!.mediaInEpoch = roma.presidio!.freezeAfter;
+    expect(evaluatePresidioStatus(roma)).toBe("Frozen");
+
+    roma.overlayRedactions!.push({ pointId: "pt-roma-01", phrases: ["Via del Tritone"] });
+    const red = applyOverlayRedactions(
+      "Ramp near Via del Tritone blocked",
+      roma,
+      "pt-roma-01"
+    );
+    expect(red.text).toContain("[redacted]");
+    expect(red.redactedCount).toBe(1);
+
+    // Three 2-unit Deboost ballots -> Contested (>= 6 floor)
+    submitPowSignalBallot(wasm, roma, "Deboost", DEMO_NOW_TS);
+    submitPowSignalBallot(wasm, roma, "Deboost", DEMO_NOW_TS);
+    const sig3 = submitPowSignalBallot(wasm, roma, "Deboost", DEMO_NOW_TS);
+    expect(sig3.status).toBe("Contested");
+    expect(evaluatePowSignalStatus(roma)).toBe("Contested");
+  });
+});

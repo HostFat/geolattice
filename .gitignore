@@ -1,0 +1,20 @@
+# Rust / Cargo build outputs
+/target/
+contracts/*/target/
+delegates/*/target/
+tools/*/target/
+ui-wasm/target/
+
+# Frontend dependencies & build outputs
+ui/node_modules/
+ui/dist/
+web/node_modules/
+web/dist/
+
+# Local verification, temporary files, and secrets (NEVER commit!)
+.verify-tmp/
+secrets/
+.wrangler/
+*.tmp
+*.log
+web-container-keys.toml
