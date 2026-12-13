@@ -429,15 +429,26 @@ button.fav-active {
     left: 8px;
     right: 8px;
     bottom: max(8px, env(safe-area-inset-bottom));
-    padding: 6px 10px;
-    gap: 8px;
+    padding: 6px 8px;
+    gap: 6px;
+    flex-wrap: nowrap;
+    overflow: hidden;
   }
 
   .timemachine strong {
+    display: none;
+  }
+
+  .timemachine label {
     font-size: 11px;
   }
 
-  #tm-counts {
-    display: none;
+  #tm-label {
+    min-width: auto !important;
+    font-size: 10px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 110px;
   }
 }

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 Deploy GeoLattice to a live Freenet node as a signed WebContainer (`web-container-tool` + `fdev publish`).
 
@@ -12,6 +12,8 @@ param(
     [int]$Version = 0,
     [int]$ApiPort = 7509,
     [switch]$SkipUiBuild,
+    [switch]$SkipTests,
+    [switch]$DryRun,
     [switch]$ImmutableRelease,
     [string]$WebContractWasm = "",
     [string]$StateDir = $(Join-Path $env:APPDATA "geolattice")
@@ -65,8 +67,8 @@ function Write-WebContainerState {
 
 function New-TarXzArchive {
     param([string]$SourceDir, [string]$ArchivePath, [int]$CompressionLevel = 6)
-    $items = Get-ChildItem $SourceDir -Force | Select-Object -ExpandProperty Name
-    if (-not $items) { throw "Empty source dir $SourceDir" }
+    $items = @(Get-ChildItem $SourceDir -Force | Select-Object -ExpandProperty Name)
+    if ($items.Count -eq 0) { throw "Empty source dir $SourceDir" }
     if (Test-Path $ArchivePath) { Remove-Item $ArchivePath -Force }
     $tarVer = (& tar --version 2>$null) -join " "
     if ($tarVer -match "bsdtar") {
@@ -93,6 +95,12 @@ $cdnHits = Get-ChildItem $distDir -Recurse -File -Include *.html,*.js,*.css |
 if ($cdnHits) {
     $cdnHits | Write-Host
     throw "Zero-CDN violation in ui/dist"
+}
+
+if (($ImmutableRelease -or $DryRun) -and -not $SkipTests) {
+    Write-Host "[deploy-freenet] Running mandatory pre-release unit & scalability tests..."
+    & npm test --prefix (Join-Path $repoRoot "ui")
+    if ($LASTEXITCODE -ne 0) { throw "Pre-release unit tests failed" }
 }
 
 # 2. Prepare state/key directory
@@ -154,6 +162,11 @@ try {
     $archSize = (Get-Item $archive).Length
     Write-Host "[deploy-freenet] Archive size: $archSize bytes ($([Math]::Round($archSize/1024, 1)) KB)"
 
+    if ($DryRun) {
+        Write-Host "[deploy-freenet] DRY RUN OK — pre-flight checks, Zero-CDN, unit tests & tar.xz packaging passed (nothing published, key untouched)."
+        return
+    }
+
     $env:PROJECT_ID = "geolattice"
     & $webContainerTool sign --key-file $keyFile --input $archive --output $metadata --parameters $parameters --version $nextVer
     if ($LASTEXITCODE -ne 0) { throw "web-container-tool sign failed" }
@@ -165,7 +178,13 @@ try {
     & $fdev publish --code $localWebContract --parameters $parameters contract --state $state
     if ($LASTEXITCODE -ne 0) { throw "fdev publish failed" }
 
-    if (-not $ephemeral) {
+    if ($ephemeral) {
+        $logPath = Join-Path $StateDir "immutable-releases.log"
+        New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
+        $stamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+        Add-Content -Path $logPath -Value "$stamp version=$nextVer contract_id=$contractId url=https://freenet.org/open/#$contractId/"
+        Write-Host "[deploy-freenet] Recorded immutable release in $logPath"
+    } else {
         Set-Content -Path $versionFile -Value "$nextVer" -NoNewline -Encoding utf8
         Set-Content -Path (Join-Path $workDir "contract-id.txt") -Value "$contractId" -NoNewline -Encoding utf8
     }

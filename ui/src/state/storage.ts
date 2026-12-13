@@ -10,23 +10,24 @@ const STORAGE_KEY = "geolattice:v2:workspace";
 interface PersistedWorkspace {
   version: 1;
   activeLayerIdx: number;
+  hiddenLayerIds?: string[];
   layers: CivicLayer[];
 }
 
 export function loadPersistedWorkspace(
   fallbackLayers: () => CivicLayer[]
-): { layers: CivicLayer[]; activeLayerIdx: number; fromStorage: boolean } {
+): { layers: CivicLayer[]; activeLayerIdx: number; hiddenLayerIds: string[]; fromStorage: boolean } {
   try {
     if (typeof window === "undefined" || !window.localStorage) {
-      return { layers: fallbackLayers(), activeLayerIdx: 0, fromStorage: false };
+      return { layers: fallbackLayers(), activeLayerIdx: 0, hiddenLayerIds: [], fromStorage: false };
     }
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) {
-      return { layers: fallbackLayers(), activeLayerIdx: 0, fromStorage: false };
+      return { layers: fallbackLayers(), activeLayerIdx: 0, hiddenLayerIds: [], fromStorage: false };
     }
     const parsed = JSON.parse(raw) as Partial<PersistedWorkspace>;
     if (parsed.version !== 1 || !Array.isArray(parsed.layers) || parsed.layers.length === 0) {
-      return { layers: fallbackLayers(), activeLayerIdx: 0, fromStorage: false };
+      return { layers: fallbackLayers(), activeLayerIdx: 0, hiddenLayerIds: [], fromStorage: false };
     }
     const idx =
       typeof parsed.activeLayerIdx === "number" &&
@@ -34,18 +35,26 @@ export function loadPersistedWorkspace(
       parsed.activeLayerIdx < parsed.layers.length
         ? parsed.activeLayerIdx
         : 0;
-    return { layers: parsed.layers, activeLayerIdx: idx, fromStorage: true };
+    const hiddenLayerIds = Array.isArray(parsed.hiddenLayerIds)
+      ? parsed.hiddenLayerIds.filter((x): x is string => typeof x === "string" && x.length > 0)
+      : [];
+    return { layers: parsed.layers, activeLayerIdx: idx, hiddenLayerIds, fromStorage: true };
   } catch {
-    return { layers: fallbackLayers(), activeLayerIdx: 0, fromStorage: false };
+    return { layers: fallbackLayers(), activeLayerIdx: 0, hiddenLayerIds: [], fromStorage: false };
   }
 }
 
-export function savePersistedWorkspace(layers: CivicLayer[], activeLayerIdx: number): boolean {
+export function savePersistedWorkspace(
+  layers: CivicLayer[],
+  activeLayerIdx: number,
+  hiddenLayerIds: string[] = []
+): boolean {
   try {
     if (typeof window === "undefined" || !window.localStorage) return false;
     const payload: PersistedWorkspace = {
       version: 1,
-      activeLayerIdx: Math.max(0, Math.min(layers.length - 1, activeLayerIdx)),
+      activeLayerIdx: Math.max(-1, Math.min(layers.length - 1, activeLayerIdx)),
+      hiddenLayerIds,
       layers,
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));

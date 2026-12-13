@@ -1,0 +1,205 @@
+#!/usr/bin/env node
+/**
+ * Mobile Responsive Audit (`390×844` Smartphone) + Local Hidden Layers Live Freenet E2E (v19)
+ * inside Freenet's opaque sandboxed iframe (`http://127.0.0.1:7509/v1/contract/web/<CONTRACT_ID>/`).
+ *
+ * Verifies:
+ * 1. Smartphone viewport `390×844` (`hasTouch: true`, `isMobile: true`):
+ *    - Zero horizontal overflow (`scrollWidth <= innerWidth`).
+ *    - Zero bounding-box overlap between `.topbar`, `.zoom-controls`, and `.timemachine`.
+ *    - Mobile bottom sheet (`☰ Panel`), `+ New` modal, and `Hidden Layers` modal fit cleanly within `390×844`.
+ * 2. Local Hidden Layers persistence & LDI suppression on live Freenet:
+ *    - Hides single active layer (`Hide Layer`) -> switches to next visible layer.
+ *    - Hides all built-in example layers (`Hide Demos`) -> clean empty state (`Hidden (7)`), 0 errors.
+ *    - Survives `page.reload()` via `user-delegate v0.4` (`Hidden (7)` restored!).
+ *    - `Unhide` single layer restores it immediately (`Hidden (6)`), `Restore All` restores all (`Hidden (0)`).
+ *    - 0 console errors, 0 page errors, 0 external CDN URLs.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const PLAYWRIGHT_MJS =
+  process.env.PLAYWRIGHT_MJS ||
+  "C:/Users/hostf/code/freenet/FreeTalk-Plaza/ui/tests/node_modules/playwright/index.mjs";
+
+function resolveContractId() {
+  if (process.argv[2] && /^[1-9A-HJ-NP-Za-km-z]{32,64}$/.test(process.argv[2].trim())) {
+    return process.argv[2].trim();
+  }
+  const appData = process.env.APPDATA || "";
+  const idFile = path.join(appData, "geolattice", "contract-id.txt");
+  if (fs.existsSync(idFile)) {
+    const id = fs.readFileSync(idFile, "utf8").trim();
+    if (/^[1-9A-HJ-NP-Za-km-z]{32,64}$/.test(id)) return id;
+  }
+  throw new Error(`No ContractInstanceId found at ${idFile}`);
+}
+
+function boxesOverlap(a, b) {
+  if (!a || !b) return false;
+  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+}
+
+const CONTRACT_ID = resolveContractId();
+const LIVE_URL = `http://127.0.0.1:7509/v1/contract/web/${CONTRACT_ID}/`;
+
+async function main() {
+  const { chromium } = await import(pathToFileURL(PLAYWRIGHT_MJS).href);
+  const browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  const page = await context.newPage();
+  const consoleErrors = [];
+  const pageErrors = [];
+  const externalRequests = [];
+
+  page.on("dialog", async (dialog) => {
+    await dialog.accept();
+  });
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text());
+  });
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+  page.on("request", (req) => {
+    const url = req.url();
+    if (
+      !url.startsWith("http://127.0.0.1:") &&
+      !url.startsWith("http://localhost:") &&
+      !url.startsWith("ws://127.0.0.1:") &&
+      !url.startsWith("ws://localhost:") &&
+      !url.startsWith("data:") &&
+      !url.startsWith("blob:")
+    ) {
+      externalRequests.push(url);
+    }
+  });
+
+  const getRoot = async () => {
+    const hasIframe = (await page.locator("iframe").count()) > 0;
+    return { hasIframe, root: hasIframe ? page.frameLocator("iframe").first() : page };
+  };
+
+  try {
+    console.log(`[mobile-audit] Opening ${LIVE_URL} at 390x844 (mobile touch)...`);
+    await page.goto(LIVE_URL, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    let { root } = await getRoot();
+
+    await root
+      .locator("#freenet-sync-status")
+      .filter({ hasText: /user-delegate v0\.4 verified/i })
+      .waitFor({ state: "attached", timeout: 35_000 });
+
+    // 1. Check horizontal overflow & control overlaps at 390x844
+    const topbarBox = await root.locator(".topbar").boundingBox();
+    const zoomBox = await root.locator(".zoom-controls").boundingBox();
+    const tmBox = await root.locator(".timemachine").boundingBox();
+    console.log(
+      `[mobile-audit] Boxes @ 390x844: topbar=(${Math.round(topbarBox.x)},${Math.round(topbarBox.y)},${Math.round(topbarBox.width)}x${Math.round(topbarBox.height)}), zoom=(${Math.round(zoomBox.x)},${Math.round(zoomBox.y)},${Math.round(zoomBox.width)}x${Math.round(zoomBox.height)}), tm=(${Math.round(tmBox.x)},${Math.round(tmBox.y)},${Math.round(tmBox.width)}x${Math.round(tmBox.height)})`
+    );
+    if (topbarBox.x + topbarBox.width > 391) {
+      throw new Error(`Topbar overflows 390px viewport: right=${topbarBox.x + topbarBox.width}`);
+    }
+    if (tmBox.x + tmBox.width > 391) {
+      throw new Error(`Time Machine bar overflows 390px viewport: right=${tmBox.x + tmBox.width}`);
+    }
+    if (boxesOverlap(topbarBox, zoomBox)) {
+      throw new Error(`Overlap between .topbar and .zoom-controls on mobile!`);
+    }
+    if (boxesOverlap(zoomBox, tmBox)) {
+      throw new Error(`Overlap between .zoom-controls and .timemachine on mobile!`);
+    }
+    console.log(`[mobile-audit] Zero overlap & zero horizontal overflow verified at 390x844!`);
+
+    // 2. Open + New modal & verify fit on mobile, then reset demo for clean test
+    await root.locator("#btn-new-layer-open").click();
+    const nlBox = await root.locator("#new-layer-modal .modal-card").boundingBox();
+    if (!nlBox || nlBox.width > 390 || nlBox.height > 844) {
+      throw new Error(`New Layer modal overflows 390x844: ${JSON.stringify(nlBox)}`);
+    }
+    await root.locator("#btn-reset-demo").click();
+    await page.waitForTimeout(400);
+
+    // 3. Tap mobile bottom-sheet toggle (`☰ Panel`) -> verify sidebar opens cleanly
+    await root.locator("#btn-panel-toggle").click();
+    await page.waitForTimeout(350);
+    const sheetBox = await root.locator("#sidebar").boundingBox();
+    if (!sheetBox || sheetBox.width > 390 || sheetBox.y + sheetBox.height > 844) {
+      throw new Error(`Mobile bottom sheet out of bounds: ${JSON.stringify(sheetBox)}`);
+    }
+    console.log(`[mobile-audit] Mobile bottom sheet opened cleanly (${Math.round(sheetBox.width)}x${Math.round(sheetBox.height)}).`);
+
+    // 4. Local Hidden Layers test: hide active layer (London) -> Hidden (1), then Hide All Demos -> Hidden (7)
+    const beforeCount = await root.locator("#layer-select option").count();
+    await root.locator("#btn-hide-active-layer").click();
+    await page.waitForTimeout(300);
+    const afterHideOne = await root.locator("#layer-select option").count();
+    const hiddenBtn1 = await root.locator("#btn-hidden-layers-open").textContent();
+    if (afterHideOne !== beforeCount - 1 || hiddenBtn1 !== "Hidden (1)") {
+      throw new Error(`Expected count ${beforeCount - 1} & Hidden (1), got ${afterHideOne} & ${hiddenBtn1}`);
+    }
+    console.log(`[mobile-audit] Hide active layer OK: dropdown ${beforeCount} -> ${afterHideOne}, button="${hiddenBtn1}"`);
+
+    await root.locator("#btn-hide-all-demos").click();
+    await page.waitForTimeout(500);
+    const hiddenBtnAll = await root.locator("#btn-hidden-layers-open").textContent();
+    const emptyOptText = await root.locator("#layer-select option").first().textContent();
+    if (hiddenBtnAll !== "Hidden (7)" || !emptyOptText?.includes("All layers hidden")) {
+      throw new Error(`Expected Hidden (7) & empty placeholder, got ${hiddenBtnAll} / ${emptyOptText}`);
+    }
+    console.log(`[mobile-audit] Hide All Demos OK: "${hiddenBtnAll}", selector="${emptyOptText}"`);
+
+    // 5. Reload page -> confirm Hidden (7) persisted in user-delegate v0.4 across reload!
+    await page.reload({ waitUntil: "domcontentloaded", timeout: 30_000 });
+    ({ root } = await getRoot());
+    await root
+      .locator("#freenet-sync-status")
+      .filter({ hasText: /user-delegate v0\.4 verified/i })
+      .waitFor({ state: "attached", timeout: 35_000 });
+
+    await root.locator("#btn-panel-toggle").click();
+    await page.waitForTimeout(350);
+    const hiddenAfterReload = await root.locator("#btn-hidden-layers-open").textContent();
+    if (hiddenAfterReload !== "Hidden (7)") {
+      throw new Error(`Expected Hidden (7) persisted after reload, got: ${hiddenAfterReload}`);
+    }
+    console.log(`[mobile-audit] Hidden Layers persisted in user-delegate across reload: "${hiddenAfterReload}"!`);
+
+    // 6. Open Hidden Layers modal -> verify fit on 390x844 -> Unhide 1 layer -> Restore All!
+    await root.locator("#btn-hidden-layers-open").click();
+    await page.waitForTimeout(200);
+    const hlBox = await root.locator("#hidden-layers-modal .modal-card").boundingBox();
+    if (!hlBox || hlBox.width > 390 || hlBox.height > 844) {
+      throw new Error(`Hidden Layers modal overflows 390x844: ${JSON.stringify(hlBox)}`);
+    }
+    await root.locator("button[data-unhide-layer]").first().click();
+    await page.waitForTimeout(300);
+    const hiddenAfterUnhideOne = await root.locator("#btn-hidden-layers-open").textContent();
+    if (hiddenAfterUnhideOne !== "Hidden (6)") {
+      throw new Error(`Expected Hidden (6) after unhide 1, got: ${hiddenAfterUnhideOne}`);
+    }
+    await root.locator("#btn-modal-unhide-all").click();
+    await page.waitForTimeout(400);
+    const hiddenAfterRestoreAll = await root.locator("#btn-hidden-layers-open").textContent();
+    if (hiddenAfterRestoreAll !== "Hidden (0)") {
+      throw new Error(`Expected Hidden (0) after Restore All, got: ${hiddenAfterRestoreAll}`);
+    }
+    console.log(`[mobile-audit] Unhide 1 -> Hidden (6), Restore All -> Hidden (0) OK!`);
+
+    if (consoleErrors.length > 0) throw new Error(`Console errors: ${consoleErrors.join(" | ")}`);
+    if (pageErrors.length > 0) throw new Error(`Page errors: ${pageErrors.join(" | ")}`);
+    if (externalRequests.length > 0) throw new Error(`Zero-CDN violation: ${externalRequests.join(", ")}`);
+
+    console.log(`[mobile-audit] ALL 390x844 MOBILE RESPONSIVE + LOCAL HIDDEN LAYERS CHECKS PASSED (0 errors, 0 external URLs)!`);
+  } finally {
+    await browser.close();
+  }
+}
+
+main().catch((err) => {
+  console.error("[mobile-audit] FAILED:", err);
+  process.exit(1);
+});

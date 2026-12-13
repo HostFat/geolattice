@@ -151,8 +151,26 @@ async function bootstrap(): Promise<void> {
           <div class="mono" style="line-height:1.6;">
             License: LGPL-3.0-or-later<br/>
             Basemap: Natural Earth 50m (Public Domain / CC0, packed offline)<br/>
-            WASM components: 15 isolated contracts + user-delegate v0.4.0
+            WASM components: 15 isolated contracts + user-delegate v0.4.0<br/>
+            Migration: Use <strong>Export Seed</strong> + <strong>Export Workspace</strong> before moving to an immutable burn-key release.
           </div>
+        </div>
+      </div>
+
+      <div id="hidden-layers-modal" class="modal-backdrop">
+        <div class="card modal-card" style="max-width:480px;">
+          <div class="row">
+            <h3 style="margin:0;">Locally Hidden Layers</h3>
+            <button id="btn-hidden-layers-close">Close ✕</button>
+          </div>
+          <p class="muted" style="margin:4px 0 8px 0;">
+            Hidden layers stay off your dropdown and are skipped by automatic LDI sync (zero wasted RPCs). This list is strictly local to your device/delegate and never affects other Freenet users.
+          </p>
+          <div class="row" style="margin-bottom:8px;">
+            <button id="btn-modal-hide-demos" title="Hide all built-in example layers">Hide All Demos</button>
+            <button id="btn-modal-unhide-all" class="primary" title="Restore all locally hidden layers">Restore All</button>
+          </div>
+          <div id="hidden-layers-list" style="display:flex;flex-direction:column;gap:6px;max-height:50dvh;overflow-y:auto;"></div>
         </div>
       </div>
 
@@ -185,6 +203,11 @@ async function bootstrap(): Promise<void> {
             <div class="row">
               <button id="btn-signal-deboost">Deboost (72h PoW)</button>
               <button id="btn-signal-defend">Defend (72h PoW)</button>
+            </div>
+            <div class="row">
+              <button id="btn-hide-active-layer" title="Hide the active layer locally (demos or Freenet layers)">Hide Layer</button>
+              <button id="btn-hide-all-demos" title="Hide all 7 built-in example layers in one click">Hide Demos</button>
+              <button id="btn-hidden-layers-open" title="Manage locally hidden layers">Hidden (0)</button>
             </div>
             <div id="vitality-status" class="mono">Completed layers stay discoverable via Evergreen PoW votes &amp; Favorites.</div>
           </section>
@@ -383,6 +406,7 @@ async function bootstrap(): Promise<void> {
 
   const loaded = loadPersistedWorkspace(createInitialLayers);
   const layers: CivicLayer[] = loaded.layers;
+  const hiddenLayerIds = new Set<string>(loaded.hiddenLayerIds);
   layers.forEach((l) => ensureLayerGovDefaults(l, DEMO_NOW_TS));
   let activeLayerIdx = loaded.activeLayerIdx;
   let activeBucketFilter: "All" | LdiBucket = "All";
@@ -445,6 +469,9 @@ async function bootstrap(): Promise<void> {
   const canaryStatusEl = document.getElementById("canary-status") as HTMLElement;
   const successionStatusEl = document.getElementById("succession-status") as HTMLElement;
   const aboutModal = document.getElementById("about-modal") as HTMLElement;
+  const hiddenLayersModal = document.getElementById("hidden-layers-modal") as HTMLElement;
+  const hiddenLayersList = document.getElementById("hidden-layers-list") as HTMLElement;
+  const btnHiddenLayersOpen = document.getElementById("btn-hidden-layers-open") as HTMLButtonElement;
   const newLayerModal = document.getElementById("new-layer-modal") as HTMLElement;
   const nlName = document.getElementById("nl-name") as HTMLInputElement;
   const nlDesc = document.getElementById("nl-desc") as HTMLInputElement;
@@ -527,6 +554,7 @@ async function bootstrap(): Promise<void> {
     activeLayerIdx: number;
     activeLayerId: string | null;
     lastSelectedPointId: string | null;
+    hiddenLayerIds: string[];
     layers: CivicLayer[];
   } {
     // Strip `freenet-p2p` points for bucket-backed layers AND skip unmodified static demo layers
@@ -573,9 +601,10 @@ async function bootstrap(): Promise<void> {
     }
     return {
       version: 2,
-      activeLayerIdx: Math.max(0, Math.min(layers.length - 1, activeLayerIdx)),
+      activeLayerIdx: Math.max(-1, Math.min(layers.length - 1, activeLayerIdx)),
       activeLayerId: layers[activeLayerIdx]?.layerId ?? null,
       lastSelectedPointId: selectedPoint?.pointId ?? null,
+      hiddenLayerIds: Array.from(hiddenLayerIds),
       layers: compactLayers,
     };
   }
@@ -594,7 +623,7 @@ async function bootstrap(): Promise<void> {
       return;
     }
     if (storageWritable) {
-      savePersistedWorkspace(layers, activeLayerIdx);
+      savePersistedWorkspace(layers, activeLayerIdx, Array.from(hiddenLayerIds));
     }
   }
 
@@ -912,6 +941,7 @@ async function bootstrap(): Promise<void> {
     clearPersistedWorkspace();
     syncedBucketIds.clear();
     reports.length = 0;
+    hiddenLayerIds.clear();
     const fresh = createInitialLayers();
     layers.splice(0, layers.length, ...fresh);
     activeLayerIdx = 0;
@@ -979,9 +1009,133 @@ async function bootstrap(): Promise<void> {
     });
   }
 
+  function ensureActiveLayerVisible(): void {
+    const cur = layers[activeLayerIdx];
+    if (cur && !hiddenLayerIds.has(cur.layerId)) return;
+    const firstVisible = layers.findIndex((l) => !hiddenLayerIds.has(l.layerId));
+    activeLayerIdx = firstVisible; // -1 when all layers are hidden
+  }
+
+  function renderHiddenLayersModal(): void {
+    const hiddenEntries = Array.from(hiddenLayerIds).map((id) => {
+      const found = layers.find((l) => l.layerId === id);
+      const isDemo = DEFAULT_DEMO_LAYER_IDS.has(id);
+      return {
+        layerId: id,
+        name: found?.name ?? `Hidden Layer ${id.slice(0, 12)}…`,
+        badge: found?.freenetLayerContractId ? "Freenet" : isDemo ? "Demo" : "Local",
+      };
+    });
+    btnHiddenLayersOpen.textContent = `Hidden (${hiddenEntries.length})`;
+    if (hiddenEntries.length === 0) {
+      hiddenLayersList.innerHTML = `<div class="muted">No locally hidden layers.</div>`;
+      return;
+    }
+    hiddenLayersList.innerHTML = hiddenEntries
+      .map(
+        (h) => `<div class="row" style="padding:6px 8px;border:1px solid var(--panel-border);border-radius:6px;background:rgba(30,41,59,0.55);margin-bottom:0;">
+          <div style="min-width:0;flex:1;">
+            <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${h.name}</div>
+            <div class="mono">${h.badge} · ${h.layerId.slice(0, 12)}…</div>
+          </div>
+          <button data-unhide-layer="${h.layerId}">Unhide</button>
+        </div>`
+      )
+      .join("");
+    hiddenLayersList.querySelectorAll<HTMLButtonElement>("button[data-unhide-layer]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const lid = btn.dataset.unhideLayer;
+        if (!lid) return;
+        hiddenLayerIds.delete(lid);
+        const idx = layers.findIndex((l) => l.layerId === lid);
+        if (idx >= 0) {
+          activeLayerIdx = idx;
+          const restored = layers[idx];
+          if (freenetWs?.connected && restored.freenetLayerContractId) {
+            void syncAllLayerContractsFromNode(restored, true).then(() => {
+              rebuildLayerDropdown();
+              refreshLayerView();
+            });
+          }
+        }
+        void persistWorkspace();
+        rebuildLayerDropdown();
+        renderHiddenLayersModal();
+        centerOnActiveLayer();
+        refreshLayerView();
+        vitalityStatus.textContent = `Restored hidden layer ${lid.slice(0, 12)}….`;
+      });
+    });
+  }
+
+  function hideActiveLayerLocally(): void {
+    const cur = layers[activeLayerIdx];
+    if (!cur) {
+      vitalityStatus.textContent = "No active visible layer to hide.";
+      return;
+    }
+    hiddenLayerIds.add(cur.layerId);
+    ensureActiveLayerVisible();
+    void persistWorkspace();
+    rebuildLayerDropdown();
+    renderInspector(null);
+    centerOnActiveLayer();
+    refreshLayerView();
+    vitalityStatus.textContent = `Locally hidden "${cur.name}" (stored in Hidden Layers list).`;
+  }
+
+  function hideAllDemoLayersLocally(): void {
+    let added = 0;
+    for (const demoId of DEFAULT_DEMO_LAYER_IDS) {
+      const l = layers.find((x) => x.layerId === demoId);
+      if (l && l.freenetLayerContractId) continue; // keep if user actually published it live
+      if (!hiddenLayerIds.has(demoId)) {
+        hiddenLayerIds.add(demoId);
+        added += 1;
+      }
+    }
+    ensureActiveLayerVisible();
+    void persistWorkspace();
+    rebuildLayerDropdown();
+    renderHiddenLayersModal();
+    renderInspector(null);
+    centerOnActiveLayer();
+    refreshLayerView();
+    vitalityStatus.textContent =
+      added > 0
+        ? `Locally hid ${added} example layer(s). Use "Hidden (${hiddenLayerIds.size})" anytime to restore.`
+        : `All example layers are already hidden.`;
+  }
+
+  document.getElementById("btn-hide-active-layer")?.addEventListener("click", hideActiveLayerLocally);
+  document.getElementById("btn-hide-all-demos")?.addEventListener("click", hideAllDemoLayersLocally);
+  btnHiddenLayersOpen.addEventListener("click", () => {
+    renderHiddenLayersModal();
+    hiddenLayersModal.style.display = "flex";
+  });
+  document.getElementById("btn-hidden-layers-close")?.addEventListener("click", () => {
+    hiddenLayersModal.style.display = "none";
+  });
+  document.getElementById("btn-modal-hide-demos")?.addEventListener("click", hideAllDemoLayersLocally);
+  document.getElementById("btn-modal-unhide-all")?.addEventListener("click", () => {
+    const count = hiddenLayerIds.size;
+    hiddenLayerIds.clear();
+    ensureActiveLayerVisible();
+    void persistWorkspace();
+    rebuildLayerDropdown();
+    renderHiddenLayersModal();
+    centerOnActiveLayer();
+    refreshLayerView();
+    hiddenLayersModal.style.display = "none";
+    vitalityStatus.textContent = count > 0 ? `Restored ${count} hidden layer(s).` : "No hidden layers to restore.";
+  });
+
   function rebuildLayerDropdown(): void {
+    ensureActiveLayerVisible();
     layerSelect.innerHTML = "";
+    let visibleCount = 0;
     layers.forEach((l, i) => {
+      if (hiddenLayerIds.has(l.layerId)) return;
       ensureLayerGovDefaults(l, cutoffTs);
       const buckets = classifyLayerBuckets(l, cutoffTs);
       if (activeBucketFilter !== "All" && !buckets.includes(activeBucketFilter) && i !== activeLayerIdx) {
@@ -992,18 +1146,29 @@ async function bootstrap(): Promise<void> {
       const star = l.favorite ? "★ " : "";
       opt.textContent = `${star}${l.name} [${l.weightClass}]`;
       layerSelect.appendChild(opt);
+      visibleCount += 1;
     });
-    layerSelect.value = String(activeLayerIdx);
+    if (visibleCount === 0) {
+      const opt = document.createElement("option");
+      opt.value = "-1";
+      opt.disabled = true;
+      opt.selected = true;
+      opt.textContent = `All layers hidden — click + New, Discover LDI, or Hidden (${hiddenLayerIds.size})`;
+      layerSelect.appendChild(opt);
+    } else {
+      layerSelect.value = String(activeLayerIdx);
+    }
+    btnHiddenLayersOpen.textContent = `Hidden (${hiddenLayerIds.size})`;
   }
   rebuildLayerDropdown();
 
   function renderInspector(pt: CivicPoint | null): void {
     selectedPoint = pt;
-    if (!pt) {
+    const layer = layers[activeLayerIdx];
+    if (!pt || !layer) {
       inspector.innerHTML = `<span class="muted">No point selected.</span>`;
       return;
     }
-    const layer = layers[activeLayerIdx];
     ensureLayerGovDefaults(layer, cutoffTs);
     modTargetPoint.value = pt.pointId;
     reportTargetPoint.value = pt.pointId;
@@ -1278,6 +1443,20 @@ async function bootstrap(): Promise<void> {
 
   function refreshLayerView(): void {
     const layer = layers[activeLayerIdx];
+    if (!layer) {
+      map.setPoints([]);
+      tmLabel.textContent = `0 visible · Hidden (${hiddenLayerIds.size})`;
+      btnFavLayer.textContent = "☆";
+      btnFavLayer.classList.remove("fav-active");
+      layerBucketsRow.innerHTML = `<span class="pill">No active layer</span>`;
+      presidioBadge.textContent = "Presidio: —";
+      presidioBadge.className = "pill";
+      canaryBadge.textContent = "Canary: —";
+      canaryBadge.className = "pill";
+      scorePill.textContent = "S: —";
+      powPill.textContent = "Genesis: —";
+      return;
+    }
     ensureLayerGovDefaults(layer, cutoffTs);
     const snap = evaluateTimeMachine(layer, cutoffTs, applyModFilter);
     map.setPoints(snap.visiblePoints);
@@ -1334,6 +1513,10 @@ async function bootstrap(): Promise<void> {
 
   function centerOnActiveLayer(): void {
     const layer = layers[activeLayerIdx];
+    if (!layer) {
+      map.setViewport({ centerLat: 20.0, centerLon: 0.0, zoom: 2.2 });
+      return;
+    }
     if (layer.center) {
       map.setViewport({
         centerLat: layer.center.lat,
@@ -1452,6 +1635,10 @@ async function bootstrap(): Promise<void> {
     if (!wasm) return;
     const text = newTextEl.value.trim() || "New civic observation";
     const layer = layers[activeLayerIdx];
+    if (!layer) {
+      powStatusEl.textContent = "Create or unhide a layer first before adding a point.";
+      return;
+    }
     const selectedFile = newPointMediaEl.files?.[0] ?? null;
 
     if (freenetWs?.delegateReady && layer.freenetLayerContractId) {
@@ -1859,6 +2046,7 @@ async function bootstrap(): Promise<void> {
   // Zero-Creator-Power & Evergreen LDI handlers
   btnFavLayer.addEventListener("click", () => {
     const layer = layers[activeLayerIdx];
+    if (!layer) return;
     ensureLayerGovDefaults(layer, cutoffTs);
     layer.favorite = !layer.favorite;
     if (layer.favorite && wasm) {
@@ -1875,6 +2063,7 @@ async function bootstrap(): Promise<void> {
   document.getElementById("btn-layer-still-valid")?.addEventListener("click", async () => {
     if (!wasm) return;
     const layer = layers[activeLayerIdx];
+    if (!layer) return;
     const nowTs = liveNowTs();
     if (freenetWs?.connected && layer.freenetLdiContractId && layer.freenetLdiRecordCborHex) {
       vitalityStatus.textContent = "Solving 17-bit Evergreen LayerVote PoW & updating live LdiAnnounceContract…";
@@ -2134,6 +2323,14 @@ async function bootstrap(): Promise<void> {
         if (seenLdiIds.has(res.ldiContractId)) continue;
         seenLdiIds.add(res.ldiContractId);
         for (const remoteLayer of res.layers) {
+          // Locally hidden layer: keep reference for Hidden Layers modal, skip network sync & auto-selection!
+          if (hiddenLayerIds.has(remoteLayer.layerId)) {
+            if (!layers.some((l) => l.layerId === remoteLayer.layerId)) {
+              ensureLayerGovDefaults(remoteLayer, liveNowTs());
+              layers.push(remoteLayer);
+            }
+            continue;
+          }
           const sig = signalTotals.get(remoteLayer.layerId);
           if (sig) {
             ensureLayerGovDefaults(remoteLayer, liveNowTs());
@@ -2205,9 +2402,16 @@ async function bootstrap(): Promise<void> {
           activeLayerIdx?: number;
           activeLayerId?: string | null;
           lastSelectedPointId?: string | null;
+          hiddenLayerIds?: unknown[];
           layers?: unknown[];
         }>();
         if (saved && (saved.version === 1 || saved.version === 2) && Array.isArray(saved.layers)) {
+          hiddenLayerIds.clear();
+          if (Array.isArray(saved.hiddenLayerIds)) {
+            for (const h of saved.hiddenLayerIds) {
+              if (typeof h === "string" && h.length > 0) hiddenLayerIds.add(h);
+            }
+          }
           const validSaved = saved.layers.filter(isValidCivicLayer);
           let mergedLayers: CivicLayer[] = [];
           if (saved.version === 2) {
@@ -2233,29 +2437,31 @@ async function bootstrap(): Promise<void> {
             } else {
               activeLayerIdx = Math.max(0, Math.min(layers.length - 1, saved.activeLayerIdx ?? 0));
             }
+            ensureActiveLayerVisible();
             rebuildLayerDropdown();
             centerOnActiveLayer();
-            // Scalability: lazy-sync ONLY the active layer on boot (O(1) startup regardless of workspace size!)
+            // Scalability: lazy-sync ONLY the active visible layer on boot (O(1) startup regardless of workspace size!)
             const active = layers[activeLayerIdx];
-            const syncedPts = await syncAllLayerContractsFromNode(active, true);
-            if (active.freenetBucketContractId) {
+            const syncedPts = active ? await syncAllLayerContractsFromNode(active, true) : 0;
+            if (active?.freenetBucketContractId) {
               freenetContractIdInput.value = active.freenetBucketContractId;
-            } else if (active.freenetLayerContractId) {
+            } else if (active?.freenetLayerContractId) {
               freenetContractIdInput.value = active.freenetLayerContractId;
             }
             rebuildLayerDropdown();
             refreshLayerView();
-            const preferredLivePt =
-              (saved.lastSelectedPointId
-                ? active.points.find((p) => p.pointId === saved.lastSelectedPointId)
-                : undefined) ??
-              [...active.points].reverse().find((p) => p.tags.includes("freenet-p2p") && p.media.length > 0) ??
-              [...active.points].reverse().find((p) => p.tags.includes("freenet-p2p"));
+            const preferredLivePt = active
+              ? (saved.lastSelectedPointId
+                  ? active.points.find((p) => p.pointId === saved.lastSelectedPointId)
+                  : undefined) ??
+                [...active.points].reverse().find((p) => p.tags.includes("freenet-p2p") && p.media.length > 0) ??
+                [...active.points].reverse().find((p) => p.tags.includes("freenet-p2p"))
+              : undefined;
             if (preferredLivePt) {
               map.setSelectedPoint(preferredLivePt.pointId);
               renderInspector(preferredLivePt);
             }
-            restoredNote = ` · restored ${layers.length} layers (${syncedPts} live pts on active layer)`;
+            restoredNote = ` · restored ${layers.length} layers (${syncedPts} live pts on active layer${hiddenLayerIds.size > 0 ? `, ${hiddenLayerIds.size} hidden` : ""})`;
           }
         }
       } catch (loadErr) {
@@ -2427,6 +2633,7 @@ async function bootstrap(): Promise<void> {
       const parsed = JSON.parse(text) as {
         version?: number;
         activeLayerIdx?: number;
+        hiddenLayerIds?: unknown[];
         layers?: unknown[];
       };
       const candidateLayers = Array.isArray(parsed.layers)
@@ -2452,9 +2659,16 @@ async function bootstrap(): Promise<void> {
             (l) => l.freenetLayerContractId && l.ownerPk !== freenetWs?.identityPublicKeyHex
           ).length
         : 0;
+      hiddenLayerIds.clear();
+      if (Array.isArray(parsed.hiddenLayerIds)) {
+        for (const h of parsed.hiddenLayerIds) {
+          if (typeof h === "string" && h.length > 0) hiddenLayerIds.add(h);
+        }
+      }
       layers.splice(0, layers.length, ...candidateLayers);
       layers.forEach((l) => ensureLayerGovDefaults(l, DEMO_NOW_TS));
       activeLayerIdx = Math.max(0, Math.min(layers.length - 1, parsed.activeLayerIdx ?? 0));
+      ensureActiveLayerVisible();
       let syncedPts = 0;
       if (freenetWs?.connected && layers[activeLayerIdx]) {
         syncedPts = await syncAllLayerContractsFromNode(layers[activeLayerIdx], true);
@@ -2480,6 +2694,10 @@ async function bootstrap(): Promise<void> {
       return;
     }
     const layer = layers[activeLayerIdx];
+    if (!layer) {
+      freenetSyncStatus.textContent = "Create or unhide a layer first before publishing.";
+      return;
+    }
     // Guard against overwriting another owner's already-published layer
     if (
       layer.freenetLayerContractId &&
