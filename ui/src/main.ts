@@ -81,7 +81,7 @@ async function bootstrap(): Promise<void> {
           <span id="score-pill" class="pill hide-mobile">S: —</span>
           <span id="pow-pill" class="pill hide-mobile">PoW: —</span>
           <span id="cluster-pill" class="pill hide-mobile">Points: —</span>
-          <button id="btn-about-open" class="pill hide-mobile" style="cursor:pointer;">About &amp; Source</button>
+          <button id="btn-about-open" class="pill hide-mobile" style="cursor:pointer;">About</button>
         </div>
 
         <div class="zoom-controls">
@@ -149,7 +149,6 @@ async function bootstrap(): Promise<void> {
           <div class="mono" style="line-height:1.6;">
             License: LGPL-3.0-or-later<br/>
             Basemap: Natural Earth 50m (Public Domain / CC0, packed offline)<br/>
-            Source: github.com/HostFat/geolattice (reproducible WASM hashes in migrations/registry.toml)<br/>
             WASM components: 15 isolated contracts + user-delegate v0.4.0
           </div>
         </div>
