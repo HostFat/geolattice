@@ -127,6 +127,10 @@ export interface CivicLayer {
   freenetBucketKeyHex?: string;
   /** Per-cell + per-epoch sharded SpatialBucketContract map: key = `${cell}:${epoch}`. */
   freenetBuckets?: Record<string, { contractId: string; keyHex: string; cell: string; epoch: number }>;
+  /** Observed authoritative point count per shard key `${cell}:${epoch}` (triggers auto-overflow at >= 320 pts). */
+  freenetBucketPointCounts?: Record<string, number>;
+  /** Original genesis point PoW floor (for Raid Mode on-chain verification against LayerParams). */
+  genesisPointPowFloorQ8?: number;
   freenetH3Cell?: string;
   ownerCanarySeq?: number;
   freenetModFilterContractId?: string;

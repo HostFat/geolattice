@@ -725,19 +725,24 @@ export class FreenetWsClient {
     });
 
     if (layer.freenetModFilterContractId && layer.freenetModFilterKeyHex) {
-      const upd = this.wasm.freenetEncodeUpdateContract(
-        layer.freenetModFilterKeyHex,
-        fin.state_delta_hex
-      );
-      await this.sendFrameSerialized(
-        upd.frame_hex,
-        (m) => m.kind === "update_response" && m.contract_id === layer.freenetModFilterContractId
-      );
-      return {
-        eventIdHex: fin.event_id_hex,
-        modFilterContractId: layer.freenetModFilterContractId,
-        modFilterKeyHex: layer.freenetModFilterKeyHex,
-      };
+      try {
+        const upd = this.wasm.freenetEncodeUpdateContract(
+          layer.freenetModFilterKeyHex,
+          fin.state_delta_hex
+        );
+        await this.sendFrameSerialized(
+          upd.frame_hex,
+          (m) => m.kind === "update_response" && m.contract_id === layer.freenetModFilterContractId,
+          `update:mod-filter:${layer.freenetModFilterContractId.slice(0, 8)}`
+        );
+        return {
+          eventIdHex: fin.event_id_hex,
+          modFilterContractId: layer.freenetModFilterContractId,
+          modFilterKeyHex: layer.freenetModFilterKeyHex,
+        };
+      } catch {
+        // fallback to PUT (creates or CRDT-merges)
+      }
     }
 
     const modWasmHex = await this.fetchVerifiedContractWasmHex("mod-filter");
@@ -756,6 +761,210 @@ export class FreenetWsClient {
       eventIdHex: fin.event_id_hex,
       modFilterContractId: String(resp.contract_id ?? put.contract_id),
       modFilterKeyHex: put.contract_key_hex,
+    };
+  }
+
+  /**
+   * Publish a delegate-signed `OverlayActionKind::ModNote` to `ModFilterContract v0.2`
+   * (used both for on-chain layer title/description `LAYER_META:{...}` and live ModNotes!).
+   */
+  async publishModNoteOverlay(
+    layer: CivicLayer,
+    targetPointIdHex: string,
+    note: string,
+    declaredTs: number
+  ): Promise<{ actionIdHex: string; modFilterContractId: string; modFilterKeyHex: string }> {
+    if (!this.delegateReady || !this.identityPublicKeyHex) {
+      throw new Error("user-delegate not initialized");
+    }
+    const actorPkHex = this.identityPublicKeyHex;
+    const authorityPkHex = actorPkHex;
+    const targetPidHex = /^[0-9a-f]{64}$/i.test(targetPointIdHex)
+      ? targetPointIdHex.toLowerCase()
+      : this.wasm.blake3Hex(utf8ToHex(targetPointIdHex));
+    const trimmedNote = note.trim().slice(0, 390);
+    if (!trimmedNote) throw new Error("ModNote cannot be empty");
+
+    const prep = this.wasm.prepareModNoteAction({
+      layerIdHex: layer.layerId,
+      targetPointIdHex: targetPidHex,
+      note: trimmedNote,
+      declaredTs,
+      actorPkHex,
+    });
+    const sig = await this.signWithDelegate(prep.signing_bytes_hex);
+    const fin = this.wasm.finalizeModFilterOverlayAction({
+      layerIdHex: layer.layerId,
+      authorityPkHex,
+      targetPointIdHex: targetPidHex,
+      note: trimmedNote,
+      declaredTs,
+      actorPkHex,
+      sigHex: sig.signatureHex,
+    });
+
+    if (
+      layer.freenetModFilterContractId &&
+      layer.freenetModFilterKeyHex &&
+      layer.ownerPk === actorPkHex
+    ) {
+      try {
+        const upd = this.wasm.freenetEncodeUpdateContract(
+          layer.freenetModFilterKeyHex,
+          fin.state_delta_hex
+        );
+        await this.sendFrameSerialized(
+          upd.frame_hex,
+          (m) => m.kind === "update_response" && m.contract_id === layer.freenetModFilterContractId,
+          `update:mod-note:${layer.freenetModFilterContractId.slice(0, 8)}`
+        );
+        return {
+          actionIdHex: fin.action_id_hex,
+          modFilterContractId: layer.freenetModFilterContractId,
+          modFilterKeyHex: layer.freenetModFilterKeyHex,
+        };
+      } catch {
+        // fallback to PUT
+      }
+    }
+
+    const modWasmHex = await this.fetchVerifiedContractWasmHex("mod-filter");
+    const put = this.wasm.freenetEncodePutContract({
+      wasmHex: modWasmHex,
+      paramsHex: fin.params_hex,
+      stateHex: fin.state_delta_hex,
+      subscribe: true,
+    });
+    const resp = await this.sendFrameSerialized(
+      put.frame_hex,
+      (m) => m.kind === "put_response" && m.contract_id === put.contract_id,
+      `put:mod-note:${put.contract_id.slice(0, 8)}`
+    );
+    return {
+      actionIdHex: fin.action_id_hex,
+      modFilterContractId: String(resp.contract_id ?? put.contract_id),
+      modFilterKeyHex: put.contract_key_hex,
+    };
+  }
+
+  /**
+   * Deterministically discover & fetch the Layer Owner's `ModFilterContract v0.2`
+   * (gives third-party readers both the real human-readable layer title/description AND Hide/Unhide events!).
+   */
+  async discoverOwnerModFilter(layer: CivicLayer): Promise<{
+    contractId: string;
+    keyHex: string;
+    events: Array<{
+      rev: number;
+      declared_ts: number;
+      action: ModAction;
+      target_point_id: string;
+      target_media_hash?: string | null;
+      reason_code: number;
+    }>;
+    permanentIllegalHashes: string[];
+    overlayNotes: Array<{
+      target_point_id: string;
+      note: string;
+      actor_pk_hex: string;
+      declared_ts: number;
+    }>;
+    layerMeta: { name: string; description: string } | null;
+  }> {
+    await this.connect();
+    const modWasmHex = await this.fetchVerifiedContractWasmHex("mod-filter");
+    const derived = this.wasm.deriveModFilterContract({
+      modFilterWasmHex: modWasmHex,
+      layerIdHex: layer.layerId,
+      authorityPkHex: layer.ownerPk,
+    });
+    const req = this.wasm.freenetEncodeGetContract(derived.contract_id, true);
+    const resp = await this.sendFrameSerialized(
+      req.frame_hex,
+      (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
+      `get:mod-filter:${derived.contract_id.slice(0, 8)}`,
+      3_500
+    );
+    const dec = this.wasm.decodeModFilterState(String(resp.state_hex ?? ""));
+    const overlayNotes = dec.overlay_notes ?? [];
+    let layerMeta: { name: string; description: string } | null = null;
+    let bestTs = -1;
+    for (const n of overlayNotes) {
+      if (
+        n.target_point_id === layer.layerId &&
+        n.actor_pk_hex === layer.ownerPk &&
+        n.note.startsWith("LAYER_META:") &&
+        n.declared_ts >= bestTs
+      ) {
+        try {
+          const parsed = JSON.parse(n.note.slice("LAYER_META:".length)) as { n?: string; d?: string };
+          if (typeof parsed.n === "string" && parsed.n.trim().length > 0) {
+            bestTs = n.declared_ts;
+            layerMeta = {
+              name: parsed.n.trim(),
+              description: typeof parsed.d === "string" ? parsed.d.trim() : "",
+            };
+          }
+        } catch {
+          // ignore malformed meta note
+        }
+      }
+    }
+    return {
+      contractId: derived.contract_id,
+      keyHex: derived.contract_key_hex,
+      events: dec.events,
+      permanentIllegalHashes: dec.permanent_illegal_hashes,
+      overlayNotes: overlayNotes.filter(
+        (n) => !(n.target_point_id === layer.layerId && n.note.startsWith("LAYER_META:"))
+      ),
+      layerMeta,
+    };
+  }
+
+  /** Sign a `RaidPowEpoch` inside `user-delegate` and publish it via `UPDATE` to `LayerContract v0.2`! */
+  async publishRaidPowEpochUpdate(
+    layer: CivicLayer,
+    nextEpoch: number,
+    elevatedPointPowQ8: number
+  ): Promise<{ epochIdHex: string; powEpoch: number; elevatedPointPowQ8: number; contractId: string }> {
+    if (!this.delegateReady || !this.identityPublicKeyHex) {
+      throw new Error("user-delegate not initialized");
+    }
+    if (!layer.freenetLayerContractId || !layer.freenetLayerKeyHex) {
+      throw new Error("Layer is not published on Freenet yet");
+    }
+    const ownerPkHex = this.identityPublicKeyHex;
+    const minFloorQ8 = layer.genesisPointPowFloorQ8 ?? Math.min(layer.pointPowFloorQ8, elevatedPointPowQ8);
+    const powEpochNonceHex = random32BytesHex().slice(0, 32); // 16 random bytes
+    const prep = this.wasm.prepareRaidPowEpoch({
+      layerIdHex: layer.layerId,
+      powEpoch: nextEpoch,
+      powEpochNonceHex,
+      elevatedPointPowQ8,
+      ownerPkHex,
+    });
+    const sig = await this.signWithDelegate(prep.signing_bytes_hex);
+    const fin = this.wasm.finalizeLayerRaidUpdate({
+      layerIdHex: layer.layerId,
+      powEpoch: nextEpoch,
+      powEpochNonceHex,
+      elevatedPointPowQ8,
+      minFloorQ8,
+      ownerPkHex,
+      sigHex: sig.signatureHex,
+    });
+    const upd = this.wasm.freenetEncodeUpdateContract(layer.freenetLayerKeyHex, fin.state_hex);
+    await this.sendFrameSerialized(
+      upd.frame_hex,
+      (m) => m.kind === "update_response" && m.contract_id === layer.freenetLayerContractId,
+      `update:raid:${layer.freenetLayerContractId.slice(0, 8)}`
+    );
+    return {
+      epochIdHex: fin.epoch_id_hex,
+      powEpoch: nextEpoch,
+      elevatedPointPowQ8,
+      contractId: layer.freenetLayerContractId,
     };
   }
 
@@ -903,7 +1112,6 @@ export class FreenetWsClient {
     const latE7 = Math.round(pointInput.lat * 1e7);
     const lonE7 = Math.round(pointInput.lon * 1e7);
     const floorQ8 = layer.pointPowFloorQ8;
-    const epoch = layer.raidPowEpoch ?? 0;
 
     // Step 1: Pre-PoW MAX_LIGHT_POINT_BYTES (4096 B) check + per-point shard cell derivation!
     const prep1 = this.wasm.preparePointForDelegate({
@@ -921,6 +1129,20 @@ export class FreenetWsClient {
       media: pointInput.media,
     });
     const pointCellU64 = prep1.point_cell_u64;
+
+    // Scalability: Automatic Overflow Epoch Rollover when a 5.5 km cell approaches the 360-pt cap (>= 320 pts)!
+    let epoch = layer.raidPowEpoch ?? 0;
+    if (layer.freenetBuckets) {
+      for (const b of Object.values(layer.freenetBuckets)) {
+        if (b.cell === pointCellU64 && b.epoch > epoch) {
+          epoch = b.epoch;
+        }
+      }
+    }
+    const SHARD_OVERFLOW_THRESHOLD = 320;
+    while ((layer.freenetBucketPointCounts?.[`${pointCellU64}:${epoch}`] ?? 0) >= SHARD_OVERFLOW_THRESHOLD) {
+      epoch += 1;
+    }
     const shardKey = `${pointCellU64}:${epoch}`;
 
     onProgress?.(`Solving ${(floorQ8 / 256).toFixed(1)}-bit point PoW (${prep1.estimated_cbor_bytes} B)…`);
@@ -1027,6 +1249,7 @@ export class FreenetWsClient {
     stateHex: string;
     decodedBucketPoints: CivicPoint[] | null;
     decodedLayerCanaries: Array<{ owner_pk_hex: string; seq: number; declared_ts: number; cadence_days: number }> | null;
+    decodedLayerRaid: { pow_epoch: number; elevated_point_pow_q8: number } | null;
     decodedModFilter: {
       events: Array<{
         rev: number;
@@ -1037,6 +1260,12 @@ export class FreenetWsClient {
         reason_code: number;
       }>;
       permanent_illegal_hashes: string[];
+      overlay_notes?: Array<{
+        target_point_id: string;
+        note: string;
+        actor_pk_hex: string;
+        declared_ts: number;
+      }>;
     } | null;
     decodedMediaChunk: {
       retired: boolean;
@@ -1063,6 +1292,7 @@ export class FreenetWsClient {
       declared_ts: number;
       cadence_days: number;
     }> | null = null;
+    let decodedLayerRaid: { pow_epoch: number; elevated_point_pow_q8: number } | null = null;
     let decodedModFilter: {
       events: Array<{
         rev: number;
@@ -1073,6 +1303,12 @@ export class FreenetWsClient {
         reason_code: number;
       }>;
       permanent_illegal_hashes: string[];
+      overlay_notes?: Array<{
+        target_point_id: string;
+        note: string;
+        actor_pk_hex: string;
+        declared_ts: number;
+      }>;
     } | null = null;
     let decodedMediaChunk: {
       retired: boolean;
@@ -1088,6 +1324,7 @@ export class FreenetWsClient {
       try {
         const l = this.wasm.decodeLayerState(stateHex);
         decodedLayerCanaries = l.canaries;
+        decodedLayerRaid = l.raid_pow_epoch ?? null;
       } catch {
         try {
           decodedModFilter = this.wasm.decodeModFilterState(stateHex);
@@ -1106,6 +1343,7 @@ export class FreenetWsClient {
       stateHex,
       decodedBucketPoints,
       decodedLayerCanaries,
+      decodedLayerRaid,
       decodedModFilter,
       decodedMediaChunk,
     };

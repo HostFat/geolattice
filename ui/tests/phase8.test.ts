@@ -25,6 +25,8 @@ import {
   solveVitalityPingPow,
   submitPowSignalBallot,
 } from "../src/governance/zeroCreator";
+import { bytesToHex } from "../src/freenet/freenetWs";
+import { sanitizeAndPreparePhoto } from "../src/media/photoPipeline";
 import { decodeGlMap } from "../src/map/glmapLoader";
 import { createInitialLayers, DEMO_NOW_TS } from "../src/state/sampleData";
 import { evaluateTimeMachine } from "../src/state/timeMachine";
@@ -163,5 +165,66 @@ describe("Phase 8 — ModFilter, 1-Click Fork, OwnerCanary, PoW Report & Fail-So
     const sig3 = submitPowSignalBallot(wasm, vatican, "Deboost", DEMO_NOW_TS);
     expect(sig3.status).toBe("Contested");
     expect(evaluatePowSignalStatus(vatican)).toBe("Contested");
+  });
+
+  it("extracts EXIF DateTimeOriginal, strips 100% of EXIF/GPS/COM bytes fail-closed, and decodes point cells", async () => {
+    const wasmBytes = await readFile(resolve(process.cwd(), "public/geolattice_common.wasm"));
+    const wasm = await GeoLatticeWasm.fromBytes(wasmBytes);
+
+    // Build a minimal JPEG containing APP1 (EXIF DateTimeOriginal="2026:11:20 14:30:00") + COM ("GPS_LEAK_41.9029")
+    const dtBytes = new TextEncoder().encode("2026:11:20 14:30:00\0");
+    const tiff = new Uint8Array(64);
+    tiff.set([0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00], 0); // II, 42, IFD0@8
+    tiff.set([0x01, 0x00], 8); // 1 entry in IFD0
+    // Tag 0x8769 (ExifIFDPointer), LONG (4), count 1, offset 26
+    tiff.set([0x69, 0x87, 0x04, 0x00, 0x01, 0x00, 0x00, 0x00, 0x1a, 0x00, 0x00, 0x00], 10);
+    tiff.set([0x01, 0x00], 26); // 1 entry in ExifIFD
+    // Tag 0x9003 (DateTimeOriginal), ASCII (2), count 20, offset 44
+    tiff.set([0x03, 0x90, 0x02, 0x00, 0x14, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00], 28);
+    tiff.set(dtBytes, 44);
+    const app1Payload = new Uint8Array(6 + tiff.length);
+    app1Payload.set([0x45, 0x78, 0x69, 0x66, 0x00, 0x00], 0); // "Exif\0\0"
+    app1Payload.set(tiff, 6);
+    const app1Len = app1Payload.length + 2;
+    const comSecret = new TextEncoder().encode("GPS_LEAK_41.9029,12.4534");
+    const comLen = comSecret.length + 2;
+
+    const rawJpeg = new Uint8Array([
+      0xff, 0xd8, // SOI
+      0xff, 0xe1, (app1Len >> 8) & 0xff, app1Len & 0xff, ...app1Payload,
+      0xff, 0xfe, (comLen >> 8) & 0xff, comLen & 0xff, ...comSecret,
+      0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, 0x7f, // minimal SOS
+      0xff, 0xd9, // EOI
+    ]);
+
+    const res = await sanitizeAndPreparePhoto(rawJpeg, "image/jpeg", 1_800_000_000, wasm);
+    expect(res.captureDateSource).toBe("exif_datetime_original");
+    expect(res.rawExifDateTime).toBe("2026:11:20 14:30:00");
+    expect(res.captureDayUtc).toBe(Math.floor(Date.UTC(2026, 10, 20) / 86_400_000));
+    expect(res.strippedExifBytes).toBe(true);
+    expect(res.bytes.length).toBeLessThan(rawJpeg.length);
+
+    const outAscii = new TextDecoder("latin1").decode(res.bytes);
+    expect(outAscii).not.toContain("Exif");
+    expect(outAscii).not.toContain("GPS_LEAK");
+    expect(wasm.extractExifCaptureDay(bytesToHex(res.bytes)).source).toBe("none");
+
+    // Verify point-cell center decoding matches London within 0.05 deg
+    const prep = wasm.preparePointForDelegate({
+      layerIdHex: "11".repeat(32),
+      vocabIdHex: "22".repeat(32),
+      vocabCode: 1,
+      authorPkHex: "33".repeat(32),
+      latE7: Math.round(51.5074 * 1e7),
+      lonE7: Math.round(-0.1278 * 1e7),
+      createdTs: 1_800_000_000,
+      provenance: 2,
+      bodyText: "London cell test",
+      secondaryTags: [],
+      dagParentsHex: [],
+    });
+    const center = wasm.decodePointCellCenter(prep.point_cell_u64);
+    expect(Math.abs(center.lat - 51.5074)).toBeLessThan(0.06);
+    expect(Math.abs(center.lon - -0.1278)).toBeLessThan(0.06);
   });
 });

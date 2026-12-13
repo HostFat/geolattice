@@ -120,6 +120,18 @@ export class OfflineVectorMap {
     return { ...this.vp };
   }
 
+  getVisibleBounds(marginDeg = 0.25): { minLat: number; maxLat: number; minLon: number; maxLon: number } {
+    const w = this.canvas.clientWidth || 1024;
+    const h = this.canvas.clientHeight || 768;
+    const cx = lonToWorldX(this.vp.centerLon, this.vp.zoom);
+    const cy = latToWorldY(this.vp.centerLat, this.vp.zoom);
+    const minLon = Math.max(-180, worldXToLon(cx - w / 2, this.vp.zoom) - marginDeg);
+    const maxLon = Math.min(180, worldXToLon(cx + w / 2, this.vp.zoom) + marginDeg);
+    const maxLat = Math.min(85, worldYToLat(cy - h / 2, this.vp.zoom) + marginDeg);
+    const minLat = Math.max(-85, worldYToLat(cy + h / 2, this.vp.zoom) - marginDeg);
+    return { minLat, maxLat, minLon, maxLon };
+  }
+
   setViewport(vp: Partial<MapViewport>): void {
     this.vp = {
       centerLat: clampLat(vp.centerLat ?? this.vp.centerLat),

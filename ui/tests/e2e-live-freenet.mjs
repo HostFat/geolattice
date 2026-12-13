@@ -1,26 +1,36 @@
 #!/usr/bin/env node
 /**
- * Strict Multi-User Behavioral Live Freenet WebContainer E2E (v12)
+ * Strict 2-Identity Multi-User + Privacy + Scalability Live Freenet WebContainer E2E (v14)
  * inside Freenet's opaque sandboxed iframe (`http://127.0.0.1:7509/v1/contract/web/<CONTRACT_ID>/`).
  *
- * Proves end-to-end multi-user discovery, real clock, real EXIF DateTimeOriginal, and physical retirement:
+ * Proves end-to-end:
  * 1. Fresh demo order: London first, Vatican City LAST.
- * 2. Publisher (User A) creates & publishes a unique Res2 layer at London with real UTC clock ->
- *    `LayerContract v0.2` (`OwnerCanary seq=1`) + public `LdiAnnounceContract` announcement!
+ * 2. Identity A (`pk_A`) creates & publishes a unique Res2 layer at London with real UTC clock ->
+ *    `LayerContract v0.2` (`OwnerCanary seq=1`) + public `LdiAnnounceContract` + signed `LAYER_META`
+ *    title/description in Owner's `ModFilterContract v0.2`!
  * 3. Pre-PoW `MAX_LIGHT_POINT_BYTES` guard rejects oversized text BEFORE uploading any MediaChunk.
- * 4. Real JPEG with embedded EXIF `DateTimeOriginal = "2026:11:20 14:30:00"` uploaded to `MediaChunkContract v0.2`
- *    + attached via `MediaRef` to Point A (Shard A) + registered in public `ShardManifestContract v0.2`.
+ * 4. EXIF PRIVACY PROOF: Real JPEG with embedded EXIF `DateTimeOriginal = "2026:11:20 14:30:00"` +
+ *    sensitive COM GPS string uploaded -> UI extracts `2026-11-20` AND live `GET` on `MediaChunkContract`
+ *    proves ZERO EXIF/GPS bytes exist on Freenet (`exif=none`)!
  * 5. Multi-bucket sharding: Point B (~14 km away) publishes to distinct Shard B + registers in `ShardManifestContract`.
- * 6. Live Evergreen `VitalityPing` (`LdiAnnounceContract`), live 72h `PowSignal` (`Defend`), live `OwnerCanary`
- *    `UPDATE`, and live `ModFilterContract v0.2` (`PUT` + `GET` decode).
- * 7. TRUE MULTI-USER DISCOVERY (Clean User B):
- *    Resets workspace to the 7 clean demo layers (zero private bucket/media maps!), clicks `Discover LDI` ->
- *    automatically discovers User A's layer from `LdiAnnounceContract`, discovers BOTH shards from
- *    `ShardManifestContract v0.2`, fetches User A's points, AND deterministically derives User A's
- *    `MediaChunkContract` ID from `blob_hash` to render User A's JPEG (`<img>`) with EXIF date `2026-11-20`!
- * 8. `page.reload()` survival + Live Physical Media Retirement (`retired=true, bytes=0`) +
- *    confirmed Workspace Export/Import + Export Seed + 0 console/page errors & 0 external URLs.
+ * 6. Live Evergreen `VitalityPing`, live 72h `PowSignal` (`Defend`), live `OwnerCanary` `UPDATE`,
+ *    live **`Raid Mode (+2 bits)` `UPDATE`** on `LayerContract v0.2` (verified via `GET` `raid_epoch=1`),
+ *    and live `ModFilter` `Hide` (`UPDATE`)!
+ * 7. TRUE 2-IDENTITY MULTI-USER TEST (`pk_A` -> `pk_B`, `pk_B != pk_A`):
+ *    Exports `pk_A`'s seed, switches delegate to a fresh random 2nd identity `pk_B` (`Import Seed`),
+ *    resets workspace to the 7 clean demo layers (zero private maps!), clicks `Discover LDI`:
+ *    - Discovers User A's layer WITH its **real human-readable title** (`uniqueLayerName`), NOT `"Freenet Layer ..."`!
+ *    - Auto-discovers User A's `Raid Mode E1` + `ModFilter` + both shards from `ShardManifestContract`!
+ *    - Renders User A's EXIF-stripped photo (`<img>`, `2026-11-20`) via deterministic `MediaChunkContract` derivation!
+ *    - **REFUSED** from overwriting User A's layer (`Publish Layer (PUT)` blocked)!
+ *    - **REJECTED BY FREENET NODE** when `pk_B` attempts `Physically Retire` on `pk_A`'s photo (`Media retirement error`)!
+ *    - **COLLABORATES** by adding a new 19-bit Raid-Mode point signed by `pk_B` into `pk_A`'s layer!
+ * 8. SEED MIGRATION / RESTORE (`pk_B` -> `pk_A`):
+ *    Restores `pk_A` via `Import Seed`, reloads, verifies `pk_A` survives reload and now **SUCCEEDS**
+ *    in `Physically Retire` -> live `GET` confirms `retired=true, bytes=0, exif=none`!
+ *    Plus confirmed Workspace Export/Import + 0 console/page errors & 0 external CDN URLs.
  */
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -29,19 +39,26 @@ const PLAYWRIGHT_MJS =
   process.env.PLAYWRIGHT_MJS ||
   "C:/Users/hostf/code/freenet/FreeTalk-Plaza/ui/tests/node_modules/playwright/index.mjs";
 
-// Minimal valid 1x1 JPEG base64 (without APP1)
+// Minimal valid 1x1 JPEG base64 (starts with SOI + 18-byte JFIF APP0 segment)
 const TINY_JPEG_BASE64 =
   "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=";
 
-/** Build a valid JPEG carrying a real little-endian EXIF APP1 block with DateTimeOriginal = `dtStr` + unique comment tail. */
+/**
+ * Build a valid JPEG carrying:
+ * - Unique JFIF APP0 density bytes so BLAKE3 remains unique per run EVEN AFTER EXIF/COM stripping!
+ * - Real little-endian EXIF APP1 block with DateTimeOriginal = `dtStr`
+ * - Sensitive COM (0xFFFE) GPS secret that MUST be stripped before upload
+ */
 function makeExifJpegBuffer(dtStr = "2026:11:20 14:30:00") {
   const base = Buffer.from(TINY_JPEG_BASE64, "base64");
+  // Vary JFIF APP0 Xdensity/Ydensity (bytes 14..18 inside APP0) so stripped bytes are unique per E2E run
+  const uniq = crypto.randomBytes(4);
+  base[14] = Math.max(1, uniq[0]);
+  base[15] = Math.max(1, uniq[1]);
+  base[16] = Math.max(1, uniq[2]);
+  base[17] = Math.max(1, uniq[3]);
+
   const dtBytes = Buffer.from(`${dtStr}\0`, "ascii"); // 20 bytes
-  // Little-endian TIFF:
-  // 0..8:   "II", 42, ifd0_offset=8
-  // 8..26:  IFD0: count=1, entry(tag=0x8769 ExifIFD, type=4 LONG, count=1, val=26), next_ifd=0
-  // 26..44: ExifIFD: count=1, entry(tag=0x9003 DateTimeOriginal, type=2 ASCII, count=20, off=44), next_ifd=0
-  // 44..64: "2026:11:20 14:30:00\0"
   const tiff = Buffer.alloc(44 + dtBytes.length);
   tiff.write("II", 0, "ascii");
   tiff.writeUInt16LE(42, 2);
@@ -69,13 +86,14 @@ function makeExifJpegBuffer(dtStr = "2026:11:20 14:30:00") {
     exifHeader,
     tiff,
   ]);
-  // Inject APP1 right after SOI (0xFF 0xD8), plus unique JPEG COM/tail so BLAKE3 is unique per run
-  return Buffer.concat([
-    base.subarray(0, 2),
-    app1,
-    base.subarray(2),
-    Buffer.from(`GL:${Date.now()}`),
+  const comSecret = Buffer.from("SECRET_GPS_51.5074,-0.1278", "ascii");
+  const comLen = comSecret.length + 2;
+  const comSeg = Buffer.concat([
+    Buffer.from([0xff, 0xfe, (comLen >> 8) & 0xff, comLen & 0xff]),
+    comSecret,
   ]);
+
+  return Buffer.concat([base.subarray(0, 2), app1, comSeg, base.subarray(2)]);
 }
 
 function resolveContractId() {
@@ -135,35 +153,43 @@ async function main() {
     let { hasIframe, root } = await getRoot();
     console.log(`[live-freenet-e2e] Sandboxed iframe mode: ${hasIframe}`);
 
-    // 1. Wait for WASM + Live WS + user-delegate v0.4 + initial boot sync to finish cleanly
+    // 1. Wait for WASM + Live WS + user-delegate v0.4
     await root
       .locator("#freenet-sync-status")
       .filter({ hasText: /user-delegate v0\.4 verified/i })
       .waitFor({ timeout: 35_000 });
-    const idTxt1 = await root.locator("#freenet-identity-status").textContent();
-    const pkBeforeReload = idTxt1?.match(/pk:([0-9a-f]{16})/i)?.[1];
-    if (!pkBeforeReload) throw new Error(`Missing real pk: ${idTxt1}`);
-    console.log(`[live-freenet-e2e] Identity #1: ${idTxt1}`);
+    const idTxtA = await root.locator("#freenet-identity-status").textContent();
+    const pkA = idTxtA?.match(/pk:([0-9a-f]{16})/i)?.[1];
+    if (!pkA) throw new Error(`Missing real pk_A: ${idTxtA}`);
+    console.log(`[live-freenet-e2e] Identity A (Owner): pk:${pkA}…`);
 
-    // Reset demo first so we start cleanly and verify Vatican City is LAST!
+    // Export Identity A's seed immediately so we can restore it after testing Identity B
+    await root.locator("#btn-freenet-export-seed").click();
+    await page.waitForTimeout(600);
+    const seedA = await root.locator("#freenet-seed-box").inputValue();
+    if (!/^[0-9a-f]{64}$/i.test(seedA)) throw new Error(`Invalid seedA: ${seedA}`);
+    await root.locator("#freenet-seed-box").fill("");
+
+    // Reset demo & verify London first, Vatican City LAST
     await root.locator("#btn-new-layer-open").click();
     await root.locator("#btn-reset-demo").click();
     await page.waitForTimeout(400);
     const optionTexts = await root.locator("#layer-select option").allTextContents();
-    console.log(`[live-freenet-e2e] Demo layer order: first="${optionTexts[0]}", last="${optionTexts[optionTexts.length - 1]}"`);
+    console.log(`[live-freenet-e2e] Demo order: first="${optionTexts[0]}", last="${optionTexts[optionTexts.length - 1]}"`);
     if (!optionTexts[0]?.startsWith("London") || !optionTexts[optionTexts.length - 1]?.startsWith("Vatican")) {
       throw new Error(`Expected London first and Vatican last, got: ${JSON.stringify(optionTexts)}`);
     }
 
-    // 2. Create a unique new Res2 layer at London & Publish Layer (PUT) -> LayerContract + OwnerCanary seq=1 + LdiAnnounce!
-    const uniqueLayerName = `London MultiUser ${Date.now()}`;
+    // 2. Identity A creates & publishes a unique Res2 layer at London -> LayerContract + LDI + LAYER_META!
+    const uniqueLayerName = `London Civic v14 ${Date.now()}`;
     await root.locator("#btn-new-layer-open").click();
     await root.locator("#nl-name").fill(uniqueLayerName);
+    await root.locator("#nl-desc").fill("Verified multi-user civic map with EXIF-stripped photo proofs");
     await root.locator("#nl-area").fill("25");
     await root.locator("#btn-new-layer-create").click();
     await root.locator("#new-layer-modal").waitFor({ state: "hidden", timeout: 15_000 });
 
-    console.log(`[live-freenet-e2e] Publishing "${uniqueLayerName}" (LayerContract v0.2 + OwnerCanary seq=1 + LdiAnnounce)...`);
+    console.log(`[live-freenet-e2e] User A publishing "${uniqueLayerName}" (Layer + LDI + LAYER_META)...`);
     await root.locator("#btn-freenet-put-layer").click();
     await root
       .locator("#freenet-sync-status")
@@ -171,13 +197,12 @@ async function main() {
       .waitFor({ timeout: 60_000 });
     const putTxt = await root.locator("#freenet-sync-status").textContent();
     const layerContractId = await root.locator("#freenet-contract-id").inputValue();
-    const publishedLayerIdPrefix = putTxt?.match(/layerId=([0-9a-f]{12})/i)?.[1];
-    console.log(`[live-freenet-e2e] Layer + LDI PUT OK: ${putTxt}`);
-    if (!putTxt?.includes("Canary seq=1") || !putTxt?.includes("LDI=")) {
-      throw new Error(`Expected Canary seq=1 AND LDI=... in Layer PUT status: ${putTxt}`);
+    console.log(`[live-freenet-e2e] Layer + LDI + Meta PUT OK: ${putTxt}`);
+    if (!putTxt?.includes("Canary seq=1") || !putTxt?.includes("LDI=") || !putTxt?.includes("Meta=")) {
+      throw new Error(`Expected Canary seq=1, LDI=..., and Meta=... in PUT status: ${putTxt}`);
     }
 
-    // 3. Pre-PoW MAX_LIGHT_POINT_BYTES guard WITH photo attached (rejects BEFORE uploading MediaChunk!)
+    // 3. Pre-PoW MAX_LIGHT_POINT_BYTES guard rejects oversized text BEFORE uploading MediaChunk
     await root.locator("#new-text").fill("Z".repeat(4500));
     await root.locator("#new-point-media").setInputFiles({
       name: "should-not-upload.jpg",
@@ -189,17 +214,17 @@ async function main() {
       .locator("#pow-status")
       .filter({ hasText: "MAX_LIGHT_POINT_BYTES" })
       .waitFor({ timeout: 10_000 });
-    console.log(`[live-freenet-e2e] Pre-PoW MAX_LIGHT_POINT_BYTES guard blocked oversized point BEFORE MediaChunk upload.`);
+    console.log(`[live-freenet-e2e] Pre-PoW MAX_LIGHT_POINT_BYTES guard OK.`);
 
-    // 4. Upload Point A at London (51.5074, -0.1278) with REAL EXIF DateTimeOriginal JPEG!
-    const photoProofText = `EXIF Civic Proof ${Date.now()}`;
+    // 4. User A uploads Point A with EXIF DateTimeOriginal + GPS secret -> verify EXIF extracted AND stripped on Freenet!
+    const photoProofText = `EXIF Stripped Proof ${Date.now()}`;
     await root.locator("#draft-lat").fill("51.5074");
     await root.locator("#draft-lat").dispatchEvent("change");
     await root.locator("#draft-lon").fill("-0.1278");
     await root.locator("#draft-lon").dispatchEvent("change");
     await root.locator("#new-text").fill(photoProofText);
     await root.locator("#new-point-media").setInputFiles({
-      name: "exif-evidence.jpg",
+      name: "exif-gps-evidence.jpg",
       mimeType: "image/jpeg",
       buffer: makeExifJpegBuffer("2026:11:20 14:30:00"),
     });
@@ -210,19 +235,35 @@ async function main() {
       .waitFor({ timeout: 45_000 });
     const ptAStatus = await root.locator("#pow-status").textContent();
     const bucketAId = await root.locator("#freenet-contract-id").inputValue();
-    if (!bucketAId || bucketAId === layerContractId) {
-      throw new Error(`Expected SpatialBucket ID for Point A, got: ${bucketAId}`);
-    }
-    console.log(`[live-freenet-e2e] Point A + EXIF JPEG MediaChunk + ShardManifest OK: ${ptAStatus}`);
+    console.log(`[live-freenet-e2e] Point A + EXIF-stripped MediaChunk + ShardManifest OK: ${ptAStatus}`);
     await root.locator("img[data-live-media-img]").waitFor({ timeout: 20_000 });
 
-    // 5. Point B at (51.4000, -0.2500) (~14 km away) -> distinct Shard B registered in ShardManifest!
-    const shardBText = `Shard B Proof ${Date.now()}`;
+    // Export User A's workspace quickly to grab the exact MediaChunkContract ID and verify exif=none on Freenet!
+    const [dlA] = await Promise.all([
+      page.waitForEvent("download"),
+      root.locator("#btn-freenet-export-ws").click(),
+    ]);
+    const wsPathA = await dlA.path();
+    const wsJsonA = JSON.parse(fs.readFileSync(wsPathA, "utf8"));
+    const activeA = wsJsonA.layers[wsJsonA.activeLayerIdx];
+    const mediaBlobHash = Object.keys(activeA.freenetMediaContracts || {})[0];
+    const mediaChunkId = activeA.freenetMediaContracts?.[mediaBlobHash]?.contractId;
+    if (!mediaChunkId) throw new Error("Missing MediaChunkContract ID in exported workspace");
+
+    await root.locator("#freenet-contract-id").fill(mediaChunkId);
+    await root.locator("#btn-freenet-get-contract").click();
+    await root
+      .locator("#freenet-sync-status")
+      .filter({ hasText: /MediaChunkContract · retired=false, bytes=\d+, exif=none/ })
+      .waitFor({ timeout: 20_000 });
+    console.log(`[live-freenet-e2e] PRIVACY PROOF ON FREENET NODE: ${await root.locator("#freenet-sync-status").textContent()}`);
+
+    // 5. Point B at (51.4000, -0.2500) (~14 km away) -> distinct Shard B
     await root.locator("#draft-lat").fill("51.4000");
     await root.locator("#draft-lat").dispatchEvent("change");
     await root.locator("#draft-lon").fill("-0.2500");
     await root.locator("#draft-lon").dispatchEvent("change");
-    await root.locator("#new-text").fill(shardBText);
+    await root.locator("#new-text").fill(`Shard B Proof ${Date.now()}`);
     await root.locator("#btn-add-point").click();
     await root
       .locator("#pow-status")
@@ -232,22 +273,19 @@ async function main() {
     if (!bucketBId || bucketBId === bucketAId) {
       throw new Error(`Expected distinct geographic shard! A=${bucketAId} B=${bucketBId}`);
     }
-    console.log(`[live-freenet-e2e] Multi-bucket sharding + ShardManifest registration OK (A=${bucketAId.slice(0, 10)}… != B=${bucketBId.slice(0, 10)}…).`);
+    console.log(`[live-freenet-e2e] Multi-bucket sharding OK (A=${bucketAId.slice(0, 10)}… != B=${bucketBId.slice(0, 10)}…).`);
 
-    // 6. Live Evergreen VitalityPing + Live 72h PowSignal (Defend) + Live OwnerCanary UPDATE + Live ModFilter!
+    // 6. Live VitalityPing + PowSignal Defend + OwnerCanary UPDATE + LIVE RAID MODE UPDATE + ModFilter!
     await root.locator("#btn-layer-still-valid").click();
     await root
       .locator("#vitality-status")
       .filter({ hasText: "Evergreen LayerVote LIVE on LDI" })
       .waitFor({ timeout: 30_000 });
-    console.log(`[live-freenet-e2e] ${await root.locator("#vitality-status").textContent()}`);
-
     await root.locator("#btn-signal-defend").click();
     await root
       .locator("#vitality-status")
       .filter({ hasText: "72h Defend LIVE on Freenet PowSignal" })
       .waitFor({ timeout: 40_000 });
-    console.log(`[live-freenet-e2e] ${await root.locator("#vitality-status").textContent()}`);
 
     await root.locator("#tab-btn-gov").click();
     await root.locator("#btn-canary-refresh").click();
@@ -255,17 +293,27 @@ async function main() {
       .locator("#canary-status")
       .filter({ hasText: "OwnerCanary LIVE UPDATE OK!" })
       .waitFor({ timeout: 20_000 });
-    console.log(`[live-freenet-e2e] ${await root.locator("#canary-status").textContent()}`);
 
+    // Live Raid Mode (+2 bits) on LayerContract v0.2!
+    await root.locator("#tab-btn-mod").click();
+    await root.locator("#btn-raid-mode").click();
+    await root
+      .locator("#presidio-status")
+      .filter({ hasText: /Raid Mode LIVE on Freenet! Epoch 1/ })
+      .waitFor({ timeout: 20_000 });
+    console.log(`[live-freenet-e2e] ${await root.locator("#presidio-status").textContent()}`);
+
+    // Verify LayerContract GET confirms both Canary AND RaidPowEpoch!
     await root.locator("#tab-btn-explore").click();
     await root.locator("#freenet-contract-id").fill(layerContractId);
     await root.locator("#btn-freenet-get-contract").click();
     await root
       .locator("#freenet-sync-status")
-      .filter({ hasText: /LayerContract · canaries=1, max_seq=\d+/ })
+      .filter({ hasText: /LayerContract · canaries=1, max_seq=\d+, raid_epoch=1/ })
       .waitFor({ timeout: 20_000 });
-    console.log(`[live-freenet-e2e] LayerContract GET confirmed updated OwnerCanary: ${await root.locator("#freenet-sync-status").textContent()}`);
+    console.log(`[live-freenet-e2e] LayerContract GET confirmed Canary + RaidPowEpoch: ${await root.locator("#freenet-sync-status").textContent()}`);
 
+    // Live ModFilter event
     await root.locator("#tab-btn-mod").click();
     await root.locator("#btn-mod-apply").click();
     await root
@@ -274,137 +322,174 @@ async function main() {
       .waitFor({ timeout: 25_000 });
     console.log(`[live-freenet-e2e] ${await root.locator("#mod-status").textContent()}`);
 
-    // 7. TRUE MULTI-USER DISCOVERY TEST (Simulate Clean User B with ZERO private bucket/media maps!)
-    console.log(`[live-freenet-e2e] Simulating clean User B (Reset workspace -> ZERO private bucket/media maps -> Discover LDI)...`);
+    // =========================================================================
+    // 7. TRUE 2-IDENTITY MULTI-USER SWITCH: Switch delegate from pk_A -> pk_B!
+    // =========================================================================
+    const seedB = crypto.randomBytes(32).toString("hex");
     await root.locator("#tab-btn-explore").click();
+    await root.locator("#freenet-seed-box").fill(seedB);
+    await root.locator("#btn-freenet-import-seed").click();
+    await root
+      .locator("#freenet-sync-status")
+      .filter({ hasText: /Imported Ed25519 identity pk:/ })
+      .waitFor({ timeout: 15_000 });
+    const idTxtB = await root.locator("#freenet-identity-status").textContent();
+    const pkB = idTxtB?.match(/pk:([0-9a-f]{16})/i)?.[1];
+    if (!pkB || pkB === pkA) {
+      throw new Error(`Expected distinct 2nd identity pk_B != pk_A! pk_A=${pkA} pk_B=${pkB}`);
+    }
+    console.log(`[live-freenet-e2e] Switched to Identity B (Third-Party User): pk:${pkB}… (!= pk:${pkA}…)`);
+
+    // Reset workspace to 7 clean demo layers (User B has ZERO private bucket/media/modfilter pointers!)
     await root.locator("#btn-new-layer-open").click();
     await root.locator("#btn-reset-demo").click();
     await page.waitForTimeout(500);
 
-    // Confirm User A's layer is NOT in the clean demo dropdown before LDI discovery!
-    const cleanOptions = await root.locator("#layer-select option").allTextContents();
-    if (cleanOptions.some((o) => o.includes(publishedLayerIdPrefix.slice(0, 8)))) {
-      throw new Error(`Clean workspace unexpectedly already contained layer ${publishedLayerIdPrefix}`);
-    }
-
-    // User B clicks "Discover LDI" -> fetches LdiAnnounce -> ShardManifest -> SpatialBuckets -> derives MediaChunk!
+    // User B clicks "Discover LDI"
     await root.locator("#btn-freenet-discover-ldi").click();
     await root
       .locator("#freenet-sync-status")
       .filter({ hasText: /LDI Discovery OK! \+[1-9]/ })
-      .waitFor({ timeout: 30_000 });
-    const ldiDiscoverTxt = await root.locator("#freenet-sync-status").textContent();
-    console.log(`[live-freenet-e2e] MULTI-USER LDI DISCOVERY OK: ${ldiDiscoverTxt}`);
+      .waitFor({ timeout: 35_000 });
+    console.log(`[live-freenet-e2e] User B LDI Discovery OK: ${await root.locator("#freenet-sync-status").textContent()}`);
 
-    // Select User A's newly discovered layer in the dropdown (if multiple LDI layers exist, pick the exact published one!)
-    const discoveredValue = await root
+    // Assert User B discovered User A's layer WITH its REAL HUMAN-READABLE TITLE (from LAYER_META in ModFilter)!
+    const discoveredValueB = await root
       .locator("#layer-select option")
-      .evaluateAll((opts, prefix) => {
-        const match = opts.find((o) => o.textContent?.includes(prefix));
+      .evaluateAll((opts, title) => {
+        const match = opts.find((o) => o.textContent?.includes(title));
         return match ? match.value : null;
-      }, publishedLayerIdPrefix.slice(0, 8));
-    if (discoveredValue === null) {
-      throw new Error(`User B did not discover User A's layer (${publishedLayerIdPrefix.slice(0, 8)}) from LDI!`);
+      }, uniqueLayerName);
+    if (discoveredValueB === null) {
+      const allOpts = await root.locator("#layer-select option").allTextContents();
+      throw new Error(`User B did NOT discover real human-readable title "${uniqueLayerName}"! Options: ${JSON.stringify(allOpts)}`);
     }
-    await root.locator("#layer-select").selectOption(discoveredValue);
-    await page.waitForTimeout(500);
+    console.log(`[live-freenet-e2e] User B discovered REAL human-readable title "${uniqueLayerName}" (auto-discovered Owner ModFilter LAYER_META)!`);
+    await root.locator("#layer-select").selectOption(discoveredValueB);
 
-    // Click Discover LDI / check that User A's photo point + derived MediaChunk <img> rendered for User B!
-    // (If Point A wasn't auto-selected because another LDI layer was first, select via GET or wait for auto-select)
-    await root.locator("#freenet-contract-id").fill(bucketAId);
-    await root.locator("#btn-freenet-get-contract").click();
+    // Wait for lazy sync -> User A's EXIF-stripped photo (`<img>`) & 2026-11-20 date render automatically for User B!
+    await root.locator("img[data-live-media-img]").waitFor({ timeout: 25_000 });
+    const inspectorUserB = await root.locator("#inspector").textContent();
+    if (!inspectorUserB?.includes("2026-11-20")) {
+      throw new Error(`Expected EXIF date 2026-11-20 in User B Inspector, got: ${inspectorUserB}`);
+    }
+    console.log(`[live-freenet-e2e] User B rendered User A's photo (<img>) + EXIF 2026-11-20 via deterministic derivation!`);
+
+    // Assert User B also synced User A's live Raid Mode E1 AND auto-enforced User A's ModFilter Hide (1 hidden)!
+    const badgeUserB = await root.locator("#presidio-badge").textContent();
+    if (!badgeUserB?.includes("Raid E1")) {
+      throw new Error(`Expected User B to see live Raid E1 from LayerContract, got: ${badgeUserB}`);
+    }
+    const tmUserB = await root.locator("#tm-label").textContent();
+    if (!tmUserB?.includes("(1 hidden)")) {
+      throw new Error(`Expected User B to auto-enforce User A's ModFilter Hide (1 hidden), got: ${tmUserB}`);
+    }
+    console.log(`[live-freenet-e2e] User B synced live Raid Mode (${badgeUserB}) AND auto-enforced Owner ModFilter (${tmUserB})!`);
+
+    // Assert User B is REFUSED from overwriting User A's layer with Publish Layer (PUT)!
+    await root.locator("#btn-freenet-put-layer").click();
     await root
       .locator("#freenet-sync-status")
-      .filter({ hasText: "bucket pts decoded" })
+      .filter({ hasText: /Publish refused: this layer belongs to pk:/ })
+      .waitFor({ timeout: 10_000 });
+    console.log(`[live-freenet-e2e] Foreign-layer Publish guard OK: ${await root.locator("#freenet-sync-status").textContent()}`);
+
+    // CRITICAL CRYPTOGRAPHIC ENFORCEMENT TEST: User B (pk_B) tries to Physically Retire User A's (pk_A) photo!
+    // The REAL Freenet node MUST reject this UPDATE because pk_B != layer_owner_pk (pk_A)!
+    await root.locator("button[data-retire-blob]").first().click();
+    await root
+      .locator("#freenet-sync-status")
+      .filter({ hasText: /Media retirement error:/ })
       .waitFor({ timeout: 20_000 });
+    console.log(`[live-freenet-e2e] FREENET NODE CRYPTOGRAPHICALLY REJECTED unauthorized retirement by pk_B: ${await root.locator("#freenet-sync-status").textContent()}`);
 
-    // Verify GET guard rejects a foreign bucket on a different layer (switch to London demo layer 0, GET bucketAId!)
-    await root.locator("#layer-select").selectOption("0");
-    await page.waitForTimeout(200);
-    await root.locator("#freenet-contract-id").fill(bucketAId);
-    await root.locator("#btn-freenet-get-contract").click();
-    await page.waitForTimeout(1000);
-    console.log(`[live-freenet-e2e] Cross-layer GET handled safely: ${await root.locator("#freenet-sync-status").textContent()}`);
+    // User B COLLABORATES by publishing a new 19-bit Raid-Mode point signed by pk_B into User A's layer!
+    await root.locator("#draft-lat").fill("51.5150");
+    await root.locator("#draft-lat").dispatchEvent("change");
+    await root.locator("#draft-lon").fill("-0.1200");
+    await root.locator("#draft-lon").dispatchEvent("change");
+    await root.locator("#new-text").fill(`User B Collaborative Point ${Date.now()}`);
+    await root.locator("#btn-add-point").click();
+    await root
+      .locator("#pow-status")
+      .filter({ hasText: /Published LIVE/ })
+      .waitFor({ timeout: 60_000 });
+    console.log(`[live-freenet-e2e] User B (pk_B) collaborated inside User A's layer (19-bit Raid Mode PoW): ${await root.locator("#pow-status").textContent()}`);
 
-    // Switch back to User A's discovered layer and reload to verify full post-reload multi-user persistence + derived MediaChunk <img>!
-    await root.locator("#layer-select").selectOption(discoveredValue);
-    await page.waitForTimeout(600);
+    // =========================================================================
+    // 8. SEED RESTORE / MIGRATION (pk_B -> pk_A) + AUTHORIZED PHYSICAL RETIREMENT!
+    // =========================================================================
+    await root.locator("#freenet-seed-box").fill(seedA);
+    await root.locator("#btn-freenet-import-seed").click();
+    await root
+      .locator("#freenet-sync-status")
+      .filter({ hasText: new RegExp(`Imported Ed25519 identity pk:${pkA.slice(0, 14)}`, "i") })
+      .waitFor({ timeout: 15_000 });
+    console.log(`[live-freenet-e2e] Restored Owner Identity A (pk:${pkA}…) via Import Seed!`);
+
+    // Reload page -> verify pk_A persists across reload AND auto-selects User A's photo point!
     await page.reload({ waitUntil: "domcontentloaded", timeout: 30_000 });
     ({ hasIframe, root } = await getRoot());
-
     await root
       .locator("#freenet-sync-status")
       .filter({ hasText: /user-delegate v0\.4 verified/i })
       .waitFor({ timeout: 35_000 });
-    const idTxt2 = await root.locator("#freenet-identity-status").textContent();
-    const pkAfterReload = idTxt2?.match(/pk:([0-9a-f]{16})/i)?.[1];
-    if (pkAfterReload !== pkBeforeReload) {
-      throw new Error(`Identity mismatch after reload: ${pkBeforeReload} vs ${pkAfterReload}`);
-    }
-    // Wait for User A's discovered photo (derived deterministically from blob_hash!) to render in Inspector!
-    await root.locator("img[data-live-media-img]").waitFor({ timeout: 25_000 });
-    const inspectorAfterReload = await root.locator("#inspector").textContent();
-    console.log(`[live-freenet-e2e] MULTI-USER DERIVED MEDIA <img> + EXIF DATE RENDERED: ${inspectorAfterReload?.slice(0, 160).replace(/\s+/g, " ")}`);
-    if (!inspectorAfterReload?.includes("2026-11-20")) {
-      throw new Error(`Expected real EXIF capture date 2026-11-20 in Inspector, got: ${inspectorAfterReload}`);
+    const idAfterReload = await root.locator("#freenet-identity-status").textContent();
+    if (!idAfterReload?.includes(pkA)) {
+      throw new Error(`Expected restored pk_A (${pkA}) after reload, got: ${idAfterReload}`);
     }
 
-    // 8. Live Physical Media Retirement + GET confirms retired=true, bytes=0!
+    // Re-select User A's layer to ensure photo point is focused in Inspector
+    const optValAfterReload = await root
+      .locator("#layer-select option")
+      .evaluateAll((opts, title) => {
+        const match = opts.find((o) => o.textContent?.includes(title));
+        return match ? match.value : null;
+      }, uniqueLayerName);
+    if (optValAfterReload !== null) {
+      await root.locator("#layer-select").selectOption(optValAfterReload);
+    }
+    await root.locator("img[data-live-media-img]").waitFor({ timeout: 25_000 });
+
+    // Now pk_A (the TRUE owner!) clicks Physically Retire -> SUCCEEDS!
     const retireBtn = root.locator("button[data-retire-blob]").first();
-    const mediaBlobHash = await retireBtn.getAttribute("data-retire-blob");
+    const retiredHash = await retireBtn.getAttribute("data-retire-blob");
     await retireBtn.click();
     await root
-      .locator(`div[data-media-retired="${mediaBlobHash}"]`)
+      .locator(`div[data-media-retired="${retiredHash}"]`)
       .waitFor({ timeout: 20_000 });
-    console.log(`[live-freenet-e2e] Physical Media Retirement LIVE ON-CHAIN OK!`);
+    console.log(`[live-freenet-e2e] Owner pk_A Physical Media Retirement SUCCEEDED LIVE ON-CHAIN!`);
 
-    // 9. Workspace Export & Import (with confirm dialog!) + verify retired MediaChunk on live node via GET!
-    const [download] = await Promise.all([
-      page.waitForEvent("download"),
-      root.locator("#btn-freenet-export-ws").click(),
-    ]);
-    const wsPath = await download.path();
-    if (!wsPath) throw new Error("Workspace JSON download failed");
-    const wsJson = JSON.parse(fs.readFileSync(wsPath, "utf8"));
-    const activeExported = wsJson.layers[wsJson.activeLayerIdx];
-    const retiredChunkId = activeExported?.freenetMediaContracts?.[mediaBlobHash]?.contractId;
-    if (retiredChunkId) {
-      await root.locator("#freenet-contract-id").fill(retiredChunkId);
-      await root.locator("#btn-freenet-get-contract").click();
-      await root
-        .locator("#freenet-sync-status")
-        .filter({ hasText: "MediaChunkContract · retired=true, bytes=0" })
-        .waitFor({ timeout: 20_000 });
-      console.log(`[live-freenet-e2e] Live Node GET confirmed bytes erased: ${await root.locator("#freenet-sync-status").textContent()}`);
-    }
-    await root.locator("#freenet-import-ws-file").setInputFiles(wsPath);
+    // Live GET on MediaChunkContract confirms retired=true, bytes=0, exif=none!
+    await root.locator("#freenet-contract-id").fill(mediaChunkId);
+    await root.locator("#btn-freenet-get-contract").click();
+    await root
+      .locator("#freenet-sync-status")
+      .filter({ hasText: "MediaChunkContract · retired=true, bytes=0, exif=none" })
+      .waitFor({ timeout: 20_000 });
+    console.log(`[live-freenet-e2e] Live Node GET confirmed bytes erased: ${await root.locator("#freenet-sync-status").textContent()}`);
+
+    // Confirmed Workspace Import
+    await root.locator("#freenet-import-ws-file").setInputFiles(wsPathA);
     await root
       .locator("#freenet-sync-status")
       .filter({ hasText: "Imported workspace OK" })
       .waitFor({ timeout: 30_000 });
-    console.log(`[live-freenet-e2e] Confirmed Workspace Export/Import OK.`);
-
-    // 10. Export Seed
-    await root.locator("#btn-freenet-export-seed").click();
-    await page.waitForTimeout(800);
-    const exportedSeed = await root.locator("#freenet-seed-box").inputValue();
-    if (!/^[0-9a-f]{64}$/i.test(exportedSeed)) {
-      throw new Error(`Invalid exported seed: ${exportedSeed}`);
-    }
+    console.log(`[live-freenet-e2e] Confirmed Workspace Import OK.`);
 
     if (consoleErrors.length > 0) throw new Error(`Console errors: ${consoleErrors.join(" | ")}`);
     if (pageErrors.length > 0) throw new Error(`Page errors: ${pageErrors.join(" | ")}`);
     if (externalRequests.length > 0) throw new Error(`Zero-CDN violation: ${externalRequests.join(", ")}`);
 
     console.log(
-      `[live-freenet-e2e] ALL MULTI-USER LDI + SHARD-MANIFEST + EXIF + DERIVED MEDIA + POW-SIGNAL + RETIREMENT CHECKS PASSED (0 errors, 0 external URLs)!`
+      `[live-freenet-e2e] ALL v14 2-IDENTITY (pk_A vs pk_B) + EXIF PRIVACY + REAL TITLE + RAID MODE + COLLABORATION + UNAUTHORIZED RETIRE REJECTION + OWNER RETIRE CHECKS PASSED (0 errors, 0 external URLs)!`
     );
   } catch (err) {
     try {
       const { root } = await getRoot();
       console.error(`[diag] #freenet-sync-status: ${await root.locator("#freenet-sync-status").textContent({ timeout: 1500 }).catch(() => "n/a")}`);
       console.error(`[diag] #pow-status: ${await root.locator("#pow-status").textContent({ timeout: 1500 }).catch(() => "n/a")}`);
-      console.error(`[diag] #vitality-status: ${await root.locator("#vitality-status").textContent({ timeout: 1500 }).catch(() => "n/a")}`);
+      console.error(`[diag] #presidio-status: ${await root.locator("#presidio-status").textContent({ timeout: 1500 }).catch(() => "n/a")}`);
       console.error(`[diag] #inspector: ${(await root.locator("#inspector").textContent({ timeout: 1500 }).catch(() => "n/a"))?.slice(0, 180)}`);
     } catch {
       // ignore

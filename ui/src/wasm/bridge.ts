@@ -558,6 +558,10 @@ export class GeoLatticeWasm {
       cadence_days: number;
     }>;
     co_mod_count: number;
+    raid_pow_epoch?: {
+      pow_epoch: number;
+      elevated_point_pow_q8: number;
+    } | null;
   } {
     return this.rpc({ op: "decode_layer_state", state_hex: stateHex });
   }
@@ -664,6 +668,12 @@ export class GeoLatticeWasm {
       reason_code: number;
     }>;
     permanent_illegal_hashes: string[];
+    overlay_notes?: Array<{
+      target_point_id: string;
+      note: string;
+      actor_pk_hex: string;
+      declared_ts: number;
+    }>;
   } {
     return this.rpc({ op: "decode_mod_filter_state", state_hex: stateHex });
   }
@@ -1016,5 +1026,98 @@ export class GeoLatticeWasm {
     source: "exif_datetime_original" | "none";
   } {
     return this.rpc({ op: "extract_exif_capture_day", image_hex: imageHex });
+  }
+
+  deriveModFilterContract(input: {
+    modFilterWasmHex: string;
+    layerIdHex: string;
+    authorityPkHex: string;
+  }): { contract_id: string; contract_key_hex: string; params_hex: string } {
+    return this.rpc({
+      op: "derive_mod_filter_contract",
+      mod_filter_wasm_hex: input.modFilterWasmHex,
+      layer_id_hex: input.layerIdHex,
+      authority_pk_hex: input.authorityPkHex,
+    });
+  }
+
+  prepareModNoteAction(input: {
+    layerIdHex: string;
+    targetPointIdHex: string;
+    note: string;
+    declaredTs: number;
+    actorPkHex: string;
+  }): { signing_bytes_hex: string } {
+    return this.rpc({
+      op: "prepare_mod_note_action",
+      layer_id_hex: input.layerIdHex,
+      target_point_id_hex: input.targetPointIdHex,
+      note: input.note,
+      declared_ts: input.declaredTs,
+      actor_pk_hex: input.actorPkHex,
+    });
+  }
+
+  finalizeModFilterOverlayAction(input: {
+    layerIdHex: string;
+    authorityPkHex: string;
+    targetPointIdHex: string;
+    note: string;
+    declaredTs: number;
+    actorPkHex: string;
+    sigHex: string;
+  }): { action_id_hex: string; params_hex: string; state_delta_hex: string } {
+    return this.rpc({
+      op: "finalize_mod_filter_overlay_action",
+      layer_id_hex: input.layerIdHex,
+      authority_pk_hex: input.authorityPkHex,
+      target_point_id_hex: input.targetPointIdHex,
+      note: input.note,
+      declared_ts: input.declaredTs,
+      actor_pk_hex: input.actorPkHex,
+      sig_hex: input.sigHex,
+    });
+  }
+
+  prepareRaidPowEpoch(input: {
+    layerIdHex: string;
+    powEpoch: number;
+    powEpochNonceHex: string;
+    elevatedPointPowQ8: number;
+    ownerPkHex: string;
+  }): { signing_bytes_hex: string } {
+    return this.rpc({
+      op: "prepare_raid_pow_epoch",
+      layer_id_hex: input.layerIdHex,
+      pow_epoch: input.powEpoch,
+      pow_epoch_nonce_hex: input.powEpochNonceHex,
+      elevated_point_pow_q8: input.elevatedPointPowQ8,
+      owner_pk_hex: input.ownerPkHex,
+    });
+  }
+
+  finalizeLayerRaidUpdate(input: {
+    layerIdHex: string;
+    powEpoch: number;
+    powEpochNonceHex: string;
+    elevatedPointPowQ8: number;
+    minFloorQ8: number;
+    ownerPkHex: string;
+    sigHex: string;
+  }): { epoch_id_hex: string; state_hex: string } {
+    return this.rpc({
+      op: "finalize_layer_raid_update",
+      layer_id_hex: input.layerIdHex,
+      pow_epoch: input.powEpoch,
+      pow_epoch_nonce_hex: input.powEpochNonceHex,
+      elevated_point_pow_q8: input.elevatedPointPowQ8,
+      min_floor_q8: input.minFloorQ8,
+      owner_pk_hex: input.ownerPkHex,
+      sig_hex: input.sigHex,
+    });
+  }
+
+  decodePointCellCenter(cellU64: string): { lat: number; lon: number } {
+    return this.rpc({ op: "decode_point_cell_center", cell_u64: cellU64 });
   }
 }

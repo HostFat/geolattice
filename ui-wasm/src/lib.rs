@@ -21,9 +21,10 @@ use geolattice_common::canonical::{
 use geolattice_common::crypto::{public_key_from_seed, sign_ed25519, SIG_ALGO_ED25519};
 use geolattice_common::delegate_protocol::{DelegateCommand, DelegateReply};
 use geolattice_common::fora_gov::{
-    MediaRetirement, OverlayAction, OverlayCoModCert, PowSignalBallot, PowSignalDirection,
-    PowSignalParams, PowSignalScope, PresidioEpochAdvance, PresidioPolicy, RaidPowEpoch,
-    SafetyModDelegation, SafetyModRevocation, VitalityKind, VitalityPing, MAX_SAFETY_MOD_QUORUM,
+    MediaRetirement, OverlayAction, OverlayActionKind, OverlayCoModCert, PowSignalBallot,
+    PowSignalDirection, PowSignalParams, PowSignalScope, PresidioEpochAdvance, PresidioPolicy,
+    RaidPowEpoch, SafetyModDelegation, SafetyModRevocation, VitalityKind, VitalityPing,
+    MAX_SAFETY_MOD_QUORUM,
 };
 use geolattice_common::media::{
     sanitize_exif, FullExifMetadata, MediaChunkKind, MAX_MEDIA_CHUNK_BYTES,
@@ -450,6 +451,53 @@ pub enum RpcRequest {
     /// Parse real JPEG EXIF `DateTimeOriginal` (tag 0x9003) in pure Rust/WASM (honest photo date extraction!).
     ExtractExifCaptureDay {
         image_hex: String,
+    },
+    /// Deterministically derive `ModFilterContract v0.2` address for `(layer_id, authority_pk)`
+    /// so third-party readers auto-discover the Layer Owner's `Hide`/`Unhide` log and layer title metadata.
+    DeriveModFilterContract {
+        mod_filter_wasm_hex: String,
+        layer_id_hex: String,
+        authority_pk_hex: String,
+    },
+    /// Step 1 of delegate-signed `OverlayAction::ModNote` inside `ModFilterContract v0.2`.
+    PrepareModNoteAction {
+        layer_id_hex: String,
+        target_point_id_hex: String,
+        note: String,
+        declared_ts: u64,
+        actor_pk_hex: String,
+    },
+    /// Step 2 of delegate-signed `OverlayAction::ModNote`: emits canonical `ModFilterParams` + 1-action state delta.
+    FinalizeModFilterOverlayAction {
+        layer_id_hex: String,
+        authority_pk_hex: String,
+        target_point_id_hex: String,
+        note: String,
+        declared_ts: u64,
+        actor_pk_hex: String,
+        sig_hex: String,
+    },
+    /// Step 1 of delegate-signed `RaidPowEpoch` for `LayerContract v0.2` (`UPDATE`).
+    PrepareRaidPowEpoch {
+        layer_id_hex: String,
+        pow_epoch: u64,
+        pow_epoch_nonce_hex: String,
+        elevated_point_pow_q8: u16,
+        owner_pk_hex: String,
+    },
+    /// Step 2 of delegate-signed `RaidPowEpoch`: verifies owner sig and emits a `LayerState` delta with `raid_pow_epoch`.
+    FinalizeLayerRaidUpdate {
+        layer_id_hex: String,
+        pow_epoch: u64,
+        pow_epoch_nonce_hex: String,
+        elevated_point_pow_q8: u16,
+        min_floor_q8: u16,
+        owner_pk_hex: String,
+        sig_hex: String,
+    },
+    /// Decode a 0.05° point shard cell u64 back to its approximate `(lat, lon)` center for viewport-driven lazy sync.
+    DecodePointCellCenter {
+        cell_u64: String,
     },
 }
 
@@ -1676,9 +1724,16 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                     })
                 })
                 .collect();
+            let raid_json = decoded.raid_pow_epoch.map(|r| {
+                serde_json::json!({
+                    "pow_epoch": r.pow_epoch,
+                    "elevated_point_pow_q8": r.elevated_point_pow_q8,
+                })
+            });
             Ok(serde_json::json!({
                 "canaries": canaries,
                 "co_mod_count": decoded.co_mod_certs.len(),
+                "raid_pow_epoch": raid_json,
             }))
         }
         RpcRequest::PrepareOwnerCanary {
@@ -1891,9 +1946,23 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 .keys()
                 .map(|h| h.to_hex())
                 .collect();
+            let overlay_notes: Vec<_> = decoded
+                .overlay_actions
+                .values()
+                .filter_map(|act| match &act.kind {
+                    OverlayActionKind::ModNote(note) => Some(serde_json::json!({
+                        "target_point_id": act.target_point_id.to_hex(),
+                        "note": note,
+                        "actor_pk_hex": act.actor_pk.to_hex(),
+                        "declared_ts": act.declared_ts,
+                    })),
+                    _ => None,
+                })
+                .collect();
             Ok(serde_json::json!({
                 "events": events,
                 "permanent_illegal_hashes": perm,
+                "overlay_notes": overlay_notes,
             }))
         }
         RpcRequest::BuildMediaChunkContract {
@@ -2691,6 +2760,196 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                     "source": "none",
                 })),
             }
+        }
+        RpcRequest::DeriveModFilterContract {
+            mod_filter_wasm_hex,
+            layer_id_hex,
+            authority_pk_hex,
+        } => {
+            let wasm = decode_hex(&mod_filter_wasm_hex).map_err(|e| e.to_string())?;
+            #[derive(Serialize)]
+            struct ModFilterParamsWire {
+                layer_id: Hash32,
+                authority_pk: PubKey,
+                max_events: u32,
+            }
+            let params_cbor = cbor_encode_canonical(&ModFilterParamsWire {
+                layer_id: parse_hash32(&layer_id_hex)?,
+                authority_pk: parse_pubkey(&authority_pk_hex)?,
+                max_events: 4_096,
+            })?;
+            let (cid, key_hex) = derive_contract_id_and_key(&wasm, &params_cbor)?;
+            Ok(serde_json::json!({
+                "contract_id": cid,
+                "contract_key_hex": key_hex,
+                "params_hex": encode_hex(&params_cbor),
+            }))
+        }
+        RpcRequest::PrepareModNoteAction {
+            layer_id_hex,
+            target_point_id_hex,
+            note,
+            declared_ts,
+            actor_pk_hex,
+        } => {
+            let act = OverlayAction {
+                layer_id: parse_hash32(&layer_id_hex)?,
+                target_point_id: parse_hash32(&target_point_id_hex)?,
+                kind: OverlayActionKind::ModNote(note),
+                declared_ts,
+                actor_pk: parse_pubkey(&actor_pk_hex)?,
+                sig_algo: SIG_ALGO_ED25519,
+                sig: Sig64::ZERO,
+            };
+            Ok(serde_json::json!({
+                "signing_bytes_hex": encode_hex(&act.signing_bytes()),
+            }))
+        }
+        RpcRequest::FinalizeModFilterOverlayAction {
+            layer_id_hex,
+            authority_pk_hex,
+            target_point_id_hex,
+            note,
+            declared_ts,
+            actor_pk_hex,
+            sig_hex,
+        } => {
+            let layer_id = parse_hash32(&layer_id_hex)?;
+            let authority_pk = parse_pubkey(&authority_pk_hex)?;
+            let actor_pk = parse_pubkey(&actor_pk_hex)?;
+            let act = OverlayAction {
+                layer_id,
+                target_point_id: parse_hash32(&target_point_id_hex)?,
+                kind: OverlayActionKind::ModNote(note),
+                declared_ts,
+                actor_pk,
+                sig_algo: SIG_ALGO_ED25519,
+                sig: parse_sig64(&sig_hex)?,
+            };
+            let mut allowed = BTreeSet::new();
+            allowed.insert(authority_pk);
+            act.verify_self(&layer_id, &allowed)
+                .map_err(|e| e.to_string())?;
+            let aid = act.action_id();
+
+            #[derive(Serialize)]
+            struct ModFilterParamsWire {
+                layer_id: Hash32,
+                authority_pk: PubKey,
+                max_events: u32,
+            }
+            #[derive(Serialize)]
+            struct ModFilterOverlayDeltaWire {
+                events: BTreeMap<u64, ModFilterEvent>,
+                permanent_illegal: BTreeMap<Hash32, ModFilterEvent>,
+                overlay_actions: BTreeMap<Hash32, OverlayAction>,
+            }
+            let params_cbor = cbor_encode_canonical(&ModFilterParamsWire {
+                layer_id,
+                authority_pk,
+                max_events: 4_096,
+            })?;
+            let mut overlay_actions = BTreeMap::new();
+            overlay_actions.insert(aid, act);
+            let state_cbor = cbor_encode_canonical(&ModFilterOverlayDeltaWire {
+                events: BTreeMap::new(),
+                permanent_illegal: BTreeMap::new(),
+                overlay_actions,
+            })?;
+            Ok(serde_json::json!({
+                "action_id_hex": aid.to_hex(),
+                "params_hex": encode_hex(&params_cbor),
+                "state_delta_hex": encode_hex(&state_cbor),
+            }))
+        }
+        RpcRequest::PrepareRaidPowEpoch {
+            layer_id_hex,
+            pow_epoch,
+            pow_epoch_nonce_hex,
+            elevated_point_pow_q8,
+            owner_pk_hex,
+        } => {
+            let nonce_bytes = decode_hex(&pow_epoch_nonce_hex).map_err(|e| e.to_string())?;
+            let pow_epoch_nonce: [u8; 16] = nonce_bytes
+                .try_into()
+                .map_err(|_| "pow_epoch_nonce_hex must be 16 bytes".to_string())?;
+            let raid = RaidPowEpoch {
+                layer_id: parse_hash32(&layer_id_hex)?,
+                pow_epoch,
+                pow_epoch_nonce,
+                elevated_point_pow_q8,
+                grandfathered_prefixes: BTreeSet::new(),
+                owner_pk: parse_pubkey(&owner_pk_hex)?,
+                sig_algo: SIG_ALGO_ED25519,
+                sig: Sig64::ZERO,
+            };
+            Ok(serde_json::json!({
+                "signing_bytes_hex": encode_hex(&raid.signing_bytes()),
+            }))
+        }
+        RpcRequest::FinalizeLayerRaidUpdate {
+            layer_id_hex,
+            pow_epoch,
+            pow_epoch_nonce_hex,
+            elevated_point_pow_q8,
+            min_floor_q8,
+            owner_pk_hex,
+            sig_hex,
+        } => {
+            let layer_id = parse_hash32(&layer_id_hex)?;
+            let owner_pk = parse_pubkey(&owner_pk_hex)?;
+            let nonce_bytes = decode_hex(&pow_epoch_nonce_hex).map_err(|e| e.to_string())?;
+            let pow_epoch_nonce: [u8; 16] = nonce_bytes
+                .try_into()
+                .map_err(|_| "pow_epoch_nonce_hex must be 16 bytes".to_string())?;
+            let raid = RaidPowEpoch {
+                layer_id,
+                pow_epoch,
+                pow_epoch_nonce,
+                elevated_point_pow_q8,
+                grandfathered_prefixes: BTreeSet::new(),
+                owner_pk,
+                sig_algo: SIG_ALGO_ED25519,
+                sig: parse_sig64(&sig_hex)?,
+            };
+            let ceiling = min_floor_q8.max(21 * 256);
+            raid.verify_self(&layer_id, min_floor_q8, ceiling)
+                .map_err(|e| e.to_string())?;
+            let eid = raid.epoch_id();
+
+            #[derive(Serialize)]
+            struct LayerStateRaidDeltaWire {
+                canaries: BTreeMap<PubKey, SignedOwnerCanary>,
+                co_mod_certs: BTreeMap<Hash32, ()>,
+                co_mod_revocations: BTreeMap<Hash32, ()>,
+                pow_ratchets: BTreeMap<u32, ()>,
+                successions: BTreeMap<Hash32, ()>,
+                raid_pow_epoch: Option<RaidPowEpoch>,
+            }
+            let state_cbor = cbor_encode_canonical(&LayerStateRaidDeltaWire {
+                canaries: BTreeMap::new(),
+                co_mod_certs: BTreeMap::new(),
+                co_mod_revocations: BTreeMap::new(),
+                pow_ratchets: BTreeMap::new(),
+                successions: BTreeMap::new(),
+                raid_pow_epoch: Some(raid),
+            })?;
+            Ok(serde_json::json!({
+                "epoch_id_hex": eid.to_hex(),
+                "state_hex": encode_hex(&state_cbor),
+            }))
+        }
+        RpcRequest::DecodePointCellCenter { cell_u64 } => {
+            let cell: u64 = cell_u64.parse().map_err(|_| "invalid cell_u64".to_string())?;
+            let step_e7: i64 = 500_000;
+            let lat_bin = ((cell >> 26) & 0x03ff_ffff) as i64;
+            let lon_bin = (cell & 0x03ff_ffff) as i64;
+            let lat = ((lat_bin * step_e7 + step_e7 / 2) - 900_000_000) as f64 / 1e7;
+            let lon = ((lon_bin * step_e7 + step_e7 / 2) - 1_800_000_000) as f64 / 1e7;
+            Ok(serde_json::json!({
+                "lat": lat.clamp(-85.0, 85.0),
+                "lon": lon.clamp(-180.0, 180.0),
+            }))
         }
     }
 }
