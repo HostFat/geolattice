@@ -674,6 +674,18 @@ async function main() {
     }
     console.log(`[live-freenet-e2e] User B rendered User A's photo (<img>) + EXIF 2026-11-20 + live [redacted] + live SignalContract Report!`);
 
+    // Verify User B fetches User A's sealed PQ-EXIF ciphertext ON-CHAIN from Freenet MediaChunkContract
+    // (NOT "unavailable locally"!) and gets cryptographic ML-KEM-768 recipient-key rejection!
+    const userBPqBtn = root.locator("button[data-open-pq-exif]").first();
+    await userBPqBtn.waitFor({ timeout: 10_000 });
+    const userBPqHash = await userBPqBtn.getAttribute("data-open-pq-exif");
+    await userBPqBtn.click();
+    await root
+      .locator(`[data-pq-exif-output="${userBPqHash}"]`)
+      .filter({ hasText: /PQ EXIF decrypt failed/i })
+      .waitFor({ timeout: 15_000 });
+    console.log(`[live-freenet-e2e] ON-CHAIN PQ-EXIF CROSS-USER FETCH + CRYPTO REJECTION OK (fetched from Freenet, rejected wrong key pk_B)!`);
+
     // Assert User B also synced User A's live Presidio E2 + live Raid Mode E1 + auto-enforced Owner ModFilter Hide (1 hidden)!
     const badgeUserB = await root.locator("#presidio-badge").textContent();
     if (!badgeUserB?.includes("Presidio E2:") || !badgeUserB?.includes("Raid E1")) {

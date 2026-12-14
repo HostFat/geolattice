@@ -174,6 +174,7 @@ export interface SuccessionProposalItem {
   source: "signal" | "layer";
   totalWeight?: number;
   prevOwnerPk?: string;
+  snapshotCborHex?: string;
 }
 
 export interface CivicLayer {
@@ -185,6 +186,10 @@ export interface CivicLayer {
   areaKm2: number;
   pointPowFloorQ8: number;
   ownerPk: string;
+  /** Immutable genesis creator public key (preserved across succession so pre-succession shards/media stay derivable). */
+  genesisOwnerPk?: string;
+  /** Serialized CBOR `SuccessionSnapshot` if this layer has undergone finalized succession (used for `AnnounceAuthority::Successor`). */
+  successionSnapshotCborHex?: string;
   ownerCanaryTs: number;
   ownerCanaryCadenceDays: number;
   parentLayerId?: string;
@@ -236,9 +241,15 @@ export interface CivicLayer {
   freenetBucketContractId?: string;
   freenetBucketKeyHex?: string;
   /** Per-cell + per-epoch sharded SpatialBucketContract map: key = `${cell}:${epoch}`. */
-  freenetBuckets?: Record<string, { contractId: string; keyHex: string; cell: string; epoch: number }>;
+  freenetBuckets?: Record<
+    string,
+    { contractId: string; keyHex: string; cell: string; epoch: number; floorQ8?: number; ownerPk?: string }
+  >;
   /** Per-cell + per-epoch sharded TileIndexContract map for Heavy layers: key = `${cell}:${epoch}`. */
-  freenetTileIndices?: Record<string, { contractId: string; keyHex: string; cell: string; epoch: number }>;
+  freenetTileIndices?: Record<
+    string,
+    { contractId: string; keyHex: string; cell: string; epoch: number; floorQ8?: number; ownerPk?: string }
+  >;
   /** Observed authoritative point count per shard key `${cell}:${epoch}` (triggers auto-overflow at >= 320 pts). */
   freenetBucketPointCounts?: Record<string, number>;
   /** Original genesis point PoW floor (for Raid Mode on-chain verification against LayerParams). */

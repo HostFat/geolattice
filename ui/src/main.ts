@@ -4,6 +4,7 @@ import {
   decodedBucketPointToCivic,
   FreenetWsClient,
   getOrCreateOfflineSeedHex,
+  hexToBytes,
   isLocalStorageWritable,
   random32BytesHex,
 } from "./freenet/freenetWs";
@@ -464,7 +465,7 @@ async function bootstrap(): Promise<void> {
   function getLayerBucketEntries(
     layer: CivicLayer,
     viewportOnly = false
-  ): Array<{ shardKey: string; contractId: string; cell?: string; epoch?: number }> {
+  ): Array<{ shardKey: string; contractId: string; cell?: string; epoch?: number; floorQ8?: number; ownerPk?: string }> {
     return getLayerShardEntries(layer, viewportOnly, wasm, () => map.getVisibleBounds(0.35));
   }
 
@@ -486,8 +487,15 @@ async function bootstrap(): Promise<void> {
         const lr = await freenetWs.getAndDecodeContract(layer.freenetLayerContractId);
         if (lr.decodedLayerCanaries && lr.decodedLayerCanaries.length > 0) {
           const latest = lr.decodedLayerCanaries.reduce((a, b) => (b.seq > a.seq ? b : a));
-          layer.ownerCanarySeq = Math.max(layer.ownerCanarySeq ?? 0, latest.seq);
-          layer.ownerCanaryTs = Math.max(layer.ownerCanaryTs, latest.declared_ts);
+          // Use authoritative on-chain canary timestamp (NEVER Math.max with a fake Date.now()!)
+          if (
+            latest.seq > (layer.ownerCanarySeq ?? 0) ||
+            layer.ownerCanaryTs === 0 ||
+            layer.discoveredFromLdi
+          ) {
+            layer.ownerCanarySeq = latest.seq;
+            layer.ownerCanaryTs = latest.declared_ts;
+          }
         }
         if (lr.decodedLayerRaid && lr.decodedLayerRaid.pow_epoch >= (layer.raidPowEpoch ?? 0)) {
           layer.raidPowEpoch = lr.decodedLayerRaid.pow_epoch;
@@ -513,21 +521,54 @@ async function bootstrap(): Promise<void> {
         }
         if (lr.decodedLayerSuccessions && lr.decodedLayerSuccessions.length > 0) {
           mergeLayerSuccessions(layer, lr.decodedLayerSuccessions);
+          // Apply highest-depth finalized SuccessionSnapshot while preserving immutable genesisOwnerPk!
+          const topSucc = [...lr.decodedLayerSuccessions].sort((a, b) => b.depth - a.depth)[0];
+          if (topSucc && topSucc.candidatePk && topSucc.candidatePk !== layer.ownerPk) {
+            layer.genesisOwnerPk = layer.genesisOwnerPk ?? topSucc.prevOwnerPk ?? layer.ownerPk;
+            layer.ownerPk = topSucc.candidatePk;
+            if (topSucc.snapshotCborHex) {
+              layer.successionSnapshotCborHex = topSucc.snapshotCborHex;
+            }
+          }
         }
       } catch {
         // ignore transient GET error
       }
 
-      // 1b. Multi-user discovery: fetch ALL public geographic shards registered in ShardManifestContract v0.2!
+      // 1b. Multi-user discovery: fetch ALL public geographic shards registered in ShardManifestContract v0.3!
       try {
+        const localBefore = { ...(layer.freenetBuckets ?? {}) };
         const manifest = await freenetWs.discoverShardsFromManifest(layer);
         layer.freenetShardManifestContractId = manifest.manifestContractId;
         layer.freenetShardManifestKeyHex = manifest.manifestKeyHex;
-        layer.freenetBuckets = { ...(layer.freenetBuckets ?? {}), ...manifest.buckets };
+        layer.freenetBuckets = { ...localBefore, ...manifest.buckets };
         const firstBucket = Object.values(manifest.buckets)[0];
         if (firstBucket && !layer.freenetBucketContractId) {
           layer.freenetBucketContractId = firstBucket.contractId;
           layer.freenetBucketKeyHex = firstBucket.keyHex;
+        }
+        // Self-healing resilience: if a known local shard was evicted or shadowed by a lower floor, re-register it!
+        if (freenetWs.delegateReady) {
+          let reRegistered = 0;
+          for (const [sKey, loc] of Object.entries(localBefore)) {
+            if (reRegistered >= 2) break; // bound work per sync
+            const remote = manifest.buckets[sKey];
+            const locFloor = loc.floorQ8 ?? layer.pointPowFloorQ8;
+            if (loc.cell && (!remote || remote.floorQ8 < locFloor)) {
+              try {
+                await freenetWs.registerActiveShardInManifest(
+                  layer,
+                  loc.cell,
+                  loc.epoch ?? 0,
+                  locFloor,
+                  loc.ownerPk ?? layer.ownerPk
+                );
+                reRegistered++;
+              } catch {
+                // non-fatal
+              }
+            }
+          }
         }
       } catch {
         // manifest may not exist yet if no points have been published to this layer
@@ -652,18 +693,21 @@ async function bootstrap(): Promise<void> {
         for (const entry of getLayerBucketEntries(layer, viewportOnly)) {
           if (!entry.cell) continue;
           const shardEpoch = entry.epoch ?? 0;
+          const shardFloor = entry.floorQ8 ?? layer.pointPowFloorQ8;
           try {
             const tile = await freenetWs.discoverTileIndexPoints(
               layer,
               entry.cell,
               shardEpoch,
-              layer.pointPowFloorQ8
+              shardFloor
             );
             layer.freenetTileIndices[entry.shardKey] = {
               contractId: tile.tileContractId,
               keyHex: tile.tileKeyHex,
               cell: entry.cell,
               epoch: shardEpoch,
+              floorQ8: shardFloor,
+              ownerPk: entry.ownerPk ?? layer.ownerPk,
             };
             // Merge lightweight TilePointSummary pins without overwriting already-loaded full PointHeavy records
             const existingById = new Map(layer.points.map((p) => [p.pointId, p]));
@@ -1432,12 +1476,30 @@ async function bootstrap(): Promise<void> {
         if (!hash) return;
         const outEl = inspector.querySelector<HTMLElement>(`[data-pq-exif-output="${hash}"]`);
         const att = pt.media.find((m) => m.blobHash === hash);
-        const envelopeHex =
+        let envelopeHex =
           att?.pqExifEnvelopeHex ??
           (att?.pqExifEnvelopeHash ? layer.pqExifEnvelopes?.[att.pqExifEnvelopeHash] : undefined);
+        // Cross-user / unlimited-photo on-chain fetch: download sealed PQ-EXIF ciphertext from Freenet MediaChunkContract!
+        if (!envelopeHex && att?.pqExifEnvelopeHash && freenetWs?.connected && layer.freenetLayerContractId) {
+          if (outEl) {
+            outEl.style.color = "var(--accent)";
+            outEl.textContent = `Fetching sealed PQ EXIF envelope ${att.pqExifEnvelopeHash.slice(0, 12)}… from Freenet…`;
+          }
+          try {
+            const fetched = await freenetWs.fetchMediaChunkByHash(layer, att.pqExifEnvelopeHash, 10_000);
+            if (fetched.bytes && fetched.bytes.length > 0) {
+              envelopeHex = bytesToHex(fetched.bytes);
+              att.pqExifEnvelopeHex = envelopeHex;
+              layer.pqExifEnvelopes = layer.pqExifEnvelopes ?? {};
+              layer.pqExifEnvelopes[att.pqExifEnvelopeHash] = envelopeHex;
+            }
+          } catch {
+            // fall through to unavailable message below
+          }
+        }
         if (!envelopeHex) {
           if (outEl) {
-            outEl.textContent = `PQ EXIF envelope ciphertext not available locally (hash=${att?.pqExifEnvelopeHash?.slice(0, 12) ?? "none"}…).`;
+            outEl.textContent = `PQ EXIF envelope ciphertext unavailable (hash=${att?.pqExifEnvelopeHash?.slice(0, 12) ?? "none"}…).`;
           }
           return;
         }
@@ -1628,7 +1690,16 @@ async function bootstrap(): Promise<void> {
           }
           mediaPreviewCache.set(chunkId, {}); // mark in-flight
           try {
-            const chunk = await freenetWs!.fetchMediaChunk(chunkId);
+            let chunk = await freenetWs!.fetchMediaChunk(chunkId).catch(async (firstErr) => {
+              // Succession continuity fallback: try deriving with genesisOwnerPk if active ownerPk missed!
+              if (layer.genesisOwnerPk && layer.genesisOwnerPk !== layer.ownerPk && /^[0-9a-f]{64}$/i.test(m.blobHash)) {
+                const res = await freenetWs!.fetchMediaChunkByHash(layer, m.blobHash);
+                m.freenetChunkContractId = res.contractId;
+                m.freenetChunkKeyHex = res.keyHex;
+                return res;
+              }
+              throw firstErr;
+            });
             if (chunk.retired) {
               mediaPreviewCache.set(chunkId, {
                 retired: true,
@@ -2017,6 +2088,33 @@ async function bootstrap(): Promise<void> {
   document.getElementById("btn-share-active-layer")?.addEventListener("click", () => {
     const layer = layers[activeLayerIdx];
     if (layer) openShareModal(layer);
+  });
+  document.getElementById("btn-fit-points")?.addEventListener("click", () => {
+    const layer = layers[activeLayerIdx];
+    if (!layer) return;
+    const coords: Coord[] = [];
+    for (const p of layer.points) {
+      coords.push(geometryCentroid(p.geometry));
+    }
+    if (coords.length === 0 && wasm) {
+      for (const s of Object.values(layer.freenetBuckets ?? {})) {
+        if (!s.cell) continue;
+        try {
+          coords.push(wasm.decodePointCellCenter(s.cell));
+        } catch {
+          // ignore
+        }
+      }
+      for (const s of Object.values(layer.freenetTileIndices ?? {})) {
+        if (!s.cell) continue;
+        try {
+          coords.push(wasm.decodePointCellCenter(s.cell));
+        } catch {
+          // ignore
+        }
+      }
+    }
+    map.fitBounds(coords, layer.center, layer.defaultZoom ?? 10.5);
   });
   btnShareLastPoint.addEventListener("click", () => {
     if (!lastPublishedShareCtx) return;
@@ -2599,6 +2697,8 @@ async function bootstrap(): Promise<void> {
           keyHex: pubH.tileKeyHex,
           cell: pubH.pointCellU64,
           epoch: pubH.epoch,
+          floorQ8: layer.pointPowFloorQ8,
+          ownerPk: layer.ownerPk,
         };
         if (isNewShard || !layer.freenetShardManifestContractId) {
           try {
@@ -2606,7 +2706,8 @@ async function bootstrap(): Promise<void> {
               layer,
               pubH.pointCellU64,
               pubH.epoch,
-              layer.pointPowFloorQ8
+              layer.pointPowFloorQ8,
+              layer.ownerPk
             );
             layer.freenetShardManifestContractId = reg.manifestContractId;
             layer.freenetShardManifestKeyHex = reg.manifestKeyHex;
@@ -2747,8 +2848,16 @@ async function bootstrap(): Promise<void> {
                 entropyHex: random32BytesHex(),
                 blobHashHex: uploaded.blobHashHex,
               });
-              pqEnvelopeHash = sealed.envelope_hash_hex;
               pqEnvelopeHex = sealed.envelope_cbor_hex;
+              // Publish sealed PQ-EXIF ciphertext on-chain (MediaChunkContract) so ANY authorized recipient
+              // can fetch & decrypt it across devices/browsers with ZERO 6-photo delegate limit!
+              powStatusEl.textContent = "Publishing sealed PQ EXIF envelope to Freenet MediaChunkContract…";
+              const envChunk = await freenetWs.publishMediaChunk(
+                layer,
+                hexToBytes(pqEnvelopeHex),
+                "application/octet-stream"
+              );
+              pqEnvelopeHash = envChunk.blobHashHex;
               layer.pqExifEnvelopes = layer.pqExifEnvelopes ?? {};
               layer.pqExifEnvelopes[pqEnvelopeHash] = pqEnvelopeHex;
             }
@@ -2841,19 +2950,22 @@ async function bootstrap(): Promise<void> {
           keyHex: pub.bucketKeyHex,
           cell: pub.pointCellU64,
           epoch: pub.epoch,
+          floorQ8: layer.pointPowFloorQ8,
+          ownerPk: layer.ownerPk,
         };
         layer.freenetBucketContractId = pub.bucketContractId;
         layer.freenetBucketKeyHex = pub.bucketKeyHex;
 
-        // Multi-user discovery: register every geographic shard in the layer's public ShardManifestContract v0.2!
+        // Multi-user discovery: register every geographic shard in the layer's public ShardManifestContract v0.3!
         if (isNewShard || !layer.freenetShardManifestContractId) {
-          powStatusEl.textContent = `Registering shard ${pub.pointCellU64.slice(-6)} in public ShardManifestContract v0.2…`;
+          powStatusEl.textContent = `Registering shard ${pub.pointCellU64.slice(-6)} in public ShardManifestContract v0.3…`;
           try {
             const reg = await freenetWs.registerActiveShardInManifest(
               layer,
               pub.pointCellU64,
               pub.epoch,
-              layer.pointPowFloorQ8
+              layer.pointPowFloorQ8,
+              layer.ownerPk
             );
             layer.freenetShardManifestContractId = reg.manifestContractId;
             layer.freenetShardManifestKeyHex = reg.manifestKeyHex;
@@ -3484,11 +3596,33 @@ async function bootstrap(): Promise<void> {
             });
             target.source = "layer";
             target.totalWeight = res.totalWeight;
+            target.snapshotCborHex = res.snapshotCborHex;
+            // Preserve immutable genesisOwnerPk so ALL pre-succession shards/media remain readable!
+            layer.genesisOwnerPk = layer.genesisOwnerPk ?? layer.ownerPk;
             layer.ownerPk = target.candidatePk;
+            layer.successionSnapshotCborHex = res.snapshotCborHex;
+            // Re-announce updated ownership in public LDI using AnnounceAuthority::Successor(snapshot)!
+            let ldiSuccNote = "";
+            if (layer.freenetGenesisCborHex) {
+              try {
+                const ldiRes = await freenetWs.announceLayerToLdi(
+                  layer,
+                  layer.freenetGenesisCborHex,
+                  liveNowTs(),
+                  { successionSnapshotCborHex: res.snapshotCborHex }
+                );
+                layer.freenetLdiContractId = ldiRes.ldiContractId;
+                layer.freenetLdiKeyHex = ldiRes.ldiKeyHex;
+                layer.freenetLdiRecordCborHex = ldiRes.recordCborHex;
+                ldiSuccNote = " · LDI re-announced (Successor authority)";
+              } catch {
+                // non-fatal if LDI refresh retries later
+              }
+            }
             await persistWorkspace();
             renderSuccessionList(layer);
             refreshLayerView();
-            const msg = `Succession FINALIZED LIVE on LayerContract v0.2 (${res.contractId.slice(0, 12)}…) · new owner pk:${target.candidatePk.slice(0, 12)}… · weight=${res.totalWeight}/${res.qSuccessionMin}`;
+            const msg = `Succession FINALIZED LIVE on LayerContract v0.2 (${res.contractId.slice(0, 12)}…) · new owner pk:${target.candidatePk.slice(0, 12)}… · weight=${res.totalWeight}/${res.qSuccessionMin}${ldiSuccNote}`;
             successionStatusEl.textContent = msg;
             freenetSyncStatus.textContent = msg;
           } catch (err) {
@@ -3639,8 +3773,23 @@ async function bootstrap(): Promise<void> {
         canarySeq = res.seq;
         layer.ownerCanarySeq = res.seq;
         layer.ownerCanaryTs = nowTs;
+        // Keep public LDI pt_bucket & activity day fresh whenever the owner refreshes their canary!
+        let ldiRefreshNote = "";
+        if (layer.freenetGenesisCborHex) {
+          try {
+            const ldiRes = await freenetWs.announceLayerToLdi(layer, layer.freenetGenesisCborHex, nowTs, {
+              seqOverride: res.seq + 1,
+            });
+            layer.freenetLdiContractId = ldiRes.ldiContractId;
+            layer.freenetLdiKeyHex = ldiRes.ldiKeyHex;
+            layer.freenetLdiRecordCborHex = ldiRes.recordCborHex;
+            ldiRefreshNote = " · LDI refreshed";
+          } catch {
+            // non-fatal
+          }
+        }
         await persistWorkspace();
-        canaryStatusEl.textContent = `OwnerCanary LIVE UPDATE OK! seq=${res.seq} · canaryId=${res.canaryIdHex.slice(0, 14)}… · Contract=${res.contractId.slice(0, 12)}…`;
+        canaryStatusEl.textContent = `OwnerCanary LIVE UPDATE OK! seq=${res.seq} · canaryId=${res.canaryIdHex.slice(0, 14)}… · Contract=${res.contractId.slice(0, 12)}…${ldiRefreshNote}`;
         refreshLayerView();
       } catch (err) {
         canaryStatusEl.textContent = `OwnerCanary UPDATE error: ${(err as Error).message}`;
@@ -4653,6 +4802,7 @@ async function bootstrap(): Promise<void> {
       layer.freenetLayerKeyHex = res.contractKeyHex;
       layer.freenetH3Cell = res.h3CellU64;
       layer.freenetGenesisCborHex = res.genesisCborHex;
+      layer.genesisOwnerPk = layer.genesisOwnerPk ?? layer.ownerPk;
       layer.ownerCanarySeq = Math.max(layer.ownerCanarySeq ?? 0, res.initialCanarySeq);
       layer.ownerCanaryTs = nowTs;
       if (prevLayerId !== res.layerIdHex) {

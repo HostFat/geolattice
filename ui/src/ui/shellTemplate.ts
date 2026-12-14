@@ -273,6 +273,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <div class="row">
               <button id="btn-freenet-discover-ldi" title="Discover layers & shards near the current map center, active layer, and Global tier">Discover Here (LDI)</button>
               <button id="btn-layer-still-valid" class="primary">✓ Still Valid</button>
+              <button type="button" id="btn-fit-points" title="Fit map viewport to all points & shards in this layer">Fit</button>
               <button type="button" id="btn-share-active-layer" title="Create a shareable Freenet link & QR for this layer">🔗</button>
             </div>
             <div class="row">

@@ -230,6 +230,41 @@ export class OfflineVectorMap {
     });
   }
 
+  /** Frame all provided coordinates inside the current canvas viewport with padding. */
+  fitBounds(coords: Coord[], fallbackCenter?: Coord, fallbackZoom = 11.0): void {
+    if (coords.length === 0) {
+      if (fallbackCenter) {
+        this.setViewport({ centerLat: fallbackCenter.lat, centerLon: fallbackCenter.lon, zoom: fallbackZoom });
+      }
+      return;
+    }
+    if (coords.length === 1) {
+      this.setViewport({ centerLat: coords[0].lat, centerLon: coords[0].lon, zoom: Math.max(11.5, fallbackZoom) });
+      return;
+    }
+    let minLat = Infinity;
+    let maxLat = -Infinity;
+    let minLon = Infinity;
+    let maxLon = -Infinity;
+    for (const c of coords) {
+      if (c.lat < minLat) minLat = c.lat;
+      if (c.lat > maxLat) maxLat = c.lat;
+      if (c.lon < minLon) minLon = c.lon;
+      if (c.lon > maxLon) maxLon = c.lon;
+    }
+    const centerLat = (minLat + maxLat) / 2;
+    const centerLon = (minLon + maxLon) / 2;
+    const rect = this.canvas.getBoundingClientRect();
+    const w = Math.max(320, rect.width) * 0.72;
+    const h = Math.max(240, rect.height) * 0.68;
+    const spanLon = Math.max(0.002, maxLon - minLon);
+    const spanLat = Math.max(0.002, maxLat - minLat);
+    const zoomLon = Math.log2((w * 360) / (TILE_SIZE * spanLon));
+    const zoomLat = Math.log2((h * 180) / (TILE_SIZE * spanLat));
+    const zoom = Math.max(1.8, Math.min(14.5, Math.min(zoomLon, zoomLat)));
+    this.setViewport({ centerLat, centerLon, zoom });
+  }
+
   resize(): void {
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const rect = this.canvas.getBoundingClientRect();

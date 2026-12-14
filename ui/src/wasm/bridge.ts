@@ -832,6 +832,7 @@ export class GeoLatticeWasm {
     epoch: number;
     floorQ8: number;
     declarerPkHex: string;
+    ownerPkHex?: string;
     powNonce?: number;
   }): { pow_challenge_hex: string; signing_bytes_hex: string; min_pow_q8: number } {
     return this.rpc({
@@ -841,6 +842,7 @@ export class GeoLatticeWasm {
       epoch: input.epoch,
       floor_q8: input.floorQ8,
       declarer_pk_hex: input.declarerPkHex,
+      owner_pk_hex: input.ownerPkHex ?? null,
       pow_nonce: input.powNonce ?? null,
     });
   }
@@ -851,6 +853,7 @@ export class GeoLatticeWasm {
     epoch: number;
     floorQ8: number;
     declarerPkHex: string;
+    ownerPkHex?: string;
     powNonce: number;
     sigHex: string;
   }): { entry_id_hex: string; params_hex: string; state_delta_hex: string } {
@@ -861,6 +864,7 @@ export class GeoLatticeWasm {
       epoch: input.epoch,
       floor_q8: input.floorQ8,
       declarer_pk_hex: input.declarerPkHex,
+      owner_pk_hex: input.ownerPkHex ?? null,
       pow_nonce: input.powNonce,
       sig_hex: input.sigHex,
     });
@@ -872,6 +876,7 @@ export class GeoLatticeWasm {
       epoch: number;
       floor_q8: number;
       declarer_pk_hex: string;
+      owner_pk_hex?: string | null;
     }>;
   } {
     return this.rpc({ op: "decode_shard_manifest_state", state_hex: stateHex });
@@ -912,6 +917,8 @@ export class GeoLatticeWasm {
     ptBucket?: number;
     contribBucket?: number;
     entrySigHex?: string;
+    successionSnapshotCborHex?: string;
+    status?: number;
   }): {
     signing_bytes_hex: string;
     update_pow_challenge_hex: string;
@@ -928,6 +935,8 @@ export class GeoLatticeWasm {
       pt_bucket: input.ptBucket ?? 1,
       contrib_bucket: input.contribBucket ?? 1,
       entry_sig_hex: input.entrySigHex ?? null,
+      succession_snapshot_cbor_hex: input.successionSnapshotCborHex ?? null,
+      status: input.status ?? 0,
     });
   }
 
@@ -941,6 +950,8 @@ export class GeoLatticeWasm {
     contribBucket?: number;
     entrySigHex: string;
     updatePowNonce: number;
+    successionSnapshotCborHex?: string;
+    status?: number;
   }): {
     layer_id_hex: string;
     record_cbor_hex: string;
@@ -958,6 +969,8 @@ export class GeoLatticeWasm {
       contrib_bucket: input.contribBucket ?? 1,
       entry_sig_hex: input.entrySigHex,
       update_pow_nonce: input.updatePowNonce,
+      succession_snapshot_cbor_hex: input.successionSnapshotCborHex ?? null,
+      status: input.status ?? 0,
     });
   }
 
@@ -968,6 +981,7 @@ export class GeoLatticeWasm {
     entries: Array<{
       layer_id_hex: string;
       creator_pk_hex: string;
+      active_owner_pk_hex?: string;
       tier: number;
       cell_u64: string;
       area_km2: number;
@@ -975,9 +989,11 @@ export class GeoLatticeWasm {
       point_pow_floor_q8: number;
       seq: number;
       status: number;
+      last_activity_day?: number;
       vitality_score: number;
       center_lat: number;
       center_lon: number;
+      genesis_cbor_hex?: string;
       record_cbor_hex: string;
       layer_contract_id?: string | null;
       layer_contract_key_hex?: string | null;

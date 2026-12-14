@@ -44,10 +44,9 @@ export function resolveConfiguredNodeUrl(): string | null {
 
 export async function resolveWebappContractId(): Promise<string | null> {
   if (typeof window === "undefined") return null;
-  const params = new URLSearchParams(window.location.search);
-  const explicit = params.get("webapp");
-  if (explicit && /^[1-9A-HJ-NP-Za-km-z]{32,64}$/.test(explicit)) return explicit;
 
+  // Authoritative WebContainer container ID ALWAYS takes priority over untrusted ?webapp= query params
+  // so a crafted link can never silently swap the user's DelegateKey / identity inside Freenet!
   const fromPath = extractWebappIdFromPath(window.location.pathname);
   if (fromPath) return fromPath;
 
@@ -71,6 +70,12 @@ export async function resolveWebappContractId(): Promise<string | null> {
   } catch {
     // offline Vite dev without webapp-id.txt
   }
+
+  // Only allow explicit ?webapp= override during local dev (outside a real WebContainer)
+  const params = new URLSearchParams(window.location.search);
+  const explicit = params.get("webapp");
+  if (explicit && /^[1-9A-HJ-NP-Za-km-z]{32,64}$/.test(explicit)) return explicit;
+
   return null;
 }
 

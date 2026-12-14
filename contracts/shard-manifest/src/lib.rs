@@ -19,6 +19,8 @@ pub const MAX_ATTESTATIONS: usize = 1_024;
 pub const MAX_OVERFLOWS: usize = 256;
 pub const MAX_SPLITS: usize = 64;
 pub const MAX_ACTIVE_SHARDS: usize = 512;
+pub const MAX_ACTIVE_SHARDS_PER_DECLARER: usize = 64;
+pub const MIN_ACTIVE_SHARD_POW_Q8: u16 = 16 * 256;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ShardManifestParams {
@@ -57,6 +59,40 @@ fn keep_first_n<K: Ord + Clone, V>(map: &mut BTreeMap<K, V>, max_len: usize) {
         if let Some(last_key) = map.keys().next_back().cloned() {
             map.remove(&last_key);
         }
+    }
+}
+
+/// Deterministic tie-break on `(cell, epoch)` collision:
+/// 1. Higher `floor_q8` ALWAYS wins (defeats `floor_q8 = 0` shadowing attacks).
+/// 2. Explicit `owner_pk` snapshot preferred over `None` on equal floor.
+/// 3. Lowest `entry_id` breaks any remaining tie (strict total order -> join-semilattice).
+fn active_shard_beats(candidate: &ActiveShardEntry, existing: &ActiveShardEntry) -> bool {
+    if candidate.floor_q8 != existing.floor_q8 {
+        return candidate.floor_q8 > existing.floor_q8;
+    }
+    if candidate.owner_pk.is_some() != existing.owner_pk.is_some() {
+        return candidate.owner_pk.is_some();
+    }
+    candidate.entry_id() < existing.entry_id()
+}
+
+/// Deterministic per-declarer cap so a single key can never fill all 512 manifest slots.
+fn cap_active_shards_per_declarer(
+    map: &mut BTreeMap<(H3Cell, u32), ActiveShardEntry>,
+    max_per_declarer: usize,
+) {
+    let mut counts: BTreeMap<PubKey, usize> = BTreeMap::new();
+    let mut to_remove: Vec<(H3Cell, u32)> = Vec::new();
+    for (&k, entry) in map.iter() {
+        let c = counts.entry(entry.declarer_pk).or_insert(0);
+        if *c >= max_per_declarer {
+            to_remove.push(k);
+        } else {
+            *c += 1;
+        }
+    }
+    for k in to_remove {
+        map.remove(&k);
     }
 }
 
@@ -138,11 +174,21 @@ impl ShardManifestState {
             }
         }
 
+        let effective_shard_pow = params.min_pow_q8.max(MIN_ACTIVE_SHARD_POW_Q8);
+        let mut declarer_counts: BTreeMap<PubKey, usize> = BTreeMap::new();
         for (&(cell, epoch), entry) in &self.active_shards {
             if entry.cell != cell || entry.epoch != epoch {
                 return false;
             }
-            if entry.verify_self(&params.layer_id, params.min_pow_q8).is_err() {
+            if entry
+                .verify_self(&params.layer_id, effective_shard_pow)
+                .is_err()
+            {
+                return false;
+            }
+            let c = declarer_counts.entry(entry.declarer_pk).or_insert(0);
+            *c += 1;
+            if *c > MAX_ACTIVE_SHARDS_PER_DECLARER {
                 return false;
             }
         }
@@ -185,12 +231,13 @@ impl ShardManifestState {
 
         for (k, entry) in other.active_shards {
             match self.active_shards.get(&k) {
-                Some(existing) if entry.entry_id() >= existing.entry_id() => {}
+                Some(existing) if !active_shard_beats(&entry, existing) => {}
                 _ => {
                     self.active_shards.insert(k, entry);
                 }
             }
         }
+        cap_active_shards_per_declarer(&mut self.active_shards, MAX_ACTIVE_SHARDS_PER_DECLARER);
         keep_first_n(&mut self.active_shards, MAX_ACTIVE_SHARDS);
     }
 
@@ -471,5 +518,84 @@ mod tests {
         sp.sig = sign_ed25519(&ATT1, &sp.signing_bytes()).1;
         st.splits.insert(2, sp);
         assert!(st.validate(&params));
+    }
+
+    fn make_active_shard(
+        layer_id: Hash32,
+        cell: H3Cell,
+        epoch: u32,
+        floor_q8: u16,
+        declarer_seed: &[u8; 32],
+        owner_pk: Option<PubKey>,
+        pow_q8: u16,
+    ) -> ActiveShardEntry {
+        let mut entry = ActiveShardEntry {
+            layer_id,
+            cell,
+            epoch,
+            floor_q8,
+            declarer_pk: public_key_from_seed(declarer_seed),
+            owner_pk,
+            pow: PowProof::default(),
+            sig_algo: SIG_ALGO_ED25519,
+            sig: Sig64::ZERO,
+        };
+        entry.pow = solve_pow(&entry.pow_challenge(), pow_q8, 0, 5_000_000).unwrap();
+        entry.sig = sign_ed25519(declarer_seed, &entry.signing_bytes()).1;
+        entry
+    }
+
+    #[test]
+    fn active_shards_enforce_16bit_pow_higher_floor_wins_and_per_declarer_cap() {
+        let layer_id = Hash32([0xcc; 32]);
+        let params = ShardManifestParams {
+            layer_id,
+            shard_key: 0,
+            min_pow_q8: 12 * 256, // Even if params say 12b, contract enforces 16b floor!
+            k_verify: 3,
+        };
+        let owner_pk = public_key_from_seed(&COMPACTOR);
+
+        // 1. Sub-16-bit PoW (12-bit) must be rejected by validate()
+        let weak = make_active_shard(layer_id, 100, 0, 17 * 256, &ATT1, Some(owner_pk), 12 * 256);
+        let weak_meets_16 =
+            geolattice_common::pow::verify_pow(&weak.pow_challenge(), &weak.pow, MIN_ACTIVE_SHARD_POW_Q8);
+        if !weak_meets_16 {
+            let mut st_weak = ShardManifestState::empty();
+            st_weak.active_shards.insert((100, 0), weak);
+            assert!(!st_weak.validate(&params));
+        }
+
+        // 2. Higher floor_q8 ALWAYS beats floor_q8=0 shadowing attacker regardless of merge order!
+        let attacker_zero = make_active_shard(layer_id, 200, 0, 0, &ATT2, None, MIN_ACTIVE_SHARD_POW_Q8);
+        let honest_real =
+            make_active_shard(layer_id, 200, 0, 17 * 256, &ATT1, Some(owner_pk), MIN_ACTIVE_SHARD_POW_Q8);
+
+        let mut st_a = ShardManifestState::empty();
+        st_a.active_shards.insert((200, 0), attacker_zero.clone());
+        let mut st_b = ShardManifestState::empty();
+        st_b.active_shards.insert((200, 0), honest_real.clone());
+
+        let mut ab = st_a.clone();
+        ab.merge_in_place(st_b.clone());
+        let mut ba = st_b.clone();
+        ba.merge_in_place(st_a.clone());
+
+        assert_eq!(ab, ba, "merge must be commutative");
+        assert_eq!(ab.active_shards.get(&(200, 0)).unwrap().floor_q8, 17 * 256);
+        assert_eq!(ab.active_shards.get(&(200, 0)).unwrap().owner_pk, Some(owner_pk));
+        assert!(ab.validate(&params));
+
+        // 3. Per-declarer cap prevents a single declarer from exceeding MAX_ACTIVE_SHARDS_PER_DECLARER (64)
+        let mut st_flood = ShardManifestState::empty();
+        for c in 1u64..=(MAX_ACTIVE_SHARDS_PER_DECLARER as u64 + 5) {
+            let e = make_active_shard(layer_id, c, 0, 17 * 256, &ATT3, Some(owner_pk), MIN_ACTIVE_SHARD_POW_Q8);
+            st_flood.active_shards.insert((c, 0), e);
+        }
+        assert!(!st_flood.validate(&params), "69 entries from one declarer must fail validate");
+        let mut merged = ShardManifestState::empty();
+        merged.merge_in_place(st_flood);
+        assert_eq!(merged.active_shards.len(), MAX_ACTIVE_SHARDS_PER_DECLARER);
+        assert!(merged.validate(&params));
     }
 }

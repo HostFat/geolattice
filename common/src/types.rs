@@ -2387,7 +2387,7 @@ pub fn verify_crypto_error_check(e: CryptoError) -> &'static str {
 }
 
 /// Public permissionless registration of an active `(cell, epoch)` SpatialBucket shard
-/// inside `ShardManifestContract` v0.2.0 so any third-party reader with `layer_id` can
+/// inside `ShardManifestContract` v0.3.0 so any third-party reader with `layer_id` can
 /// discover all geographic buckets created by any author without private workspace state.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ActiveShardEntry {
@@ -2396,6 +2396,10 @@ pub struct ActiveShardEntry {
     pub epoch: u32,
     pub floor_q8: u16,
     pub declarer_pk: PubKey,
+    /// Owner public key snapshot used in this shard's `SpatialBucketParams` / `TileIndexParams`
+    /// so pre-succession and post-succession shards both remain permanently derivable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_pk: Option<PubKey>,
     pub pow: PowProof,
     pub sig_algo: u8,
     pub sig: Sig64,
@@ -2409,6 +2413,9 @@ impl ActiveShardEntry {
         w.write_u32(self.epoch);
         w.write_u16(self.floor_q8);
         w.write_fixed(self.declarer_pk.as_bytes());
+        if let Some(ref owner) = self.owner_pk {
+            w.write_fixed(owner.as_bytes());
+        }
         w.hash_blake3()
     }
 

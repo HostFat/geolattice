@@ -277,3 +277,11 @@ stdlib = "0.12.3"
 code_hash = "f4f8810935133a18d8b7035bfd94d4df0fe1a7a23a39e25cd5618778f31513ce"
 recorded_at = "2026-12-13"
 note = "v0.1.0 rebuilt with updated common for live TileIndexContract (compact TilePointSummary index for Heavy layers)"
+
+[[entry]]
+component = "shard-manifest"
+generation = 3
+stdlib = "0.12.3"
+code_hash = "3e4bf6458d00b70d7ebf861c0b4ffdecbd11df29bafa69465450cf7fbe6d70cd"
+recorded_at = "2026-12-14"
+note = "v0.3.0 — hardened active_shards: 16-bit PoW floor, higher-floor anti-shadowing tie-break, per-declarer 64-shard cap, and owner_pk snapshot for succession continuity"

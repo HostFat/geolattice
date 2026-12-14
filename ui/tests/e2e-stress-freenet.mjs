@@ -208,7 +208,7 @@ async function main() {
     // 1. LARGE SMARTPHONE PHOTO STRESS (> 2 MB -> auto-resized <= 480 KiB + exif=none on Freenet!)
     // =========================================================================
     const tPhoto0 = Date.now();
-    const photoStatus = await publishPoint(51.5074, -0.1278, `Large Smartphone Photo Proof ${Date.now()}`, {
+    const photoStatus = await publishPoint(0.0, 0.0, `Large Smartphone Photo Proof ${Date.now()}`, {
       name: "smartphone-4mb-exif.jpg",
       mimeType: "image/jpeg",
       buffer: largePhotoBuf,
@@ -246,12 +246,12 @@ async function main() {
     );
 
     // =========================================================================
-    // 2. RAPID 1-POINT DELTA BURST (5 more points into the SAME London shard -> 6 pts authoritative!)
+    // 2. RAPID 1-POINT DELTA BURST (5 more points into the SAME Null Island shard -> 6 pts authoritative!)
     // =========================================================================
     const tBurst0 = Date.now();
     let lastBurstTxt = "";
     for (let i = 2; i <= 6; i++) {
-      lastBurstTxt = await publishPoint(51.5074, -0.1278, `Same-Shard Burst #${i} ${Date.now()}`);
+      lastBurstTxt = await publishPoint(0.0, 0.0, `Same-Shard Burst #${i} ${Date.now()}`);
     }
     const burstMs = Date.now() - tBurst0;
     if (!lastBurstTxt?.includes("(6 pts)")) {
@@ -262,27 +262,27 @@ async function main() {
     // =========================================================================
     // 3. 10-SHARD MULTI-REGION LAZY VIEWPORT + PAN/ZOOM-SYNC (`> 8` shards!)
     // =========================================================================
-    // Shard 1 is already (51.5074, -0.1278). Add 5 more London shards + 4 Paris shards = 10 distinct shards!
+    // Shard 1 is already (0.0, 0.0). Add 5 more near shards + 4 far shards (~340 km SE, outside z=12 viewport!)
     const extraShardCoords = [
-      // 5 more London shards (spaced by 0.08 deg -> distinct 0.05-deg cells)
-      { lat: 51.59, lon: -0.12, label: "London-Shard-2" },
-      { lat: 51.67, lon: -0.12, label: "London-Shard-3" },
-      { lat: 51.43, lon: -0.12, label: "London-Shard-4" },
-      { lat: 51.51, lon: -0.02, label: "London-Shard-5" },
-      { lat: 51.51, lon: -0.22, label: "London-Shard-6" },
-      // 4 far-away Paris shards (~340 km SE, outside London viewport at z=11!)
-      { lat: 48.85, lon: 2.35, label: "Paris-Shard-7" },
-      { lat: 48.93, lon: 2.35, label: "Paris-Shard-8" },
-      { lat: 48.85, lon: 2.45, label: "Paris-Shard-9" },
-      { lat: 48.77, lon: 2.25, label: "Paris-Shard-10" },
+      // 5 more near shards around (0,0) (spaced by 0.08 deg -> distinct 0.05-deg cells inside boot viewport)
+      { lat: 0.08, lon: 0.0, label: "Near-Shard-2" },
+      { lat: 0.16, lon: 0.0, label: "Near-Shard-3" },
+      { lat: -0.08, lon: 0.0, label: "Near-Shard-4" },
+      { lat: 0.0, lon: 0.08, label: "Near-Shard-5" },
+      { lat: 0.0, lon: -0.08, label: "Near-Shard-6" },
+      // 4 far-away shards (~340 km SE, outside (0,0) viewport at z=12, enters view on zoom-out!)
+      { lat: -2.65, lon: 2.45, label: "Far-Shard-7" },
+      { lat: -2.57, lon: 2.45, label: "Far-Shard-8" },
+      { lat: -2.65, lon: 2.55, label: "Far-Shard-9" },
+      { lat: -2.73, lon: 2.35, label: "Far-Shard-10" },
     ];
     const tShards0 = Date.now();
     for (const sc of extraShardCoords) {
       await publishPoint(sc.lat, sc.lon, `${sc.label} ${Date.now()}`);
     }
-    console.log(`[stress-e2e] Published 9 extra shards (total 10 shards, 15 pts across London & Paris) in ${((Date.now() - tShards0) / 1000).toFixed(1)}s!`);
+    console.log(`[stress-e2e] Published 9 extra shards (total 10 shards, 15 pts across near & far regions) in ${((Date.now() - tShards0) / 1000).toFixed(1)}s!`);
 
-    // Reload page -> boot lazy-sync centers on London (z=11) -> MUST skip the 4 Paris shards (< 15 pts loaded)!
+    // Reload page -> boot lazy-sync centers on (0,0) (z=12) -> MUST skip the 4 far shards (< 15 pts loaded)!
     await page.reload({ waitUntil: "domcontentloaded", timeout: 30_000 });
     ({ root } = await getRoot());
     await root
@@ -293,12 +293,12 @@ async function main() {
     const bootPts = Number(bootTxt?.match(/\((\d+) live pts on active layer\)/)?.[1] ?? "-1");
     console.log(`[stress-e2e] POST-RELOAD BOOT LAZY SYNC: ${bootTxt}`);
     if (bootPts <= 0 || bootPts >= 15) {
-      throw new Error(`Expected boot viewport filter to load ONLY London shards (<15 pts), got ${bootPts} pts (${bootTxt})`);
+      throw new Error(`Expected boot viewport filter to load ONLY near shards (<15 pts), got ${bootPts} pts (${bootTxt})`);
     }
-    console.log(`[stress-e2e] VIEWPORT FILTER PROVEN LIVE: boot loaded ${bootPts}/15 pts (skipped out-of-viewport Paris shards)!`);
+    console.log(`[stress-e2e] VIEWPORT FILTER PROVEN LIVE: boot loaded ${bootPts}/15 pts (skipped out-of-viewport far shards)!`);
 
-    // Now click Zoom Out 5 times so viewport expands to cover Paris (48.85, 2.35) -> triggers debounced pan/zoom-sync!
-    for (let z = 0; z < 5; z++) {
+    // Now click Zoom Out 6 times so viewport expands to cover (-2.65, 2.45) -> triggers debounced pan/zoom-sync!
+    for (let z = 0; z < 6; z++) {
       await root.locator("#zoom-out").click();
       await page.waitForTimeout(80);
     }

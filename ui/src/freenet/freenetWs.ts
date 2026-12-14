@@ -33,6 +33,8 @@ import { EXPECTED_CONTRACT_HASHES } from "./contractHashes.generated";
 export { EXPECTED_CONTRACT_HASHES };
 
 const FALLBACK_LOCAL_SEED_KEY = "geolattice:offline_seed_hex:v1";
+/** Canonical single-key owner / delegated SafetyMod retirement quorum for deterministic MediaChunk derivation. */
+const CANONICAL_MEDIA_SAFETY_QUORUM = 1;
 
 export function bytesToHex(bytes: Uint8Array): string {
   let out = "";
@@ -1091,18 +1093,38 @@ export class FreenetWsClient {
   }> {
     await this.connect();
     const modWasmHex = await this.fetchVerifiedContractWasmHex("mod-filter");
-    const derived = this.wasm.deriveModFilterContract({
-      modFilterWasmHex: modWasmHex,
-      layerIdHex: layer.layerId,
-      authorityPkHex: layer.ownerPk,
-    });
-    const req = this.wasm.freenetEncodeGetContract(derived.contract_id, true);
-    const resp = await this.sendFrameSerialized(
-      req.frame_hex,
-      (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
-      `get:mod-filter:${derived.contract_id.slice(0, 8)}`,
-      timeoutMs
+    const ownerCandidates = Array.from(
+      new Set([layer.ownerPk, layer.genesisOwnerPk].filter((v): v is string => Boolean(v && v.length === 64)))
     );
+    let derived: { contract_id: string; contract_key_hex: string } | null = null;
+    let resp: Record<string, unknown> | null = null;
+    let matchedOwnerPk = layer.ownerPk;
+    let lastErr: Error | null = null;
+    for (const candidateOwner of ownerCandidates) {
+      try {
+        const d = this.wasm.deriveModFilterContract({
+          modFilterWasmHex: modWasmHex,
+          layerIdHex: layer.layerId,
+          authorityPkHex: candidateOwner,
+        });
+        const req = this.wasm.freenetEncodeGetContract(d.contract_id, true);
+        const r = await this.sendFrameSerialized(
+          req.frame_hex,
+          (m) => m.kind === "get_response" && m.contract_id === d.contract_id,
+          `get:mod-filter:${d.contract_id.slice(0, 8)}`,
+          timeoutMs
+        );
+        derived = d;
+        resp = r;
+        matchedOwnerPk = candidateOwner;
+        break;
+      } catch (err) {
+        lastErr = err as Error;
+      }
+    }
+    if (!derived || !resp) {
+      throw lastErr ?? new Error("ModFilterContract not found");
+    }
     const dec = this.wasm.decodeModFilterState(String(resp.state_hex ?? ""));
     const overlayNotes = dec.overlay_notes ?? [];
     const overlayRedactions = dec.overlay_redactions ?? [];
@@ -1111,7 +1133,7 @@ export class FreenetWsClient {
     for (const n of overlayNotes) {
       if (
         n.target_point_id === layer.layerId &&
-        n.actor_pk_hex === layer.ownerPk &&
+        (n.actor_pk_hex === matchedOwnerPk || n.actor_pk_hex === layer.ownerPk || n.actor_pk_hex === layer.genesisOwnerPk) &&
         n.note.startsWith("LAYER_META:") &&
         n.declared_ts >= bestTs
       ) {
@@ -1618,6 +1640,7 @@ export class FreenetWsClient {
     qSuccessionMin: number;
     ackCount: number;
     contractId: string;
+    snapshotCborHex: string;
   }> {
     if (!layer.freenetLayerContractId || !layer.freenetLayerKeyHex) {
       throw new Error("Layer is not published on Freenet yet");
@@ -1652,6 +1675,7 @@ export class FreenetWsClient {
       qSuccessionMin: snap.q_succession_min,
       ackCount: snap.ack_count,
       contractId: layer.freenetLayerContractId,
+      snapshotCborHex: snap.snapshot_cbor_hex,
     };
   }
 
@@ -1879,7 +1903,7 @@ export class FreenetWsClient {
       dataHex: bytesToHex(bytes),
       layerIdHex: layer.layerId,
       layerOwnerPkHex: layer.ownerPk,
-      safetyModQuorum: layer.presidio?.safetyModQuorum ?? 1,
+      safetyModQuorum: CANONICAL_MEDIA_SAFETY_QUORUM,
     });
     const put = this.wasm.freenetEncodePutContract({
       wasmHex: mediaWasmHex,
@@ -2640,30 +2664,65 @@ export class FreenetWsClient {
   /** Deterministically derive `MediaChunkContract v0.2` address from `(blobHash, layer)` — works for ANY third-party reader! */
   async deriveMediaChunkBinding(
     layer: CivicLayer,
-    blobHashHex: string
+    blobHashHex: string,
+    ownerPkOverride?: string
   ): Promise<{ contractId: string; keyHex: string }> {
     const mediaWasmHex = await this.fetchVerifiedContractWasmHex("media-chunk");
     const derived = this.wasm.deriveMediaChunkContract({
       mediaChunkWasmHex: mediaWasmHex,
       blobHashHex,
       layerIdHex: layer.layerId,
-      layerOwnerPkHex: layer.ownerPk,
-      safetyModQuorum: layer.presidio?.safetyModQuorum ?? 1,
+      layerOwnerPkHex: ownerPkOverride ?? layer.ownerPk,
+      safetyModQuorum: CANONICAL_MEDIA_SAFETY_QUORUM,
     });
     return { contractId: derived.contract_id, keyHex: derived.contract_key_hex };
   }
 
-  /** Register a geographic `(cell, epoch, floor)` SpatialBucket shard in public `ShardManifestContract v0.2`. */
+  /**
+   * Fetch a `MediaChunkContract v0.2` by its `blobHashHex` across both current `ownerPk` and
+   * `genesisOwnerPk` (ensuring pre-succession media and on-chain PQ-EXIF envelopes stay readable forever).
+   */
+  async fetchMediaChunkByHash(
+    layer: CivicLayer,
+    blobHashHex: string,
+    timeoutMs = 10_000
+  ): Promise<{
+    contractId: string;
+    keyHex: string;
+    retired: boolean;
+    retirementReason: string | null;
+    bytes: Uint8Array | null;
+    sizeBytes: number;
+  }> {
+    const owners = Array.from(
+      new Set([layer.ownerPk, layer.genesisOwnerPk].filter((v): v is string => Boolean(v && v.length === 64)))
+    );
+    let lastErr: Error | null = null;
+    for (const ownerPk of owners) {
+      try {
+        const binding = await this.deriveMediaChunkBinding(layer, blobHashHex, ownerPk);
+        const res = await this.fetchMediaChunk(binding.contractId, timeoutMs);
+        return { contractId: binding.contractId, keyHex: binding.keyHex, ...res };
+      } catch (err) {
+        lastErr = err as Error;
+      }
+    }
+    throw lastErr ?? new Error(`MediaChunkContract not found for blob ${blobHashHex.slice(0, 12)}…`);
+  }
+
+  /** Register a geographic `(cell, epoch, floor, ownerPk)` shard in public `ShardManifestContract v0.3`. */
   async registerActiveShardInManifest(
     layer: CivicLayer,
     cellU64: string,
     epoch: number,
-    floorQ8: number
+    floorQ8: number,
+    ownerPkOverride?: string
   ): Promise<{ manifestContractId: string; manifestKeyHex: string; entryIdHex: string }> {
     if (!this.delegateReady || !this.identityPublicKeyHex) {
       throw new Error("user-delegate not initialized");
     }
     const declarerPkHex = this.identityPublicKeyHex;
+    const shardOwnerPkHex = ownerPkOverride ?? layer.ownerPk;
     const manifestWasmHex = await this.fetchVerifiedContractWasmHex("shard-manifest");
     const prep1 = this.wasm.prepareActiveShardEntry({
       layerIdHex: layer.layerId,
@@ -2671,6 +2730,7 @@ export class FreenetWsClient {
       epoch,
       floorQ8,
       declarerPkHex,
+      ownerPkHex: shardOwnerPkHex,
     });
     const powNonce = await solvePowAsync(this.wasm, prep1.pow_challenge_hex, prep1.min_pow_q8);
     const prep2 = this.wasm.prepareActiveShardEntry({
@@ -2679,6 +2739,7 @@ export class FreenetWsClient {
       epoch,
       floorQ8,
       declarerPkHex,
+      ownerPkHex: shardOwnerPkHex,
       powNonce,
     });
     const sig = await this.signWithDelegate(prep2.signing_bytes_hex);
@@ -2688,6 +2749,7 @@ export class FreenetWsClient {
       epoch,
       floorQ8,
       declarerPkHex,
+      ownerPkHex: shardOwnerPkHex,
       powNonce,
       sigHex: sig.signatureHex,
     });
@@ -2735,11 +2797,14 @@ export class FreenetWsClient {
     };
   }
 
-  /** Discover ALL public geographic SpatialBucket shards for `layer` directly from `ShardManifestContract v0.2`! */
+  /** Discover ALL public geographic SpatialBucket shards for `layer` directly from `ShardManifestContract v0.3`! */
   async discoverShardsFromManifest(layer: CivicLayer): Promise<{
     manifestContractId: string;
     manifestKeyHex: string;
-    buckets: Record<string, { contractId: string; keyHex: string; cell: string; epoch: number }>;
+    buckets: Record<
+      string,
+      { contractId: string; keyHex: string; cell: string; epoch: number; floorQ8: number; ownerPk: string }
+    >;
   }> {
     await this.connect();
     const manifestWasmHex = await this.fetchVerifiedContractWasmHex("shard-manifest");
@@ -2756,21 +2821,28 @@ export class FreenetWsClient {
       4_000
     );
     const decoded = this.wasm.decodeShardManifestState(String(resp.state_hex ?? ""));
-    const buckets: Record<string, { contractId: string; keyHex: string; cell: string; epoch: number }> = {};
+    const buckets: Record<
+      string,
+      { contractId: string; keyHex: string; cell: string; epoch: number; floorQ8: number; ownerPk: string }
+    > = {};
     for (const s of decoded.active_shards) {
+      // Use the shard's own owner_pk snapshot (falls back to genesisOwnerPk then ownerPk) so succession NEVER orphans history!
+      const shardOwnerPk = s.owner_pk_hex || layer.genesisOwnerPk || layer.ownerPk;
       const b = this.wasm.deriveSpatialBucketContract({
         spatialBucketWasmHex: bucketWasmHex,
         layerIdHex: layer.layerId,
         h3CellU64: s.cell_u64,
         epoch: s.epoch,
         floorQ8: s.floor_q8,
-        layerOwnerPkHex: layer.ownerPk,
+        layerOwnerPkHex: shardOwnerPk,
       });
       buckets[`${s.cell_u64}:${s.epoch}`] = {
         contractId: b.contract_id,
         keyHex: b.contract_key_hex,
         cell: s.cell_u64,
         epoch: s.epoch,
+        floorQ8: s.floor_q8,
+        ownerPk: shardOwnerPk,
       };
     }
     return {
@@ -2780,26 +2852,32 @@ export class FreenetWsClient {
     };
   }
 
-  /** Announce a published layer into the public ownerless `LdiAnnounceContract` so other users discover it! */
+  /** Announce or refresh a published layer in public ownerless `LdiAnnounceContract` (supports Creator & Successor authority!). */
   async announceLayerToLdi(
     layer: CivicLayer,
     genesisCborHex: string,
-    nowTs: number
+    nowTs: number,
+    opts?: { successionSnapshotCborHex?: string; status?: number; seqOverride?: number }
   ): Promise<{ ldiContractId: string; ldiKeyHex: string; recordCborHex: string }> {
     if (!this.delegateReady || !this.identityPublicKeyHex) {
       throw new Error("user-delegate not initialized");
     }
     const ldiWasmHex = await this.fetchVerifiedContractWasmHex("ldi-announce");
     const declaredDay = Math.floor(nowTs / 86_400);
-    const seq = Math.max(1, (layer.ownerCanarySeq ?? 0) + 1);
+    const seq = opts?.seqOverride ?? Math.max(1, (layer.ownerCanarySeq ?? 0) + 1);
+    const successionSnapshotCborHex = opts?.successionSnapshotCborHex ?? layer.successionSnapshotCborHex;
+    const status = opts?.status ?? 0;
+    const ptBucket = Math.min(255, Math.max(1, layer.points.length));
     const prep1 = this.wasm.prepareLdiAnnounce({
       genesisCborHex,
       epoch: 0,
       seq,
       signerPkHex: this.identityPublicKeyHex,
       declaredDay,
-      ptBucket: Math.min(255, Math.max(1, layer.points.length)),
+      ptBucket,
       contribBucket: 1,
+      successionSnapshotCborHex,
+      status,
     });
     const entrySig = await this.signWithDelegate(prep1.signing_bytes_hex);
     const prep2 = this.wasm.prepareLdiAnnounce({
@@ -2808,9 +2886,11 @@ export class FreenetWsClient {
       seq,
       signerPkHex: this.identityPublicKeyHex,
       declaredDay,
-      ptBucket: Math.min(255, Math.max(1, layer.points.length)),
+      ptBucket,
       contribBucket: 1,
       entrySigHex: entrySig.signatureHex,
+      successionSnapshotCborHex,
+      status,
     });
     const updatePowNonce = await solvePowAsync(
       this.wasm,
@@ -2823,10 +2903,12 @@ export class FreenetWsClient {
       seq,
       signerPkHex: this.identityPublicKeyHex,
       declaredDay,
-      ptBucket: Math.min(255, Math.max(1, layer.points.length)),
+      ptBucket,
       contribBucket: 1,
       entrySigHex: entrySig.signatureHex,
       updatePowNonce,
+      successionSnapshotCborHex,
+      status,
     });
     const put = this.wasm.freenetEncodePutContract({
       wasmHex: ldiWasmHex,
@@ -2887,8 +2969,12 @@ export class FreenetWsClient {
         ldiTier: e.tier as 0 | 1 | 2 | 3,
         areaKm2: Math.max(1, e.area_km2),
         pointPowFloorQ8: e.point_pow_floor_q8,
-        ownerPk: e.creator_pk_hex,
-        ownerCanaryTs: Math.floor(Date.now() / 1000),
+        genesisPointPowFloorQ8: e.point_pow_floor_q8,
+        ownerPk: e.active_owner_pk_hex || e.creator_pk_hex,
+        genesisOwnerPk: e.creator_pk_hex,
+        // Honest canary clock: initialize from LDI record's last_activity_day (or 0), NEVER Date.now(),
+        // so LayerContract sync can honestly detect stale/abandoned canaries!
+        ownerCanaryTs: e.last_activity_day && e.last_activity_day > 0 ? e.last_activity_day * 86_400 : 0,
         ownerCanaryCadenceDays: 14,
         parentSnapshotTips: [],
         recentArrivals: 1,
@@ -2900,7 +2986,7 @@ export class FreenetWsClient {
           layerVotes: e.vitality_score,
           pointConfirmations: 0,
           favoritePings: 0,
-          lastPingTs: Math.floor(Date.now() / 1000),
+          lastPingTs: e.last_activity_day && e.last_activity_day > 0 ? e.last_activity_day * 86_400 : 0,
         },
         freenetLayerContractId: e.layer_contract_id ?? undefined,
         freenetLayerKeyHex: e.layer_contract_key_hex ?? undefined,
@@ -2908,6 +2994,7 @@ export class FreenetWsClient {
         freenetLdiContractId: derived.contract_id,
         freenetLdiKeyHex: derived.contract_key_hex,
         freenetLdiRecordCborHex: e.record_cbor_hex,
+        freenetGenesisCborHex: e.genesis_cbor_hex || undefined,
         discoveredFromLdi: true,
       }));
     return {
@@ -3528,27 +3615,36 @@ export class FreenetWsClient {
   }> {
     await this.connect();
     const pointHeavyWasmHex = await this.fetchVerifiedContractWasmHex("point-heavy");
-    // Try current floor first, then fall back to genesis floor (pre-Raid Heavy points stay fetchable after Raid Mode!).
+    // Try current floor, genesis floor, AND all known intermediate Raid shard floors!
+    const shardFloors = [
+      ...Object.values(layer.freenetBuckets ?? {}).map((b) => b.floorQ8),
+      ...Object.values(layer.freenetTileIndices ?? {}).map((t) => t.floorQ8),
+    ];
     const floorCandidates = Array.from(
       new Set(
-        [layer.pointPowFloorQ8, layer.genesisPointPowFloorQ8].filter(
+        [layer.pointPowFloorQ8, layer.genesisPointPowFloorQ8, ...shardFloors].filter(
           (v): v is number => typeof v === "number" && v > 0
         )
       )
     );
+    // Try both active ownerPk and genesisOwnerPk so pre-succession Heavy points stay fetchable after succession!
+    const ownerCandidates = Array.from(
+      new Set([layer.ownerPk, layer.genesisOwnerPk].filter((v): v is string => Boolean(v && v.length === 64)))
+    );
     const tryFlags = isEventHint ? [true, false] : [false, true];
     let lastErr: Error | null = null;
-    for (const floorQ8 of floorCandidates) {
-      for (const isEvent of tryFlags) {
-        try {
-          const derived = this.wasm.derivePointHeavyContract({
-            pointHeavyWasmHex,
-            layerIdHex: layer.layerId,
-            pointIdHex,
-            layerOwnerPkHex: layer.ownerPk,
-            isEvent,
-            floorQ8,
-          });
+    for (const ownerPkCandidate of ownerCandidates) {
+      for (const floorQ8 of floorCandidates) {
+        for (const isEvent of tryFlags) {
+          try {
+            const derived = this.wasm.derivePointHeavyContract({
+              pointHeavyWasmHex,
+              layerIdHex: layer.layerId,
+              pointIdHex,
+              layerOwnerPkHex: ownerPkCandidate,
+              isEvent,
+              floorQ8,
+            });
           const req = this.wasm.freenetEncodeGetContract(derived.contract_id, true);
           const resp = await this.sendFrameSerialized(
             req.frame_hex,
@@ -3601,6 +3697,7 @@ export class FreenetWsClient {
           };
         } catch (err) {
           lastErr = err as Error;
+        }
         }
       }
     }

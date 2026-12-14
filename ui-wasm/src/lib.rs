@@ -363,7 +363,7 @@ pub enum RpcRequest {
         shard_manifest_wasm_hex: String,
         layer_id_hex: String,
     },
-    /// Step 1 of registering a geographic bucket shard in public `ShardManifestContract v0.2`.
+    /// Step 1 of registering a geographic bucket shard in public `ShardManifestContract v0.3`.
     PrepareActiveShardEntry {
         layer_id_hex: String,
         cell_u64: String,
@@ -371,15 +371,19 @@ pub enum RpcRequest {
         floor_q8: u16,
         declarer_pk_hex: String,
         #[serde(default)]
+        owner_pk_hex: Option<String>,
+        #[serde(default)]
         pow_nonce: Option<u64>,
     },
-    /// Step 2 of registering a geographic bucket shard in public `ShardManifestContract v0.2`.
+    /// Step 2 of registering a geographic bucket shard in public `ShardManifestContract v0.3`.
     FinalizeActiveShardManifest {
         layer_id_hex: String,
         cell_u64: String,
         epoch: u32,
         floor_q8: u16,
         declarer_pk_hex: String,
+        #[serde(default)]
+        owner_pk_hex: Option<String>,
         pow_nonce: u64,
         sig_hex: String,
     },
@@ -412,6 +416,10 @@ pub enum RpcRequest {
         contrib_bucket: u8,
         #[serde(default)]
         entry_sig_hex: Option<String>,
+        #[serde(default)]
+        succession_snapshot_cbor_hex: Option<String>,
+        #[serde(default)]
+        status: Option<u8>,
     },
     /// Step 2 of announcing a layer into public `LdiAnnounceContract`: verifies sig + update PoW and emits params + 1-entry delta.
     FinalizeLdiAnnounce {
@@ -427,6 +435,10 @@ pub enum RpcRequest {
         contrib_bucket: u8,
         entry_sig_hex: String,
         update_pow_nonce: u64,
+        #[serde(default)]
+        succession_snapshot_cbor_hex: Option<String>,
+        #[serde(default)]
+        status: Option<u8>,
     },
     /// Decode public `LdiAnnounceState` CBOR into discoverable layers (deriving `LayerContract` IDs if `layer_wasm_hex` is given).
     DecodeLdiAnnounceState {
@@ -2854,14 +2866,20 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             epoch,
             floor_q8,
             declarer_pk_hex,
+            owner_pk_hex,
             pow_nonce,
         } => {
+            let owner_pk = match owner_pk_hex {
+                Some(ref h) if !h.is_empty() => Some(parse_pubkey(h)?),
+                _ => None,
+            };
             let entry = ActiveShardEntry {
                 layer_id: parse_hash32(&layer_id_hex)?,
                 cell: cell_u64.parse().map_err(|_| "invalid cell_u64".to_string())?,
                 epoch,
                 floor_q8,
                 declarer_pk: parse_pubkey(&declarer_pk_hex)?,
+                owner_pk,
                 pow: PowProof {
                     algo: POW_ALGO_BLAKE3,
                     nonce: pow_nonce.unwrap_or(0),
@@ -2872,7 +2890,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             Ok(serde_json::json!({
                 "pow_challenge_hex": entry.pow_challenge().to_hex(),
                 "signing_bytes_hex": encode_hex(&entry.signing_bytes()),
-                "min_pow_q8": 12u16 * 256,
+                "min_pow_q8": 16u16 * 256,
             }))
         }
         RpcRequest::FinalizeActiveShardManifest {
@@ -2881,17 +2899,23 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             epoch,
             floor_q8,
             declarer_pk_hex,
+            owner_pk_hex,
             pow_nonce,
             sig_hex,
         } => {
             let layer_id = parse_hash32(&layer_id_hex)?;
             let cell: u64 = cell_u64.parse().map_err(|_| "invalid cell_u64".to_string())?;
+            let owner_pk = match owner_pk_hex {
+                Some(ref h) if !h.is_empty() => Some(parse_pubkey(h)?),
+                _ => None,
+            };
             let entry = ActiveShardEntry {
                 layer_id,
                 cell,
                 epoch,
                 floor_q8,
                 declarer_pk: parse_pubkey(&declarer_pk_hex)?,
+                owner_pk,
                 pow: PowProof {
                     algo: POW_ALGO_BLAKE3,
                     nonce: pow_nonce,
@@ -2899,7 +2923,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 sig_algo: SIG_ALGO_ED25519,
                 sig: parse_sig64(&sig_hex)?,
             };
-            entry.verify_self(&layer_id, 12 * 256).map_err(|e| e.to_string())?;
+            entry.verify_self(&layer_id, 16 * 256).map_err(|e| e.to_string())?;
             let eid = entry.entry_id();
             let params_cbor = encode_shard_manifest_params(layer_id)?;
             #[derive(Serialize)]
@@ -2948,6 +2972,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                         "epoch": s.epoch,
                         "floor_q8": s.floor_q8,
                         "declarer_pk_hex": s.declarer_pk.to_hex(),
+                        "owner_pk_hex": s.owner_pk.map(|pk| pk.to_hex()),
                     })
                 })
                 .collect();
@@ -2990,6 +3015,8 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             pt_bucket,
             contrib_bucket,
             entry_sig_hex,
+            succession_snapshot_cbor_hex,
+            status,
         } => {
             let g_bytes = decode_hex(&genesis_cbor_hex).map_err(|e| e.to_string())?;
             let genesis: LayerGenesis = cbor_decode_strict(&g_bytes).map_err(|e| e.to_string())?;
@@ -3002,6 +3029,20 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                     .next()
                     .ok_or("genesis has empty zone_cells")?
             };
+            let ann_status = match status.unwrap_or(0) {
+                1 => AnnounceStatus::Delisted,
+                2 => AnnounceStatus::Superseded,
+                _ => AnnounceStatus::Active,
+            };
+            let authority = match succession_snapshot_cbor_hex {
+                Some(ref h) if !h.is_empty() => {
+                    let s_bytes = decode_hex(h).map_err(|e| e.to_string())?;
+                    let snap: SuccessionSnapshot = cbor_decode_strict(&s_bytes)
+                        .map_err(|e| format!("invalid SuccessionSnapshot CBOR: {e}"))?;
+                    AnnounceAuthority::Successor(snap)
+                }
+                _ => AnnounceAuthority::Creator,
+            };
             let entry = AnnounceEntry {
                 tier: genesis.ldi_tier,
                 cell,
@@ -3010,14 +3051,18 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 weight_class: genesis.weight_class,
                 vocab_root: genesis.vocab_id,
                 seq,
-                status: AnnounceStatus::Active,
+                status: ann_status,
                 superseded_by: None,
-                claim: Some(RankClaim {
-                    pt_bucket,
-                    contrib_bucket,
-                    last_activity_day: declared_day,
-                    claimed_at_day: declared_day,
-                }),
+                claim: if ann_status == AnnounceStatus::Active {
+                    Some(RankClaim {
+                        pt_bucket,
+                        contrib_bucket,
+                        last_activity_day: declared_day,
+                        claimed_at_day: declared_day,
+                    })
+                } else {
+                    None
+                },
                 signer_pk: parse_pubkey(&signer_pk_hex)?,
                 sig_algo: SIG_ALGO_ED25519,
                 sig: match entry_sig_hex {
@@ -3029,7 +3074,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             let rec = AnnounceRecord {
                 entry,
                 genesis,
-                authority: AnnounceAuthority::Creator,
+                authority,
                 update_pow: PowProof {
                     algo: POW_ALGO_BLAKE3,
                     nonce: 0,
@@ -3052,6 +3097,8 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             contrib_bucket,
             entry_sig_hex,
             update_pow_nonce,
+            succession_snapshot_cbor_hex,
+            status,
         } => {
             let g_bytes = decode_hex(&genesis_cbor_hex).map_err(|e| e.to_string())?;
             let genesis: LayerGenesis = cbor_decode_strict(&g_bytes).map_err(|e| e.to_string())?;
@@ -3066,6 +3113,20 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                     .next()
                     .ok_or("genesis has empty zone_cells")?
             };
+            let ann_status = match status.unwrap_or(0) {
+                1 => AnnounceStatus::Delisted,
+                2 => AnnounceStatus::Superseded,
+                _ => AnnounceStatus::Active,
+            };
+            let authority = match succession_snapshot_cbor_hex {
+                Some(ref h) if !h.is_empty() => {
+                    let s_bytes = decode_hex(h).map_err(|e| e.to_string())?;
+                    let snap: SuccessionSnapshot = cbor_decode_strict(&s_bytes)
+                        .map_err(|e| format!("invalid SuccessionSnapshot CBOR: {e}"))?;
+                    AnnounceAuthority::Successor(snap)
+                }
+                _ => AnnounceAuthority::Creator,
+            };
             let min_announce_pow_q8 = ldi_tier_floor_q8(tier);
             let entry = AnnounceEntry {
                 tier,
@@ -3075,14 +3136,18 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 weight_class: genesis.weight_class,
                 vocab_root: genesis.vocab_id,
                 seq,
-                status: AnnounceStatus::Active,
+                status: ann_status,
                 superseded_by: None,
-                claim: Some(RankClaim {
-                    pt_bucket,
-                    contrib_bucket,
-                    last_activity_day: declared_day,
-                    claimed_at_day: declared_day,
-                }),
+                claim: if ann_status == AnnounceStatus::Active {
+                    Some(RankClaim {
+                        pt_bucket,
+                        contrib_bucket,
+                        last_activity_day: declared_day,
+                        claimed_at_day: declared_day,
+                    })
+                } else {
+                    None
+                },
                 signer_pk: parse_pubkey(&signer_pk_hex)?,
                 sig_algo: SIG_ALGO_ED25519,
                 sig: parse_sig64(&entry_sig_hex)?,
@@ -3090,7 +3155,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             let rec = AnnounceRecord {
                 entry,
                 genesis,
-                authority: AnnounceAuthority::Creator,
+                authority,
                 update_pow: PowProof {
                     algo: POW_ALGO_BLAKE3,
                     nonce: update_pow_nonce,
@@ -3184,9 +3249,23 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                         }
                     }
                 }
+                let active_owner_pk = match &rec.authority {
+                    AnnounceAuthority::Successor(snap) => snap.new_owner_pk,
+                    _ => rec.genesis.creator_pk,
+                };
+                let genesis_cbor_hex = cbor_encode_canonical(&rec.genesis)
+                    .map(|b| encode_hex(&b))
+                    .unwrap_or_default();
+                let last_activity_day = rec
+                    .entry
+                    .claim
+                    .as_ref()
+                    .map(|c| c.last_activity_day)
+                    .unwrap_or(0);
                 out_entries.push(serde_json::json!({
                     "layer_id_hex": lid.to_hex(),
                     "creator_pk_hex": rec.genesis.creator_pk.to_hex(),
+                    "active_owner_pk_hex": active_owner_pk.to_hex(),
                     "tier": rec.genesis.ldi_tier as u8,
                     "cell_u64": cell.to_string(),
                     "area_km2": (rec.genesis.area_km2_e2 as f64) / 100.0,
@@ -3197,9 +3276,11 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                     "point_pow_floor_q8": rec.genesis.point_pow_floor_q8,
                     "seq": rec.entry.seq,
                     "status": rec.entry.status as u8,
+                    "last_activity_day": last_activity_day,
                     "vitality_score": vitality_score,
                     "center_lat": center_lat,
                     "center_lon": center_lon,
+                    "genesis_cbor_hex": genesis_cbor_hex,
                     "record_cbor_hex": encode_hex(&rec_cbor),
                     "layer_contract_id": layer_contract_id,
                     "layer_contract_key_hex": layer_contract_key_hex,
@@ -5656,7 +5737,7 @@ fn encode_shard_manifest_params(layer_id: Hash32) -> Result<Vec<u8>, String> {
     cbor_encode_canonical(&ShardManifestParamsWire {
         layer_id,
         shard_key: 0,
-        min_pow_q8: 12 * 256,
+        min_pow_q8: 16 * 256,
         k_verify: 3,
     })
 }

@@ -10,7 +10,7 @@ export const EXPECTED_CONTRACT_HASHES: Record<string, string> = {
   "mod-filter": "80300237cf4069a659b8d8789c97c2010c4a31b79015424b46e3425ae8962557",
   "point-heavy": "fb5b12828261a1f819103f83b032a713a3006a8ab1e29c16ebf27549fe2bde4b",
   "pow-signal": "11057b323f7734442caa827cf03b85141b50e02cb0378f774cc8c6f6ec31774a",
-  "shard-manifest": "9369fc62295d66addf87b71d821569803083237a71d370e9616e249208ee1be7",
+  "shard-manifest": "3e4bf6458d00b70d7ebf861c0b4ffdecbd11df29bafa69465450cf7fbe6d70cd",
   "signal": "11f262e8dd43c3dc645d81ea69adcb54a2ff1cd3f7fd7600d9d81e18f4fe57a3",
   "spatial-bucket": "ff7cc384e49df126324453ed6fe3a7a5c8e59cf2eae9416041b154a320774652",
   "tile-index": "f4f8810935133a18d8b7035bfd94d4df0fe1a7a23a39e25cd5618778f31513ce",

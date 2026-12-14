@@ -16,6 +16,8 @@ export interface LayerShardEntry {
   contractId: string;
   cell?: string;
   epoch?: number;
+  floorQ8?: number;
+  ownerPk?: string;
 }
 
 export function isValidCivicLayer(x: unknown): x is CivicLayer {
@@ -107,9 +109,6 @@ export function buildCompactWorkspacePayload(opts: {
       pts.map(({ headerCborHex: _h, ...p }) => p);
 
     if (compactForDelegate && l.freenetLayerContractId) {
-      const pqEntries = rest.pqExifEnvelopes ? Object.entries(rest.pqExifEnvelopes) : [];
-      const compactPqEnvelopes =
-        pqEntries.length > 6 ? Object.fromEntries(pqEntries.slice(-6)) : rest.pqExifEnvelopes;
       compactLayers.push({
         ...rest,
         subscribed: undefined,
@@ -123,7 +122,9 @@ export function buildCompactWorkspacePayload(opts: {
         forkNotices: [],
         successions: [],
         weightedAckBundles: undefined,
-        pqExifEnvelopes: compactPqEnvelopes,
+        // PQ-EXIF ciphertexts live permanently on-chain on MediaChunkContract (content-addressed by exif_encrypted_hash);
+        // never bloat the 128 KiB delegate slot or cap users at 6 photos!
+        pqExifEnvelopes: undefined,
         modEvents: rest.freenetModFilterContractId ? [] : rest.modEvents,
         overlayNotes: rest.freenetModFilterContractId ? [] : rest.overlayNotes,
         overlayRedactions: rest.freenetModFilterContractId ? [] : rest.overlayRedactions,
@@ -236,6 +237,7 @@ export function mergeLayerSuccessions(
         ackCount: Math.max(prev.ackCount, s.ackCount, mergedAcks.length),
         totalWeight: s.totalWeight ?? prev.totalWeight,
         prevOwnerPk: s.prevOwnerPk ?? prev.prevOwnerPk,
+        snapshotCborHex: s.snapshotCborHex ?? prev.snapshotCborHex,
       });
     }
   }
@@ -250,7 +252,10 @@ export function getLayerShardEntries(
 ): LayerShardEntry[] {
   const out: LayerShardEntry[] = [];
   const seenIds = new Set<string>();
-  const combinedMap: Record<string, { contractId: string; keyHex: string; cell: string; epoch: number }> = {
+  const combinedMap: Record<
+    string,
+    { contractId: string; keyHex: string; cell: string; epoch: number; floorQ8?: number; ownerPk?: string }
+  > = {
     ...(layer.freenetBuckets ?? {}),
     ...(layer.weightClass === "Heavy" ? layer.freenetTileIndices ?? {} : {}),
   };
@@ -276,13 +281,27 @@ export function getLayerShardEntries(
       }
     }
     seenIds.add(b.contractId);
-    out.push({ shardKey, contractId: b.contractId, cell: b.cell, epoch: b.epoch });
+    out.push({
+      shardKey,
+      contractId: b.contractId,
+      cell: b.cell,
+      epoch: b.epoch,
+      floorQ8: b.floorQ8,
+      ownerPk: b.ownerPk,
+    });
   }
   if (out.length === 0 && entries.length > 0) {
     const [shardKey, b] = entries[0];
     if (b?.contractId) {
       seenIds.add(b.contractId);
-      out.push({ shardKey, contractId: b.contractId, cell: b.cell, epoch: b.epoch });
+      out.push({
+        shardKey,
+        contractId: b.contractId,
+        cell: b.cell,
+        epoch: b.epoch,
+        floorQ8: b.floorQ8,
+        ownerPk: b.ownerPk,
+      });
     }
   }
   if (layer.freenetBucketContractId && !seenIds.has(layer.freenetBucketContractId)) {
