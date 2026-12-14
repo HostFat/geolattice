@@ -166,11 +166,14 @@ async function main() {
       .filter({ hasText: /user-delegate v0\.4 verified/i })
       .waitFor({ timeout: 35_000 });
     await root
-      .locator("#brand-title")
-      .filter({ hasText: /^GeoLattice #\d+$/ })
+      .locator('#brand-title[data-build^="#"]')
       .waitFor({ timeout: 10_000 });
-    const brandTxt = await root.locator("#brand-title").textContent();
-    console.log(`[live-freenet-e2e] Auto build brand verified: "${brandTxt}"`);
+    const brandTxt = (await root.locator("#brand-title").textContent())?.trim();
+    const buildAttr = await root.locator("#brand-title").getAttribute("data-build");
+    if (brandTxt !== "GeoLattice" || !/^#\d+$/.test(buildAttr || "")) {
+      throw new Error(`Unexpected brand/build: text="${brandTxt}", data-build="${buildAttr}"`);
+    }
+    console.log(`[live-freenet-e2e] Clean brand "${brandTxt}" + build "${buildAttr}" verified!`);
 
     // Verify contextual `(i)` help popover opens & closes cleanly
     await root.locator('button.help-btn[data-help-topic="ldi-discovery"]').click();

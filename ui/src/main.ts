@@ -115,7 +115,11 @@ async function bootstrap(): Promise<void> {
   const applyBuildLabel = (ver: string): void => {
     const clean = ver.trim().replace(/^#/, "");
     const suffix = clean ? `#${clean}` : "#dev";
-    if (brandTitleEl) brandTitleEl.textContent = `GeoLattice ${suffix}`;
+    if (brandTitleEl) {
+      brandTitleEl.textContent = "GeoLattice";
+      brandTitleEl.dataset.build = suffix;
+      brandTitleEl.title = `GeoLattice ${suffix}`;
+    }
     if (aboutTitleEl) aboutTitleEl.textContent = `GeoLattice ${suffix} — Zero Global Creator Power`;
   };
   applyBuildLabel("dev");
@@ -791,7 +795,9 @@ async function bootstrap(): Promise<void> {
     sidebar.style.transform = "";
     sidebar.classList.toggle("open", open);
     if (btnPanelToggle) {
-      btnPanelToggle.textContent = open ? "✕ Map" : "☰ Panel";
+      btnPanelToggle.textContent = open ? "✕" : "☰";
+      btnPanelToggle.setAttribute("aria-label", open ? "Close Panel" : "Open Panel");
+      btnPanelToggle.title = open ? "Close Panel" : "Open Panel";
     }
   }
   btnPanelToggle?.addEventListener("click", () => setSheetOpen(!sidebar.classList.contains("open")));

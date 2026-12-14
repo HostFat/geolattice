@@ -847,11 +847,15 @@ export class OfflineVectorMap {
     ctx.restore();
   }
 
-  private drawScaleAndHud(_w: number, h: number): void {
+  private drawScaleAndHud(w: number, h: number): void {
     const ctx = this.ctx;
-    const baseY = h - 72;
+    const isNarrow = w < 540;
+    const isMobileLayout = w <= 860;
+    const marginX = isMobileLayout ? 8 : 12;
+    // Clear the 2-row Time Machine on mobile (<= 860px) and 1-row Time Machine on desktop
+    const baseY = isMobileLayout ? h - 88 : h - 72;
 
-    // Metric scale bar
+    // Metric scale bar (compact range on narrow screens so it never pushes coords off-screen)
     const metersPerPx =
       (156543.03392 * Math.cos((this.vp.centerLat * Math.PI) / 180)) /
       Math.pow(2, this.vp.zoom);
@@ -859,36 +863,71 @@ export class OfflineVectorMap {
       2_000_000, 1_000_000, 500_000, 200_000, 100_000, 50_000, 20_000, 10_000,
       5_000, 2_000, 1_000, 500, 200, 100, 50,
     ];
+    const minBarTarget = isNarrow ? 34 : 55;
+    const maxBarTarget = isNarrow ? 80 : 128;
     let scaleMeters = 100_000;
     for (const s of niceSteps) {
       const px = s / metersPerPx;
-      if (px >= 55 && px <= 140) {
+      if (px >= minBarTarget && px <= maxBarTarget) {
         scaleMeters = s;
         break;
       }
     }
-    const barPx = Math.max(40, Math.min(150, scaleMeters / metersPerPx));
+    const barPx = Math.max(
+      isNarrow ? 32 : 40,
+      Math.min(isNarrow ? 82 : 132, scaleMeters / metersPerPx)
+    );
     const scaleLabel = scaleMeters >= 1000 ? `${scaleMeters / 1000} km` : `${scaleMeters} m`;
 
-    const coordText = this.hoverCoord
-      ? `${this.hoverCoord.lat.toFixed(3)}°, ${this.hoverCoord.lon.toFixed(3)}°`
-      : `${this.vp.centerLat.toFixed(3)}°, ${this.vp.centerLon.toFixed(3)}°`;
+    const cLat = this.hoverCoord ? this.hoverCoord.lat : this.vp.centerLat;
+    const cLon = this.hoverCoord ? this.hoverCoord.lon : this.vp.centerLon;
+    const zoomStr = `z${this.vp.zoom.toFixed(1)}`;
+    const coordFull = `${cLat.toFixed(3)}°, ${cLon.toFixed(3)}°`;
+    const coordCompact = `${cLat.toFixed(2)}°, ${cLon.toFixed(2)}°`;
     const mapSource = this.worldMap ? "NE 50m Offline" : "Offline Coarse";
-    const hudText = `z${this.vp.zoom.toFixed(1)} · ${mapSource} · ${coordText}`;
 
-    ctx.font = "11px ui-monospace, SFMono-Regular, monospace";
-    const hudW = Math.max(250, ctx.measureText(hudText).width + barPx + 42);
+    ctx.font = isNarrow
+      ? "10.5px ui-monospace, SFMono-Regular, monospace"
+      : "11px ui-monospace, SFMono-Regular, monospace";
 
+    // Hard width ceiling: never overflow viewport on mobile, never overlap desktop sidebar
+    const maxHudW = isMobileLayout
+      ? Math.max(100, w - marginX * 2)
+      : Math.max(180, w - 384);
+
+    // Progressive fallback so text never gets clipped off-screen at any zoom or viewport width
+    const candidates = isNarrow
+      ? [`${zoomStr} · ${coordCompact}`, zoomStr, ""]
+      : [
+          `${zoomStr} · ${mapSource} · ${coordFull}`,
+          `${zoomStr} · ${coordCompact}`,
+          zoomStr,
+          "",
+        ];
+    let hudText = "";
+    for (const cand of candidates) {
+      const needed = cand ? barPx + 36 + ctx.measureText(cand).width : barPx + 18;
+      if (needed <= maxHudW) {
+        hudText = cand;
+        break;
+      }
+    }
+
+    const neededW = hudText ? barPx + 36 + ctx.measureText(hudText).width : barPx + 18;
+    const hudW = Math.min(maxHudW, Math.max(barPx + 18, neededW));
+
+    ctx.save();
     ctx.fillStyle = "rgba(15, 23, 42, 0.84)";
     ctx.strokeStyle = "rgba(148, 163, 184, 0.2)";
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.roundRect(12, baseY - 22, hudW, 24, 6);
+    ctx.roundRect(marginX, baseY - 22, hudW, 24, 6);
     ctx.fill();
     ctx.stroke();
+    ctx.clip();
 
     // Scale bracket
-    const sx = 20;
+    const sx = marginX + 8;
     const sy = baseY - 7;
     ctx.strokeStyle = "#94a3b8";
     ctx.lineWidth = 1.5;
@@ -904,10 +943,13 @@ export class OfflineVectorMap {
     ctx.textBaseline = "bottom";
     ctx.fillText(scaleLabel, sx + barPx / 2, sy - 2);
 
-    ctx.fillStyle = "#94a3b8";
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    ctx.fillText(hudText, sx + barPx + 14, baseY - 10);
+    if (hudText) {
+      ctx.fillStyle = "#94a3b8";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(hudText, sx + barPx + 12, baseY - 10);
+    }
+    ctx.restore();
   }
 
   private drawGrid(w: number, h: number): void {

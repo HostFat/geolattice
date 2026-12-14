@@ -114,6 +114,19 @@ async function main() {
     if (boxesOverlap(zoomBox, tmBox)) {
       throw new Error(`Overlap between .zoom-controls and .timemachine on mobile!`);
     }
+    if (topbarBox.height > 54) {
+      throw new Error(`Expected single-row compact topbar on 390px mobile (<=54px), got height=${topbarBox.height}`);
+    }
+    const mobileBrand = (await root.locator("#brand-title").textContent())?.trim();
+    const mobilePanelClosed = (await root.locator("#btn-panel-toggle").textContent())?.trim();
+    const mobileNewLabelHidden = await root.locator("#btn-new-layer-open .new-btn-label").isHidden();
+    const tmTruncated = await root.locator("#tm-label").evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+    if (mobileBrand !== "GeoLattice" || mobilePanelClosed !== "☰" || !mobileNewLabelHidden || tmTruncated) {
+      throw new Error(
+        `Mobile compact chrome mismatch: brand="${mobileBrand}", panel="${mobilePanelClosed}", newLabelHidden=${mobileNewLabelHidden}, tmTruncated=${tmTruncated}`
+      );
+    }
+    console.log(`[mobile-audit] Single-row mobile topbar (${Math.round(topbarBox.height)}px), "+" & "☰" icons, and untruncated 2-row Time Machine verified!`);
     console.log(`[mobile-audit] Zero overlap & zero horizontal overflow verified at 390x844!`);
 
     // 2. Open + New modal & verify fit on mobile, then reset demo for clean test
@@ -125,9 +138,13 @@ async function main() {
     await root.locator("#btn-reset-demo").click();
     await page.waitForTimeout(400);
 
-    // 3. Tap mobile bottom-sheet toggle (`☰ Panel`) -> verify sidebar opens cleanly
+    // 3. Tap mobile bottom-sheet toggle (`☰` -> `✕`) -> verify sidebar opens cleanly
     await root.locator("#btn-panel-toggle").click();
     await page.waitForTimeout(350);
+    const mobilePanelOpen = (await root.locator("#btn-panel-toggle").textContent())?.trim();
+    if (mobilePanelOpen !== "✕") {
+      throw new Error(`Expected panel toggle icon to become "✕" when open, got "${mobilePanelOpen}"`);
+    }
     const sheetBox = await root.locator("#sidebar").boundingBox();
     if (!sheetBox || sheetBox.width > 390 || sheetBox.y + sheetBox.height > 844) {
       throw new Error(`Mobile bottom sheet out of bounds: ${JSON.stringify(sheetBox)}`);

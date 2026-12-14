@@ -25,9 +25,9 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <span id="nearby-layers-badge" class="nearby-badge" style="display:none;"></span>
             <span class="layer-picker-caret">▾</span>
           </button>
-          <button id="btn-fav-layer" title="Pin to Favorites ★">☆</button>
-          <button id="btn-new-layer-open" class="primary">+ New</button>
-          <button id="btn-panel-toggle" class="mobile-only">☰ Panel</button>
+          <button id="btn-fav-layer" class="topbar-icon-btn" title="Pin to Favorites ★">☆</button>
+          <button id="btn-new-layer-open" class="primary topbar-new-btn" title="Create new layer"><span class="new-btn-plus">+</span><span class="new-btn-label"> New</span></button>
+          <button id="btn-panel-toggle" class="mobile-only topbar-icon-btn" aria-label="Toggle Panel" title="Toggle Panel">☰</button>
           <button type="button" id="node-status" class="pill hide-mobile node-status-btn" title="Freenet node status — click to reconnect">Node: checking…</button>
           <button id="btn-about-open" class="pill hide-mobile" style="cursor:pointer;">About</button>
         </div>
@@ -623,15 +623,19 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
       </aside>
 
       <footer class="timemachine">
-        <strong style="white-space:nowrap;">Time Machine</strong>
-        ${helpIconHtml("time-machine")}
-        <button id="tm-play" title="Play timeline">▶</button>
-        <input id="tm-slider" type="range" min="${demoNowTs - 90 * DAY}" max="${maxSlider}" step="${DAY}" value="${maxSlider}" />
-        <label style="white-space:nowrap;display:flex;align-items:center;gap:5px;">
-          <input type="checkbox" id="tm-modfilter" checked />
-          ModFilter
-        </label>
-        <span id="tm-label" class="mono" style="min-width:210px;text-align:right;"></span>
+        <div class="tm-row-controls">
+          <strong style="white-space:nowrap;">Time Machine</strong>
+          ${helpIconHtml("time-machine")}
+          <button id="tm-play" title="Play timeline">▶</button>
+          <input id="tm-slider" type="range" min="${demoNowTs - 90 * DAY}" max="${maxSlider}" step="${DAY}" value="${maxSlider}" />
+        </div>
+        <div class="tm-row-meta">
+          <label style="white-space:nowrap;display:flex;align-items:center;gap:5px;">
+            <input type="checkbox" id="tm-modfilter" checked />
+            ModFilter
+          </label>
+          <span id="tm-label" class="mono"></span>
+        </div>
       </footer>
     </div>
   `;
