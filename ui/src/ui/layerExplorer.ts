@@ -247,6 +247,7 @@ export function createLayerExplorer(opts: {
   getCutoffTs: () => number;
   onSelectLayer: (index: number) => void;
   onToggleSubscribe: (layerId: string) => void;
+  onShareLayer?: (layerId: string) => void;
   onHideLayer: (layerId: string) => void;
   onUnhideLayer: (layerId: string) => void;
   onHideAllSamples: () => void;
@@ -403,6 +404,9 @@ export function createLayerExplorer(opts: {
           const subBtn = row.isHidden
             ? ""
             : `<button type="button" class="le-act-btn ${row.isSubscribed ? "fav-active" : ""}" data-le-sub="${escHtml(row.layer.layerId)}" title="${row.isSubscribed ? "Remove from Favorites ★" : "Add to Favorites ★"}">${row.isSubscribed ? "★" : "☆"}</button>`;
+          const shareBtn = row.isHidden
+            ? ""
+            : `<button type="button" class="le-act-btn" data-le-share="${escHtml(row.layer.layerId)}" title="Share link & QR for this layer">🔗</button>`;
           const hideBtn = row.isHidden
             ? `<button type="button" class="le-act-btn primary" data-le-unhide="${escHtml(row.layer.layerId)}">Restore</button>`
             : `<button type="button" class="le-act-btn" data-le-hide="${escHtml(row.layer.layerId)}" title="Hide locally">Hide</button>`;
@@ -421,7 +425,7 @@ export function createLayerExplorer(opts: {
             </div>
             <div class="le-card-bottom">
               <span class="mono">${escHtml(distText)} · S:${row.rankScore.toFixed(1)} · Ev:${row.evergreenScore} · ${row.layer.points.length} pts</span>
-              <div class="le-card-actions">${openBtn}${subBtn}${hideBtn}</div>
+              <div class="le-card-actions">${openBtn}${shareBtn}${subBtn}${hideBtn}</div>
             </div>
           </div>`;
         })
@@ -444,6 +448,16 @@ export function createLayerExplorer(opts: {
           if (id) {
             opts.onToggleSubscribe(id);
             render();
+          }
+        });
+      });
+      listEl.querySelectorAll<HTMLButtonElement>("button[data-le-share]").forEach((btn) => {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const id = btn.dataset.leShare;
+          if (id && opts.onShareLayer) {
+            close();
+            opts.onShareLayer(id);
           }
         });
       });

@@ -216,6 +216,21 @@ async function main() {
     await root.locator("#btn-gps-close").click();
     console.log(`[mobile-audit] Map GPS confirmation modal + (i) help popover verified cleanly at 390x844!`);
 
+    // 8. Share modal + Offline QR code fit on 390x844 (#37)
+    await root.locator("#btn-panel-toggle").click();
+    await page.waitForTimeout(300);
+    await root.locator("#btn-share-active-layer").click();
+    await page.waitForTimeout(250);
+    const shareBox = await root.locator("#share-modal .modal-card").boundingBox();
+    const shareFreenetVal = await root.locator("#share-url-freenet").inputValue();
+    const shareLocalVal = await root.locator("#share-url-local").inputValue();
+    const qrWidth = await root.locator("#share-qr-canvas").evaluate((c) => c.width);
+    if (!shareBox || shareBox.width > 390 || shareBox.height > 844 || !shareFreenetVal.includes("/open/#") || !shareLocalVal.includes("#l=") || qrWidth < 60) {
+      throw new Error(`Share modal issue on 390x844: box=${JSON.stringify(shareBox)}, freenet=${shareFreenetVal}, local=${shareLocalVal}, qrW=${qrWidth}`);
+    }
+    await root.locator("#btn-share-close").click();
+    console.log(`[mobile-audit] Share modal + Freenet/Local links + Offline QR (${qrWidth}px) verified cleanly at 390x844!`);
+
     if (consoleErrors.length > 0) throw new Error(`Console errors: ${consoleErrors.join(" | ")}`);
     if (pageErrors.length > 0) throw new Error(`Page errors: ${pageErrors.join(" | ")}`);
     if (externalRequests.length > 0) throw new Error(`Zero-CDN violation: ${externalRequests.join(", ")}`);

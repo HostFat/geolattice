@@ -99,6 +99,12 @@ export const HELP_TOPICS: Record<string, HelpTopic> = {
     body: "Browsing the Network LDI directory stays in RAM so the 128 KiB user-delegate slot never fills up. Favorites ★ are strictly explicit — a layer only becomes a favorite when you click its star (never automatically).",
     tip: "Use 'In Area' + 'Search this area' on the map to discover layers geographically, and use the 'Mine' filter chip to view layers you own.",
   },
+  "share-links": {
+    title: "Share Links & Offline QR",
+    scope: "Freenet P2P",
+    body: "Generates a self-contained deep link carrying the layer's LDI coordinates, layerId, optional pointId, camera view, and optional Time Machine timestamp. Anyone opening it resolves the layer directly from Freenet with zero central servers.",
+    tip: "Use the Freenet Universal Link (single #) for Telegram/WhatsApp/Signal, or scan the 100% offline QR code directly from another phone.",
+  },
 };
 
 export function helpIconHtml(topicId: string): string {

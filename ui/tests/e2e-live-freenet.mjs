@@ -295,6 +295,18 @@ async function main() {
       .waitFor({ timeout: 15_000 });
     console.log(`[live-freenet-e2e] PQ EXIF DECRYPT OK IN INSPECTOR: ${await pqOutEl.textContent()}`);
 
+    // Verify Share Link modal on Point A generates valid Freenet + Local deep links & offline QR (#37)
+    await root.locator("#btn-point-share").click();
+    await page.waitForTimeout(200);
+    const sharedPointLocalUrl = await root.locator("#share-url-local").inputValue();
+    const sharedPointFreenetUrl = await root.locator("#share-url-freenet").inputValue();
+    if (!sharedPointLocalUrl.includes(`p=${pointAId}`) || !sharedPointFreenetUrl.includes(`p=${pointAId}`)) {
+      throw new Error(`Share URL missing pointAId: local=${sharedPointLocalUrl}, freenet=${sharedPointFreenetUrl}`);
+    }
+    await root.locator("#btn-share-copy-freenet").click();
+    await root.locator("#btn-share-close").click();
+    console.log(`[live-freenet-e2e] Point A Share Link + Offline QR OK (${sharedPointFreenetUrl.length} chars, single #).`);
+
     // Export User A's workspace quickly to grab the exact MediaChunkContract ID and verify exif=none on Freenet!
     const [dlA] = await Promise.all([
       page.waitForEvent("download"),
@@ -581,6 +593,19 @@ async function main() {
     await root.locator("#btn-new-layer-open").click();
     await root.locator("#btn-reset-demo").click();
     await page.waitForTimeout(500);
+
+    // Real Cross-User Deep-Link Verification (#37): open User A's shared link directly in a fresh page
+    // (User B has clean demo workspace -> deep link must auto-resolve layer + Point A from Freenet LDI!)
+    const sharedPage = await browser.newPage();
+    await sharedPage.goto(sharedPointLocalUrl, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    const sharedHasIframe = (await sharedPage.locator("iframe").count()) > 0;
+    const sharedRoot = sharedHasIframe ? sharedPage.frameLocator("iframe").first() : sharedPage;
+    await sharedRoot
+      .locator("#inspector")
+      .filter({ hasText: pointAId })
+      .waitFor({ timeout: 45_000 });
+    console.log(`[live-freenet-e2e] CROSS-USER DEEP-LINK OPEN OK: fresh tab auto-resolved User A's layer & opened Inspector on Point A (${pointAId.slice(0, 12)}…)!`);
+    await sharedPage.close();
 
     // User B pans to isolated cell (0.0, 0.0) via ⌖ button and clicks "Discover Here (LDI)" TWICE to verify zero duplicates!
     await root.locator("#draft-lat").fill("0.0000");

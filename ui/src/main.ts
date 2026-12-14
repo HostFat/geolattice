@@ -60,6 +60,7 @@ import {
   CivicLayer,
   CivicPoint,
   Coord,
+  geometryCentroid,
   ModAction,
   PointGeometry,
   pointGeometryToRpc,
@@ -71,6 +72,15 @@ import {
 import { GeoLatticeWasm } from "./wasm/bridge";
 import { bindHelpPopovers } from "./ui/helpPopovers";
 import { createLayerExplorer, haversineKm, LayerExplorerController } from "./ui/layerExplorer";
+import { renderQrToCanvas } from "./ui/qrCode";
+import {
+  buildShareUrls,
+  copyTextReliable,
+  encodeShareParams,
+  parseShareTargetFromLocation,
+  ShareTarget,
+  syncBrowserAddressBar,
+} from "./ui/shareLink";
 import { renderAppShellHtml } from "./ui/shellTemplate";
 
 const DAY = 86_400;
@@ -149,6 +159,27 @@ async function bootstrap(): Promise<void> {
   const btnGpsClose = document.getElementById("btn-gps-close") as HTMLButtonElement;
   const btnGpsConfirm = document.getElementById("btn-gps-confirm") as HTMLButtonElement;
   const btnGpsDisable = document.getElementById("btn-gps-disable") as HTMLButtonElement;
+  const shareModal = document.getElementById("share-modal") as HTMLElement;
+  const shareModalTitle = document.getElementById("share-modal-title") as HTMLElement;
+  const shareTargetSummary = document.getElementById("share-target-summary") as HTMLElement;
+  const shareUnpublishedWarn = document.getElementById("share-unpublished-warn") as HTMLElement;
+  const shareOptView = document.getElementById("share-opt-view") as HTMLInputElement;
+  const shareOptTm = document.getElementById("share-opt-tm") as HTMLInputElement;
+  const shareFreenetRow = document.getElementById("share-freenet-row") as HTMLElement;
+  const shareUrlFreenet = document.getElementById("share-url-freenet") as HTMLInputElement;
+  const shareUrlLocal = document.getElementById("share-url-local") as HTMLInputElement;
+  const shareCopyStatus = document.getElementById("share-copy-status") as HTMLElement;
+  const shareQrCanvas = document.getElementById("share-qr-canvas") as HTMLCanvasElement;
+  const shareQrCaption = document.getElementById("share-qr-caption") as HTMLElement;
+  const btnShareNative = document.getElementById("btn-share-native") as HTMLButtonElement;
+  const btnShareLastPoint = document.getElementById("btn-share-last-point") as HTMLButtonElement;
+  let lastPublishedShareCtx: { layerId: string; pointId: string } | null = null;
+  let activeShareContext: { layer: CivicLayer; point?: CivicPoint } | null = null;
+  let resolvedWebappId: string | null =
+    (typeof window !== "undefined"
+      ? window.location.pathname.match(/\/v[12]\/contract\/web\/([^/]+)/)?.[1] ?? null
+      : null);
+  let pendingDeepLink: ShareTarget | null = parseShareTargetFromLocation();
   let forceShowHubs = false;
   const pqBundleBox = document.getElementById("pq-bundle-box") as HTMLInputElement;
   const wasmStatus = document.getElementById("wasm-status") as HTMLElement;
@@ -1211,6 +1242,7 @@ async function bootstrap(): Promise<void> {
         <button id="btn-point-still-valid">✓ Still Valid (PoW)</button>
         <button id="btn-point-countersign" title="Sign live SignalRecord::Countersign (12-bit PoW)">✓ Countersign</button>
         <button id="btn-point-dispute" title="Sign live SignalRecord::Dispute (12-bit PoW)">⚑ Dispute</button>
+        <button type="button" id="btn-point-share" title="Create shareable Freenet link & offline QR for this feature">🔗 Share</button>
       </div>
       ${heavyRevFormHtml}
       ${heavyTranscriptFormHtml}
@@ -1377,6 +1409,8 @@ async function bootstrap(): Promise<void> {
     });
     inspector.querySelector("#btn-point-countersign")?.addEventListener("click", () => void handlePointSignal("Countersign"));
     inspector.querySelector("#btn-point-dispute")?.addEventListener("click", () => void handlePointSignal("Dispute"));
+    inspector.querySelector("#btn-point-share")?.addEventListener("click", () => openShareModal(layer, pt));
+    syncAddressBarToCurrentView();
 
     inspector.querySelectorAll<HTMLButtonElement>("button[data-download-blob]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1845,6 +1879,258 @@ async function bootstrap(): Promise<void> {
     });
   }
 
+  function buildTargetForShare(
+    layer: CivicLayer,
+    point?: CivicPoint,
+    opts?: { includeView?: boolean; includeTimeMachine?: boolean }
+  ): ShareTarget {
+    const ptCoord = point ? geometryCentroid(point.geometry) : undefined;
+    const vp = mapInstance?.getViewport();
+    const target: ShareTarget = {
+      layerId: layer.layerId,
+      tier: layer.ldiTier,
+      center: layer.center ?? ptCoord,
+      pointId: point?.pointId,
+      at: ptCoord ?? (opts?.includeView && vp ? { lat: vp.centerLat, lon: vp.centerLon } : undefined),
+      zoom: opts?.includeView && vp ? vp.zoom : point ? 14 : undefined,
+      ts: opts?.includeTimeMachine ? cutoffTs : undefined,
+    };
+    return target;
+  }
+
+  function syncAddressBarToCurrentView(): void {
+    if (pendingDeepLink) return;
+    const layer = layers[activeLayerIdx];
+    if (!layer) return;
+    const target = buildTargetForShare(layer, selectedPoint ?? undefined, {
+      includeView: false,
+      includeTimeMachine: false,
+    });
+    const params = encodeShareParams(target);
+    if (params) {
+      syncBrowserAddressBar(`#${params}`);
+    }
+  }
+
+  function refreshShareModalUrls(): void {
+    if (!activeShareContext) return;
+    const { layer, point } = activeShareContext;
+    const target = buildTargetForShare(layer, point, {
+      includeView: shareOptView.checked,
+      includeTimeMachine: shareOptTm.checked,
+    });
+    const urls = buildShareUrls({
+      target,
+      webappId: resolvedWebappId,
+    });
+    const isSample = DEFAULT_DEMO_LAYER_IDS.has(layer.layerId);
+    const isLocalUnpublished = !isSample && !layer.freenetLayerContractId;
+    shareUnpublishedWarn.style.display = isLocalUnpublished ? "block" : "none";
+
+    shareModalTitle.textContent = point ? "Share Feature Link & Offline QR" : "Share Layer Link & Offline QR";
+    const ptLabel = point ? ` · Feature ${point.pointId.slice(0, 12)}… (${point.categoryLabel})` : "";
+    const tmLabelTxt = shareOptTm.checked ? ` · Time Machine ${new Date(cutoffTs * 1000).toISOString().slice(0, 10)}` : "";
+    shareTargetSummary.textContent = `${layer.name}${ptLabel}${tmLabelTxt}`;
+
+    if (urls.freenetUrl) {
+      shareFreenetRow.style.display = "block";
+      shareUrlFreenet.value = urls.freenetUrl;
+    } else {
+      shareFreenetRow.style.display = "none";
+      shareUrlFreenet.value = "";
+    }
+    shareUrlLocal.value = urls.localUrl;
+
+    const primaryUrl = urls.freenetUrl ?? urls.localUrl;
+    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+      btnShareNative.style.display = "inline-flex";
+    } else {
+      btnShareNative.style.display = "none";
+    }
+    try {
+      const qr = renderQrToCanvas(shareQrCanvas, primaryUrl, 184);
+      shareQrCaption.textContent = `Offline QR v${qr.version} (${primaryUrl.length} chars · Zero-CDN)`;
+    } catch (err) {
+      shareQrCaption.textContent = `QR unavailable: ${(err as Error).message}`;
+    }
+  }
+
+  function openShareModal(layer: CivicLayer, point?: CivicPoint): void {
+    activeShareContext = { layer, point };
+    shareCopyStatus.textContent = "";
+    shareOptView.checked = true;
+    shareOptTm.checked = false;
+    refreshShareModalUrls();
+    shareModal.style.display = "flex";
+  }
+
+  shareOptView.addEventListener("change", refreshShareModalUrls);
+  shareOptTm.addEventListener("change", refreshShareModalUrls);
+  document.getElementById("btn-share-close")?.addEventListener("click", () => {
+    shareModal.style.display = "none";
+  });
+  shareModal.addEventListener("click", (ev) => {
+    if (ev.target === shareModal) shareModal.style.display = "none";
+  });
+  document.getElementById("btn-share-copy-freenet")?.addEventListener("click", async () => {
+    const val = shareUrlFreenet.value.trim();
+    if (!val) return;
+    shareUrlFreenet.select();
+    const ok = await copyTextReliable(val);
+    shareCopyStatus.style.color = ok ? "var(--emerald)" : "var(--amber)";
+    shareCopyStatus.textContent = ok ? "✓ Freenet link copied!" : "Select & copy the link above.";
+  });
+  document.getElementById("btn-share-copy-local")?.addEventListener("click", async () => {
+    const val = shareUrlLocal.value.trim();
+    if (!val) return;
+    shareUrlLocal.select();
+    const ok = await copyTextReliable(val);
+    shareCopyStatus.style.color = ok ? "var(--emerald)" : "var(--amber)";
+    shareCopyStatus.textContent = ok ? "✓ Local node link copied!" : "Select & copy the link above.";
+  });
+  btnShareNative.addEventListener("click", async () => {
+    if (!activeShareContext || typeof navigator === "undefined" || typeof navigator.share !== "function") return;
+    const primaryUrl = shareUrlFreenet.value.trim() || shareUrlLocal.value.trim();
+    try {
+      await navigator.share({
+        title: activeShareContext.point
+          ? `${activeShareContext.layer.name} — ${activeShareContext.point.categoryLabel}`
+          : activeShareContext.layer.name,
+        url: primaryUrl,
+      });
+    } catch {
+      // user cancelled native share sheet
+    }
+  });
+  document.getElementById("btn-share-publish-now")?.addEventListener("click", () => {
+    if (!activeShareContext) return;
+    const idx = layers.findIndex((l) => l.layerId === activeShareContext!.layer.layerId);
+    if (idx >= 0 && idx !== activeLayerIdx) {
+      switchToLayer(idx);
+    }
+    shareModal.style.display = "none";
+    document.getElementById("btn-freenet-put-layer")?.click();
+  });
+  document.getElementById("btn-share-active-layer")?.addEventListener("click", () => {
+    const layer = layers[activeLayerIdx];
+    if (layer) openShareModal(layer);
+  });
+  btnShareLastPoint.addEventListener("click", () => {
+    if (!lastPublishedShareCtx) return;
+    const layer = layers.find((l) => l.layerId === lastPublishedShareCtx!.layerId);
+    const pt = layer?.points.find((p) => p.pointId === lastPublishedShareCtx!.pointId);
+    if (layer && pt) openShareModal(layer, pt);
+  });
+
+  async function resolveDeepLinkTarget(target: ShareTarget, allowNetworkFetch: boolean): Promise<boolean> {
+    if (!target.layerId && target.cid && allowNetworkFetch && freenetWs?.connected) {
+      freenetContractIdInput.value = target.cid;
+      document.getElementById("btn-freenet-get-contract")?.click();
+      return true;
+    }
+    if (!target.layerId) return false;
+
+    let idx = layers.findIndex((l) => l.layerId === target.layerId);
+    if (idx < 0 && allowNetworkFetch && freenetWs?.connected) {
+      const probeCoords = target.center ?? target.at ?? { lat: 0, lon: 0 };
+      const probeTiers: Array<0 | 1 | 2 | 3> = Array.from(
+        new Set<0 | 1 | 2 | 3>([target.tier ?? 3, 3, 2, 1, 0])
+      );
+      freenetSyncStatus.textContent = `Resolving shared link (layer ${target.layerId.slice(0, 12)}…) from Freenet LDI…`;
+      for (const t of probeTiers) {
+        try {
+          const res = await freenetWs.discoverLayersFromLdi(t, probeCoords.lat, probeCoords.lon);
+          const match = res.layers.find((l) => l.layerId === target.layerId);
+          if (match) {
+            ensureLayerGovDefaults(match, liveNowTs());
+            layers.push(match);
+            idx = layers.length - 1;
+            break;
+          }
+        } catch {
+          // try next tier
+        }
+      }
+    }
+
+    if (idx < 0) return false;
+
+    hiddenLayerIds.delete(layers[idx].layerId);
+    activeLayerIdx = idx;
+    const layer = layers[activeLayerIdx];
+    syncTimeMachineRangeForLayer(layer);
+    if (target.ts) {
+      const minTs = Number(tmSlider.min);
+      const maxTs = Number(tmSlider.max);
+      cutoffTs = Math.max(minTs, Math.min(maxTs, target.ts));
+      tmSlider.value = String(cutoffTs);
+    }
+    const focusCoord = target.at ?? layer.center;
+    if (focusCoord) {
+      map.setViewport({
+        centerLat: focusCoord.lat,
+        centerLon: focusCoord.lon,
+        zoom: target.zoom ?? (target.pointId ? 14 : layer.defaultZoom ?? 11),
+      });
+      setDraftCoord(focusCoord);
+    } else {
+      centerOnActiveLayer();
+    }
+
+    if (allowNetworkFetch && freenetWs?.connected && layer.freenetLayerContractId) {
+      await syncAllLayerContractsFromNode(layer, true, true);
+    }
+
+    rebuildLayerDropdown();
+    refreshLayerView();
+
+    if (target.pointId) {
+      let pt = layer.points.find((p) => p.pointId === target.pointId);
+      if (
+        allowNetworkFetch &&
+        freenetWs?.connected &&
+        layer.freenetLayerContractId &&
+        layer.weightClass === "Heavy" &&
+        (!pt || pt.heavyBodyLoaded === false)
+      ) {
+        try {
+          const full = await freenetWs.fetchPointHeavyDetails(layer, target.pointId, pt?.isEvent ?? false);
+          if (pt) Object.assign(pt, full.point);
+          else {
+            layer.points.push(full.point);
+            pt = full.point;
+          }
+          pt.heavyBodyLoaded = true;
+          refreshLayerView();
+        } catch {
+          // keep summary if unreachable
+        }
+      }
+      if (pt) {
+        const ptCoord = target.at ?? geometryCentroid(pt.geometry);
+        map.setViewport({
+          centerLat: ptCoord.lat,
+          centerLon: ptCoord.lon,
+          zoom: target.zoom ?? 14,
+        });
+        map.setSelectedPoint(pt.pointId);
+        renderInspector(pt);
+        if (window.innerWidth <= 860) {
+          setSheetOpen(true);
+        }
+        const msg = `Opened shared feature ${pt.pointId.slice(0, 12)}… in "${layer.name}".`;
+        vitalityStatus.textContent = msg;
+        freenetSyncStatus.textContent = msg;
+        return true;
+      }
+    }
+
+    const msg = `Opened shared layer "${layer.name}".`;
+    vitalityStatus.textContent = msg;
+    if (allowNetworkFetch) freenetSyncStatus.textContent = msg;
+    return true;
+  }
+
   function switchToLayer(idx: number): void {
     if (idx < 0 || idx >= layers.length) return;
     activeLayerIdx = idx;
@@ -1859,6 +2145,7 @@ async function bootstrap(): Promise<void> {
     }
     rebuildLayerDropdown();
     refreshLayerView();
+    syncAddressBarToCurrentView();
     if (freenetWs?.connected && active?.freenetLayerContractId) {
       void syncAllLayerContractsFromNode(active, true).then((pts) => {
         if (layers[activeLayerIdx]?.layerId === active.layerId) {
@@ -1911,6 +2198,10 @@ async function bootstrap(): Promise<void> {
     getCutoffTs: () => cutoffTs,
     onSelectLayer: (idx) => switchToLayer(idx),
     onToggleSubscribe: (lid) => toggleLayerSubscription(lid),
+    onShareLayer: (lid) => {
+      const target = layers.find((l) => l.layerId === lid);
+      if (target) openShareModal(target);
+    },
     onHideLayer: (lid) => hideLayerByIdLocally(lid),
     onUnhideLayer: (lid) => unhideLayerByIdLocally(lid),
     onHideAllSamples: () => hideAllDemoLayersLocally(),
@@ -2361,6 +2652,8 @@ async function bootstrap(): Promise<void> {
           ? ` · MediaManifest=${heavyUiMedia[0].freenetManifestContractId?.slice(0, 10)}… (${heavyUiMedia[0].chunkCount} chunks)`
           : "";
         powStatusEl.textContent = `Published LIVE HEAVY ${draftGeometry.kind} in ${dtMs} ms · PointHeavy=${pubH.pointHeavyContractId.slice(0, 12)}… · TileIndex=${pubH.tileContractId.slice(0, 12)}… · CBOR=${pubH.cborBytes} B${mmNote}`;
+        lastPublishedShareCtx = { layerId: layer.layerId, pointId: createdHeavy.pointId };
+        btnShareLastPoint.style.display = "inline-flex";
         refreshLayerView();
         map.setSelectedPoint(createdHeavy.pointId);
         renderInspector(createdHeavy);
@@ -2643,6 +2936,8 @@ async function bootstrap(): Promise<void> {
             ? ` · MediaChunk=${uiMediaAttachments[0].freenetChunkContractId?.slice(0, 12)}… (${uiMediaAttachments[0].captureDateSource === "exif_datetime_original" ? `EXIF ${uiMediaAttachments[0].rawExifDateTime?.slice(0, 10)}` : uiMediaAttachments[0].kind}${pqNote})`
             : "";
         powStatusEl.textContent = `Published LIVE ${draftGeometry.kind} (${pub.wasUpdate ? "1-pt UPDATE" : "PUT"}) in ${dtMs} ms · Bucket=${pub.bucketContractId} · cell=${pub.pointCellU64.slice(-6)} · point=${pub.pointIdHex.slice(0, 12)}… (${authoritativeCount} pts)${mediaNote}`;
+        lastPublishedShareCtx = { layerId: layer.layerId, pointId: created.pointId };
+        btnShareLastPoint.style.display = "inline-flex";
         refreshLayerView();
         map.setSelectedPoint(created.pointId);
         renderInspector(created);
@@ -3950,6 +4245,17 @@ async function bootstrap(): Promise<void> {
 
       freenetSyncStatus.textContent = `Live WS + user-delegate v0.4 verified (pk:${init.publicKeyHex.slice(0, 12)}…) · BLAKE3 OK${restoredNote}${ldiNote}`;
 
+      // If opened via a shared deep link (?l=... or #l=...), resolve it from Freenet LDI / ShardManifest now!
+      if (pendingDeepLink) {
+        const dl = pendingDeepLink;
+        pendingDeepLink = null;
+        const resolved = await resolveDeepLinkTarget(dl, true);
+        if (resolved) {
+          syncAddressBarToCurrentView();
+          return;
+        }
+      }
+
       // Select & render preferred point AFTER boot status + LDI discovery complete so heavy media fetches never delay boot!
       if (bootPreferredPt) {
         map.setSelectedPoint(bootPreferredPt.pointId);
@@ -3980,6 +4286,7 @@ async function bootstrap(): Promise<void> {
   }
 
   const nodeProbe = await probeFreenetNode(resolveConfiguredNodeUrl());
+  if (nodeProbe.webappId) resolvedWebappId = nodeProbe.webappId;
   nodeStatus.title = nodeProbe.detail;
   if (nodeProbe.mode === "gateway_reachable" && nodeProbe.wsUrl && wasm) {
     if (!nodeProbe.webappId) {
@@ -4072,6 +4379,12 @@ async function bootstrap(): Promise<void> {
     freenetIdentityStatus.textContent = storageWritable
       ? "Identity: offline localStorage preview"
       : "Identity: ephemeral session-only preview";
+    if (pendingDeepLink) {
+      const dl = pendingDeepLink;
+      pendingDeepLink = null;
+      await resolveDeepLinkTarget(dl, false);
+      syncAddressBarToCurrentView();
+    }
   }
 
   const btnDiscoverLdiSidebar = document.getElementById("btn-freenet-discover-ldi") as HTMLButtonElement | null;
@@ -4171,15 +4484,7 @@ async function bootstrap(): Promise<void> {
       const pub = wasm.derivePqPublicBundle(seedHex);
       pqBundleBox.value = pub.bundle_cbor_hex;
       pqBundleBox.select();
-      let copied = false;
-      try {
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(pub.bundle_cbor_hex);
-          copied = true;
-        }
-      } catch {
-        // sandboxed iframe may block navigator.clipboard; input box is already populated & selected
-      }
+      const copied = await copyTextReliable(pub.bundle_cbor_hex);
       freenetSyncStatus.textContent = `PQ Public Bundle ready (ML-KEM-768 ${pub.mlkem768_ek_bytes} B + X25519 · hash=${pub.bundle_hash_hex.slice(0, 12)}…)${copied ? " — copied to clipboard!" : " — select & copy from box."}`;
     } catch (err) {
       freenetSyncStatus.textContent = `PQ bundle error: ${(err as Error).message}`;

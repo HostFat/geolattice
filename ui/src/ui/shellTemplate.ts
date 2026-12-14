@@ -76,6 +76,56 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
         </div>
       </div>
 
+      <!-- SHARE LINK & OFFLINE QR MODAL -->
+      <div id="share-modal" class="modal-backdrop">
+        <div class="card modal-card" style="max-width:470px;">
+          <div class="row" style="margin-bottom:6px;">
+            <div style="display:flex;align-items:center;gap:6px;">
+              <h3 id="share-modal-title" style="margin:0;">Share Link &amp; Offline QR</h3>
+              ${helpIconHtml("share-links")}
+            </div>
+            <button type="button" id="btn-share-close">Close ✕</button>
+          </div>
+          <div id="share-target-summary" class="mono" style="margin-bottom:6px;color:#bae6fd;"></div>
+          <div id="share-unpublished-warn" class="denylist-box soft" style="display:none;margin-bottom:8px;">
+            <div><strong>Local-only layer:</strong> publish this layer to Freenet first so other users can open this link.</div>
+            <button type="button" id="btn-share-publish-now" class="primary" style="margin-top:5px;">Publish Layer (PUT) Now</button>
+          </div>
+          <div class="row" style="flex-wrap:wrap;gap:8px;margin-bottom:6px;">
+            <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
+              <input type="checkbox" id="share-opt-view" checked />
+              Include exact zoom/view
+            </label>
+            <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
+              <input type="checkbox" id="share-opt-tm" />
+              Lock Time Machine date
+            </label>
+          </div>
+          <div id="share-freenet-row" style="margin-bottom:6px;">
+            <div class="mono" style="margin-bottom:2px;">Freenet Universal Link (recommended for chat / mobile):</div>
+            <div class="row" style="margin-bottom:0;">
+              <input type="text" id="share-url-freenet" readonly style="font-size:11px;" />
+              <button type="button" id="btn-share-copy-freenet" class="primary">Copy</button>
+            </div>
+          </div>
+          <div style="margin-bottom:6px;">
+            <div class="mono" style="margin-bottom:2px;">Local Node Link (127.0.0.1 / bookmarks):</div>
+            <div class="row" style="margin-bottom:0;">
+              <input type="text" id="share-url-local" readonly style="font-size:11px;" />
+              <button type="button" id="btn-share-copy-local">Copy</button>
+            </div>
+          </div>
+          <div class="row" style="margin-top:6px;">
+            <button type="button" id="btn-share-native" style="display:none;">Share via Device…</button>
+            <span id="share-copy-status" class="mono" style="flex:1;"></span>
+          </div>
+          <div class="share-qr-wrap">
+            <canvas id="share-qr-canvas" width="180" height="180"></canvas>
+            <div id="share-qr-caption" class="mono">Offline QR Code (Zero-CDN)</div>
+          </div>
+        </div>
+      </div>
+
       <!-- SCALABLE LAYER EXPLORER MODAL / MOBILE SHEET -->
       <div id="layer-explorer-modal" class="modal-backdrop">
         <div class="card modal-card layer-explorer-card">
@@ -223,6 +273,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <div class="row">
               <button id="btn-freenet-discover-ldi" title="Discover layers & shards near the current map center, active layer, and Global tier">Discover Here (LDI)</button>
               <button id="btn-layer-still-valid" class="primary">✓ Still Valid</button>
+              <button type="button" id="btn-share-active-layer" title="Create a shareable Freenet link & QR for this layer">🔗</button>
             </div>
             <div class="row">
               <button id="btn-hide-active-layer" title="Hide the active layer locally (samples or Freenet layers)">Hide Layer</button>
@@ -327,7 +378,10 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               </div>
             </details>
             <div id="draft-coord" class="mono" style="margin-top:4px;">51.5074, -0.1278 (click map, edit, or enable GPS)</div>
-            <div id="pow-status" class="mono"></div>
+            <div class="row" style="margin-top:4px;margin-bottom:0;">
+              <div id="pow-status" class="mono" style="flex:1;"></div>
+              <button type="button" id="btn-share-last-point" style="display:none;white-space:nowrap;font-size:11px;padding:3px 7px;" title="Share link & QR to this newly added feature">🔗 Share</button>
+            </div>
           </section>
 
           <section class="card" style="margin-top:10px;">
