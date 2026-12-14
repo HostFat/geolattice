@@ -1311,10 +1311,19 @@ async function bootstrap(): Promise<void> {
 
     const shortPointId =
       pt.pointId.length > 22 ? `${pt.pointId.slice(0, 12)}…${pt.pointId.slice(-6)}` : pt.pointId;
+    const isLongBody = redacted.text.length > 360 || redacted.text.split("\n").length > 6;
+    const redactedBadgeHtml =
+      redacted.redactedCount > 0 ? ` <span class="pill warn">${redacted.redactedCount} redacted</span>` : "";
+    const bodyBlockHtml = isLongBody
+      ? `<div class="inspector-body-box" data-inspector-body>${redacted.text}</div>
+         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:2px 0 6px;">
+           <button type="button" class="inspector-body-toggle" data-toggle-inspector-body>Expand full text (${redacted.text.length.toLocaleString()} chars)</button>${redactedBadgeHtml}
+         </div>`
+      : `<div style="margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere;">${redacted.text}${redactedBadgeHtml}</div>`;
 
     inspector.innerHTML = `
       <div><strong>${escHtml(pt.categoryLabel)}</strong> (${PROVENANCE_LABELS[pt.provenance]})${isHeavyLive ? ` <span class="pill ok" style="font-size:10px;padding:1px 6px;">Heavy</span>` : ""}</div>
-      <div style="margin:6px 0;">${redacted.text}${redacted.redactedCount > 0 ? ` <span class="pill warn">${redacted.redactedCount} redacted</span>` : ""}</div>
+      ${bodyBlockHtml}
       ${revisionsHtml}
       ${transcriptsHtml}
       ${notesHtml}
@@ -1333,6 +1342,17 @@ async function bootstrap(): Promise<void> {
       ${reportsHtml}
       <div>${mediaHtml}</div>
     `;
+
+    // Expand / Collapse handler for long Heavy dossier bodies
+    inspector.querySelector("[data-toggle-inspector-body]")?.addEventListener("click", (ev) => {
+      const btn = ev.currentTarget as HTMLButtonElement;
+      const box = inspector.querySelector("[data-inspector-body]") as HTMLElement | null;
+      if (!box) return;
+      const expanded = box.classList.toggle("expanded");
+      btn.textContent = expanded
+        ? "Collapse text"
+        : `Expand full text (${redacted.text.length.toLocaleString()} chars)`;
+    });
 
     // Heavy Layer lazy-load: if user tapped a compact TileIndex pin, fetch full PointHeavyContract on demand!
     if (isHeavyLive && pt.heavyBodyLoaded === false && freenetWs?.connected && !heavyFetchInFlight.has(pt.pointId)) {
@@ -2299,8 +2319,11 @@ async function bootstrap(): Promise<void> {
     const a = document.createElement("a");
     a.href = url;
     a.download = `${layer.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 48) || "geolattice-layer"}.geojson`;
+    a.style.display = "none";
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
     vitalityStatus.textContent = `Exported ${pts.length} feature(s) as standard RFC 7946 GeoJSON.`;
   });
   const importGeoFileInput = document.getElementById("import-geo-file") as HTMLInputElement | null;
@@ -4228,8 +4251,11 @@ async function bootstrap(): Promise<void> {
     const a = document.createElement("a");
     a.href = url;
     a.download = `geolattice-${layer.layerId.slice(0, 12)}.geolattice.json`;
+    a.style.display = "none";
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
     vitalityStatus.textContent = `Exported portable layer snapshot (${(json.length / 1024).toFixed(1)} KB).`;
   });
 
@@ -5022,8 +5048,11 @@ async function bootstrap(): Promise<void> {
     const a = document.createElement("a");
     a.href = url;
     a.download = `geolattice-workspace-${Date.now()}.json`;
+    a.style.display = "none";
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
     freenetSyncStatus.textContent = `Exported full workspace index (${payload.layers.length} layers, ${(json.length / 1024).toFixed(1)} KB) for backup / ImmutableRelease migration.`;
   });
 

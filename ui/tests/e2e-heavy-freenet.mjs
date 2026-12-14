@@ -28,7 +28,9 @@ function resolveContractId() {
 }
 
 const CONTRACT_ID = resolveContractId();
-const LIVE_URL = `http://127.0.0.1:7509/v1/contract/web/${CONTRACT_ID}/`;
+const NODE_PORT = process.env.GEOLATTICE_NODE_PORT || "7509";
+const LIVE_URL =
+  process.env.GEOLATTICE_LIVE_URL || `http://127.0.0.1:${NODE_PORT}/v1/contract/web/${CONTRACT_ID}/`;
 
 async function main() {
   const { chromium } = await import(pathToFileURL(PLAYWRIGHT_MJS).href);
@@ -135,6 +137,15 @@ async function main() {
       .filter({ hasText: /Published LIVE HEAVY Point.*MediaManifest=.*\(2 chunks\)/ })
       .waitFor({ timeout: 90_000 });
     console.log(`[heavy-e2e] Heavy 6KB Point + 650KB 2-chunk MediaManifest OK: ${await root.locator("#pow-status").textContent()}`);
+
+    // Verify scrollable Inspector body box + Expand / Collapse toggle on long 6KB dossier!
+    const toggleBtn = root.locator("[data-toggle-inspector-body]");
+    await toggleBtn.waitFor({ timeout: 10_000 });
+    await toggleBtn.click();
+    await toggleBtn.filter({ hasText: "Collapse text" }).waitFor({ timeout: 5_000 });
+    await toggleBtn.click();
+    await toggleBtn.filter({ hasText: /Expand full text/ }).waitFor({ timeout: 5_000 });
+    console.log(`[heavy-e2e] Scrollable Heavy Inspector box + Expand/Collapse toggle OK!`);
 
     // Verify reassembled multi-chunk PDF download link appears in Inspector
     await root.locator("a[data-live-media-doc]").waitFor({ timeout: 30_000 });

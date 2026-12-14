@@ -35,6 +35,18 @@ foreach ($req in @($WebappState, $WebappParams, $WebContainerWasm, $ContractIdFi
 }
 $WebappId = (Get-Content $ContractIdFile -Raw).Trim()
 
+# Prefer the exact running freenet.exe binary (e.g. latest 0.2.177+), falling back to PATH
+$FreenetBin = $env:FREENET_BIN
+if (-not $FreenetBin) {
+    $runningProc = Get-Process freenet -ErrorAction SilentlyContinue | Where-Object { $_.Path } | Select-Object -First 1
+    if ($runningProc -and (Test-Path $runningProc.Path)) {
+        $FreenetBin = $runningProc.Path
+    } else {
+        $FreenetBin = (Get-Command freenet -ErrorAction Stop).Source
+    }
+}
+Write-Host "[2node-p2p] Using Freenet binary: $FreenetBin ($(& $FreenetBin --version | Select-Object -First 1))"
+
 $procA = $null
 $procB = $null
 
@@ -42,7 +54,7 @@ try {
     New-Item -ItemType Directory -Path "$NodeADir\cfg","$NodeADir\data","$NodeADir\log","$NodeBDir\cfg","$NodeBDir\data","$NodeBDir\log" -Force | Out-Null
 
     Write-Host "[2node-p2p] Starting Node A (Gateway: WS=127.0.0.1:$NodeAWsPort, P2P=127.0.0.1:$NodeAP2pPort)..."
-    $procA = Start-Process -FilePath freenet -ArgumentList @(
+    $procA = Start-Process -FilePath $FreenetBin -ArgumentList @(
         "network",
         "--is-gateway",
         "--skip-load-from-network",
@@ -89,7 +101,7 @@ try {
     Write-Host "[2node-p2p] Node A ready! X25519 pubkey=$($nodeAPubHex.Substring(0, 16))..."
 
     Write-Host "[2node-p2p] Starting Node B (Peer: WS=127.0.0.1:$NodeBWsPort, P2P=127.0.0.1:$NodeBP2pPort -> gateway 127.0.0.1:$NodeAP2pPort)..."
-    $procB = Start-Process -FilePath freenet -ArgumentList @(
+    $procB = Start-Process -FilePath $FreenetBin -ArgumentList @(
         "network",
         "--skip-load-from-network",
         "--gateway", "127.0.0.1:${NodeAP2pPort},${nodeAPubHex}",

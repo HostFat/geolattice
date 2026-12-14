@@ -129,7 +129,14 @@ export function buildShareUrls(opts: {
   let base = opts.localBaseUrl;
   if (!base) {
     if (webappId) {
-      base = `http://127.0.0.1:7509/v1/contract/web/${webappId}/`;
+      const origin =
+        typeof window !== "undefined" &&
+        window.location?.origin &&
+        window.location.origin !== "null" &&
+        /^https?:\/\//i.test(window.location.origin)
+          ? window.location.origin
+          : "http://127.0.0.1:7509";
+      base = `${origin}/v1/contract/web/${webappId}/`;
     } else if (typeof window !== "undefined") {
       base = `${window.location.origin}${window.location.pathname}`;
     }

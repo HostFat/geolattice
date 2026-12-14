@@ -77,7 +77,9 @@ function injectExifAndGpsCom(jpegBuf, dtStr = "2026:12:01 09:15:00") {
 }
 
 const CONTRACT_ID = resolveContractId();
-const LIVE_URL = `http://127.0.0.1:7509/v1/contract/web/${CONTRACT_ID}/`;
+const NODE_PORT = process.env.GEOLATTICE_NODE_PORT || "7509";
+const LIVE_URL =
+  process.env.GEOLATTICE_LIVE_URL || `http://127.0.0.1:${NODE_PORT}/v1/contract/web/${CONTRACT_ID}/`;
 
 async function main() {
   const { chromium } = await import(pathToFileURL(PLAYWRIGHT_MJS).href);

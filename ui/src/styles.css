@@ -787,6 +787,31 @@ details.collapsible-section[open] > summary {
   padding: 2px 6px;
 }
 
+.inspector-body-box {
+  margin: 6px 0 0;
+  padding: 7px 9px;
+  max-height: 170px;
+  overflow-y: auto;
+  border-radius: 7px;
+  background: rgba(2, 6, 23, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.42;
+  font-size: 12.5px;
+}
+
+.inspector-body-box.expanded {
+  max-height: 55vh;
+}
+
+.inspector-body-toggle {
+  margin: 4px 0 6px;
+  padding: 2px 8px;
+  font-size: 11px;
+  color: var(--accent);
+}
+
 /* =========================================================================
    Mobile-First Responsive Layout (< 860px: smartphones & narrow viewports)
    ========================================================================= */
