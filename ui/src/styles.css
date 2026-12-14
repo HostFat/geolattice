@@ -220,6 +220,8 @@ body,
   border-radius: 8px;
   background: rgba(15, 23, 42, 0.72);
   border: 1px solid var(--panel-border);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .card h3 {
@@ -281,6 +283,8 @@ button.fav-active {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
   color: var(--muted);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .zoom-controls {

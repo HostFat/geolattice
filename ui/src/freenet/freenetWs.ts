@@ -239,6 +239,7 @@ export class FreenetWsClient {
   private readonly wasmCache = new Map<string, string>();
   private rpcChain: Promise<unknown> = Promise.resolve();
   private activeWaiter: ((msg: Record<string, unknown>) => boolean) | null = null;
+  private activeWaiterAbort: ((reason: string) => void) | null = null;
   private onNotificationCb?: (contractId: string, stateHex: string) => void;
   private onDisconnectCb?: (reason: string) => void;
   private onReconnectCb?: () => void;
@@ -269,6 +270,13 @@ export class FreenetWsClient {
   }
 
   private reconnectInFlight: Promise<boolean> | null = null;
+
+  private abortActiveWaiter(reason: string): void {
+    const abort = this.activeWaiterAbort;
+    this.activeWaiter = null;
+    this.activeWaiterAbort = null;
+    if (abort) abort(reason);
+  }
 
   private scheduleReconnect(): void {
     if (!this.autoReconnect || this.reconnectTimer !== null || typeof window === "undefined") return;
@@ -314,6 +322,7 @@ export class FreenetWsClient {
       }
       this.connected = false;
       this.delegateReady = false;
+      this.abortActiveWaiter("WebSocket reset for reconnect");
       try {
         await this.connect(5000);
         this.reconnectDelayMs = 1500;
@@ -399,6 +408,7 @@ export class FreenetWsClient {
         if (this.ws === ws) this.ws = null;
         this.connected = false;
         this.delegateReady = false;
+        this.abortActiveWaiter("WebSocket error");
         if (!settled) {
           settled = true;
           reject(new Error("WebSocket connection error"));
@@ -410,6 +420,7 @@ export class FreenetWsClient {
         const wasConnected = this.connected;
         this.connected = false;
         this.delegateReady = false;
+        this.abortActiveWaiter("WebSocket closed");
         if (!settled) {
           settled = true;
           reject(new Error("WebSocket closed before opening"));
@@ -463,11 +474,19 @@ export class FreenetWsClient {
       return await new Promise<Record<string, unknown>>((resolve, reject) => {
         const timer = window.setTimeout(() => {
           this.activeWaiter = null;
+          this.activeWaiterAbort = null;
           reject(new Error(`Timed out waiting for Freenet HostResponse (${label})`));
         }, timeoutMs);
+        this.activeWaiterAbort = (reason: string) => {
+          window.clearTimeout(timer);
+          this.activeWaiter = null;
+          this.activeWaiterAbort = null;
+          reject(new Error(`Freenet RPC aborted (${label}): ${reason}`));
+        };
         this.activeWaiter = (msg) => {
           if (msg.kind === "error" || predicate(msg)) {
             window.clearTimeout(timer);
+            this.activeWaiterAbort = null;
             if (msg.kind === "error") {
               reject(new Error(String(msg.message ?? "Freenet host error")));
             } else {

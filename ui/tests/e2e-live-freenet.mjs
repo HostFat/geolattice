@@ -601,10 +601,26 @@ async function main() {
     const sharedHasIframe = (await sharedPage.locator("iframe").count()) > 0;
     const sharedRoot = sharedHasIframe ? sharedPage.frameLocator("iframe").first() : sharedPage;
     await sharedRoot
-      .locator("#inspector")
-      .filter({ hasText: pointAId })
+      .locator(`#inspector [data-point-id="${pointAId}"]`)
       .waitFor({ timeout: 45_000 });
-    console.log(`[live-freenet-e2e] CROSS-USER DEEP-LINK OPEN OK: fresh tab auto-resolved User A's layer & opened Inspector on Point A (${pointAId.slice(0, 12)}…)!`);
+    // Regression check (#38): Inspector ID must not overflow its card container
+    const inspOverflow = await sharedRoot.locator("#inspector").evaluate((el) => {
+      const card = el.closest(".card") ?? el;
+      return { scrollW: card.scrollWidth, clientW: card.clientWidth };
+    });
+    if (inspOverflow.scrollW > inspOverflow.clientW + 2) {
+      throw new Error(`Inspector card overflowed horizontally: ${JSON.stringify(inspOverflow)}`);
+    }
+    // Regression check (#38): Clicking "Node: LIVE + Delegate OK" twice must NOT wedge it on "reconnecting…"
+    await sharedRoot.locator("#node-status").click();
+    await sharedPage.waitForTimeout(150);
+    await sharedRoot.locator("#node-status").click();
+    await sharedPage.waitForTimeout(600);
+    const nodeLabelAfterClicks = (await sharedRoot.locator("#node-status").textContent())?.trim() ?? "";
+    if (!nodeLabelAfterClicks.includes("LIVE + Delegate OK")) {
+      throw new Error(`Node status wedged after repeated clicks: "${nodeLabelAfterClicks}"`);
+    }
+    console.log(`[live-freenet-e2e] CROSS-USER DEEP-LINK OPEN + NO-OVERFLOW + NODE-PILL CLICK OK (${pointAId.slice(0, 12)}…)!`);
     await sharedPage.close();
 
     // User B pans to isolated cell (0.0, 0.0) via ⌖ button and clicks "Discover Here (LDI)" TWICE to verify zero duplicates!

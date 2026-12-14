@@ -37,6 +37,20 @@ export interface MapCallbacks {
 
 const TILE_SIZE = 256;
 
+/**
+ * Convert a browser `WheelEvent` (`deltaY`, `deltaMode`, `ctrlKey`) into a smooth,
+ * hardware-normalized zoom increment (works consistently on 60–120 Hz notebook touchpads,
+ * touchpad pinch-to-zoom, and discrete mouse scroll wheels).
+ */
+export function computeWheelZoomDelta(deltaY: number, deltaMode: number, ctrlKey: boolean): number {
+  if (!Number.isFinite(deltaY) || deltaY === 0) return 0;
+  // Normalize DOM_DELTA_LINE (1) ≈ 33 px/line (~100 px per 3-line notch) and DOM_DELTA_PAGE (2) ≈ 120 px
+  const deltaPx = deltaMode === 1 ? deltaY * 33 : deltaMode === 2 ? deltaY * 120 : deltaY;
+  const factor = ctrlKey ? 0.01 : 0.0025;
+  const maxStep = ctrlKey ? 0.35 : 0.38;
+  return Math.max(-maxStep, Math.min(maxStep, -deltaPx * factor));
+}
+
 function clampLat(lat: number): number {
   return Math.max(-85.0511, Math.min(85.0511, lat));
 }
@@ -109,6 +123,10 @@ export class OfflineVectorMap {
   private touchStartX = 0;
   private touchStartY = 0;
   private touchMoved = false;
+  private pendingWheelDelta = 0;
+  private pendingWheelX = 0;
+  private pendingWheelY = 0;
+  private wheelRafId: number | null = null;
 
   constructor(canvas: HTMLCanvasElement, initial: MapViewport, callbacks: MapCallbacks) {
     this.canvas = canvas;
@@ -192,6 +210,24 @@ export class OfflineVectorMap {
 
   zoomBy(delta: number): void {
     this.setViewport({ zoom: this.vp.zoom + delta });
+  }
+
+  zoomAt(canvasX: number, canvasY: number, delta: number): void {
+    const newZoom = Math.max(1.5, Math.min(16, this.vp.zoom + delta));
+    if (Math.abs(newZoom - this.vp.zoom) < 1e-6) return;
+    const rect = this.canvas.getBoundingClientRect();
+    const w = Math.max(320, rect.width);
+    const h = Math.max(240, rect.height);
+    const anchor = this.unproject(canvasX, canvasY, w, h);
+    const axNew = lonToWorldX(anchor.lon, newZoom);
+    const ayNew = latToWorldY(anchor.lat, newZoom);
+    const cxNew = axNew - (canvasX - w / 2);
+    const cyNew = ayNew - (canvasY - h / 2);
+    this.setViewport({
+      centerLon: worldXToLon(cxNew, newZoom),
+      centerLat: worldYToLat(cyNew, newZoom),
+      zoom: newZoom,
+    });
   }
 
   resize(): void {
@@ -861,8 +897,22 @@ export class OfflineVectorMap {
       "wheel",
       (e) => {
         e.preventDefault();
-        const delta = e.deltaY < 0 ? 0.6 : -0.6;
-        this.zoomBy(delta);
+        const dz = computeWheelZoomDelta(e.deltaY, e.deltaMode, e.ctrlKey);
+        if (dz === 0) return;
+        const rect = this.canvas.getBoundingClientRect();
+        this.pendingWheelX = e.clientX - rect.left;
+        this.pendingWheelY = e.clientY - rect.top;
+        this.pendingWheelDelta = Math.max(-0.8, Math.min(0.8, this.pendingWheelDelta + dz));
+        if (this.wheelRafId === null) {
+          this.wheelRafId = window.requestAnimationFrame(() => {
+            this.wheelRafId = null;
+            const d = this.pendingWheelDelta;
+            this.pendingWheelDelta = 0;
+            if (Math.abs(d) > 1e-5) {
+              this.zoomAt(this.pendingWheelX, this.pendingWheelY, d);
+            }
+          });
+        }
       },
       { passive: false }
     );
@@ -953,7 +1003,10 @@ export class OfflineVectorMap {
           if (this.pinchDist > 0 && dist > 0) {
             const ratio = dist / this.pinchDist;
             if (Math.abs(ratio - 1) > 0.015) {
-              this.zoomBy(Math.log2(ratio));
+              const rect = this.canvas.getBoundingClientRect();
+              const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2 - rect.left;
+              const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2 - rect.top;
+              this.zoomAt(midX, midY, Math.log2(ratio));
               this.pinchDist = dist;
             }
           } else {

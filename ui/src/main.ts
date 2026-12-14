@@ -1228,13 +1228,16 @@ async function bootstrap(): Promise<void> {
           </div>`
         : "";
 
+    const shortPointId =
+      pt.pointId.length > 22 ? `${pt.pointId.slice(0, 12)}…${pt.pointId.slice(-6)}` : pt.pointId;
+
     inspector.innerHTML = `
       <div><strong>${escHtml(pt.categoryLabel)}</strong> (${PROVENANCE_LABELS[pt.provenance]})${isHeavyLive ? ` <span class="pill ok" style="font-size:10px;padding:1px 6px;">Heavy</span>` : ""}</div>
       <div style="margin:6px 0;">${redacted.text}${redacted.redactedCount > 0 ? ` <span class="pill warn">${redacted.redactedCount} redacted</span>` : ""}</div>
       ${revisionsHtml}
       ${transcriptsHtml}
       ${notesHtml}
-      <div class="mono">ID: ${pt.pointId} · ${dateStr} · ${geomDesc}</div>
+      <div class="mono" data-point-id="${escHtml(pt.pointId)}" title="Full ID: ${escHtml(pt.pointId)}">ID: ${escHtml(shortPointId)} · ${dateStr} · ${geomDesc}</div>
       ${tagsHtml}
       ${parentsHtml}
       <div class="mono">Countersigns: ${pt.countersigns} · Still Valid: ${pt.stillValidCount ?? pt.countersigns} · Disputes: ${pt.disputes}</div>
@@ -4124,6 +4127,7 @@ async function bootstrap(): Promise<void> {
   let delegateRetryTimer: number | null = null;
   let delegateRetryDelayMs = 2000;
   let delegateInitInFlight = false;
+  let delegateInitPending = false;
 
   function setNodeStatusUi(label: string, tone: "ok" | "warn" | "idle"): void {
     nodeStatus.textContent = label;
@@ -4131,14 +4135,21 @@ async function bootstrap(): Promise<void> {
     nodeStatus.className = `pill hide-mobile node-status-btn${tone === "ok" ? " ok" : tone === "warn" ? " warn node-status-alert" : ""}`;
     if (isAlert) {
       nodeStatus.title = "Freenet node disconnected or retrying — tap to reconnect now";
+    } else if (tone === "ok") {
+      nodeStatus.title = "Freenet node connected & delegate ready (tap to check liveness)";
     } else {
-      nodeStatus.title = "Freenet node status — click to verify / reconnect";
+      nodeStatus.title = "Offline preview mode";
     }
   }
 
   async function initAndRestoreDelegate(): Promise<void> {
-    if (!freenetWs || delegateInitInFlight) return;
+    if (!freenetWs) return;
+    if (delegateInitInFlight) {
+      delegateInitPending = true;
+      return;
+    }
     delegateInitInFlight = true;
+    delegateInitPending = false;
     if (delegateRetryTimer !== null) {
       window.clearTimeout(delegateRetryTimer);
       delegateRetryTimer = null;
@@ -4282,6 +4293,14 @@ async function bootstrap(): Promise<void> {
       }
     } finally {
       delegateInitInFlight = false;
+      if (delegateInitPending) {
+        delegateInitPending = false;
+        if (freenetWs?.connected && !freenetWs.delegateReady) {
+          void initAndRestoreDelegate();
+        } else if (freenetWs?.connected && freenetWs.delegateReady) {
+          setNodeStatusUi("Node: LIVE + Delegate OK", "ok");
+        }
+      }
     }
   }
 
@@ -4332,12 +4351,11 @@ async function bootstrap(): Promise<void> {
           void initAndRestoreDelegate();
         }
       );
-      await initAndRestoreDelegate();
-
       // Mobile wake / zombie-socket resilience: immediately wake up & verify socket when tab resumes or network returns!
       let wakeCheckAt = 0;
+      let nodeCheckInFlight = false;
       const checkAndResumeNodeConnection = async (): Promise<void> => {
-        if (!freenetWs) return;
+        if (!freenetWs || delegateInitInFlight || nodeCheckInFlight) return;
         const now = Date.now();
         if (now - wakeCheckAt < 1200) return;
         wakeCheckAt = now;
@@ -4350,10 +4368,15 @@ async function bootstrap(): Promise<void> {
           await initAndRestoreDelegate();
           return;
         }
-        const alive = await freenetWs.verifyConnectionAlive(3_000);
-        if (!alive) {
-          setNodeStatusUi("Node: WS reconnecting…", "warn");
-          await freenetWs.forceReconnectNow();
+        nodeCheckInFlight = true;
+        try {
+          const alive = await freenetWs.verifyConnectionAlive(3_000);
+          if (!alive) {
+            setNodeStatusUi("Node: WS reconnecting…", "warn");
+            await freenetWs.forceReconnectNow();
+          }
+        } finally {
+          nodeCheckInFlight = false;
         }
       };
       document.addEventListener("visibilitychange", () => {
@@ -4368,11 +4391,32 @@ async function bootstrap(): Promise<void> {
         void checkAndResumeNodeConnection();
       });
       nodeStatus.addEventListener("click", async () => {
-        if (!freenetWs) return;
-        setNodeStatusUi("Node: reconnecting…", "warn");
-        freenetSyncStatus.textContent = "Manual reconnect requested — reconnecting to Freenet node…";
-        await freenetWs.forceReconnectNow();
+        if (!freenetWs || delegateInitInFlight || nodeCheckInFlight) return;
+        if (freenetWs.connected && freenetWs.delegateReady) {
+          // Already LIVE: run a silent non-destructive liveness check; only reconnect if the socket is actually dead.
+          nodeCheckInFlight = true;
+          try {
+            const alive = await freenetWs.verifyConnectionAlive(3_000);
+            if (!alive) {
+              setNodeStatusUi("Node: reconnecting…", "warn");
+              freenetSyncStatus.textContent = "Stale WebSocket detected — reconnecting to Freenet node…";
+              await freenetWs.forceReconnectNow();
+            }
+          } finally {
+            nodeCheckInFlight = false;
+          }
+          return;
+        }
+        if (!freenetWs.connected) {
+          setNodeStatusUi("Node: reconnecting…", "warn");
+          freenetSyncStatus.textContent = "Manual reconnect requested — reconnecting to Freenet node…";
+          await freenetWs.forceReconnectNow();
+          return;
+        }
+        await initAndRestoreDelegate();
       });
+
+      await initAndRestoreDelegate();
     }
   } else {
     setNodeStatusUi("Node: Offline preview", "idle");
