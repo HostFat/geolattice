@@ -242,6 +242,8 @@ export class FreenetWsClient {
   private readonly wasm: GeoLatticeWasm;
   private readonly webappId: string;
   private ws: WebSocket | null = null;
+  private publicChunkWs: WebSocket | null = null;
+  private publicChunkChain: Promise<unknown> = Promise.resolve();
   private readonly wasmCache = new Map<string, string>();
   private rpcChain: Promise<unknown> = Promise.resolve();
   private activeWaiter: ((msg: Record<string, unknown>) => boolean) | null = null;
@@ -1956,6 +1958,111 @@ export class FreenetWsClient {
       bytes: dec.data_hex ? hexToBytes(dec.data_hex) : null,
       sizeBytes: dec.size_bytes,
     };
+  }
+
+  private async ensurePublicChunkWs(timeoutMs = 5_000): Promise<WebSocket | null> {
+    if (!this.connected) return null;
+    if (this.publicChunkWs && this.publicChunkWs.readyState === WebSocket.OPEN) {
+      return this.publicChunkWs;
+    }
+    if (this.publicChunkWs) {
+      try {
+        this.publicChunkWs.close();
+      } catch {
+        // ignore
+      }
+      this.publicChunkWs = null;
+    }
+    return new Promise<WebSocket | null>((resolve) => {
+      const sock = new WebSocket(this.wsUrl);
+      sock.binaryType = "arraybuffer";
+      const timer = setTimeout(() => {
+        try {
+          sock.close();
+        } catch {
+          // ignore
+        }
+        resolve(null);
+      }, timeoutMs);
+      sock.onopen = () => {
+        clearTimeout(timer);
+        this.publicChunkWs = sock;
+        resolve(sock);
+      };
+      sock.onerror = () => {
+        clearTimeout(timer);
+        resolve(null);
+      };
+      sock.onclose = () => {
+        if (this.publicChunkWs === sock) this.publicChunkWs = null;
+      };
+    });
+  }
+
+  /**
+   * Fetch & cryptographically BLAKE3-verify a public immutable `MediaChunkContract`
+   * (used for Tier B HD basemap tiles and lazy Global Search Index chunks).
+   * Runs on a dedicated read-only WebSocket so background basemap tile downloads
+   * NEVER block delegate operations (`put_app_state`, signing, PUT/UPDATE).
+   */
+  async fetchImmutablePublicChunk(
+    expectedBlake3Hex: string,
+    chunkContractId: string,
+    timeoutMs = 6_000
+  ): Promise<Uint8Array | null> {
+    if (!this.connected) return null;
+    const cid = chunkContractId.trim();
+    const task = this.publicChunkChain.then(async (): Promise<Uint8Array | null> => {
+      const sock = await this.ensurePublicChunkWs(4_000);
+      if (!sock || sock.readyState !== WebSocket.OPEN) return null;
+      const req = this.wasm.freenetEncodeGetContract(cid, false);
+      const stateHex = await new Promise<string | null>((resolve) => {
+        const cleanup = () => {
+          clearTimeout(timer);
+          sock.onmessage = null;
+        };
+        const timer = setTimeout(() => {
+          cleanup();
+          resolve(null);
+        }, timeoutMs);
+        sock.onmessage = (ev) => {
+          const buf = ev.data instanceof ArrayBuffer ? new Uint8Array(ev.data) : null;
+          if (!buf) return;
+          try {
+            const decoded = this.wasm.freenetDecodeHostResponse(bytesToHex(buf));
+            if (decoded.kind === "get_response" && decoded.contract_id === cid) {
+              cleanup();
+              resolve(String(decoded.state_hex ?? ""));
+            } else if (decoded.kind === "error") {
+              cleanup();
+              resolve(null);
+            }
+          } catch {
+            // ignore unrelated frame
+          }
+        };
+        try {
+          sock.send(hexToBytes(req.frame_hex));
+        } catch {
+          cleanup();
+          resolve(null);
+        }
+      });
+      if (!stateHex) return null;
+      const dec = this.wasm.decodeMediaChunkState(stateHex);
+      if (dec.retired || !dec.data_hex) return null;
+      const bytes = hexToBytes(dec.data_hex);
+      if (bytes.length === 0) return null;
+      const actualHash = this.wasm.blake3Hex(bytesToHex(bytes)).toLowerCase();
+      if (actualHash !== expectedBlake3Hex.toLowerCase()) {
+        throw new Error(
+          `Immutable chunk BLAKE3 mismatch for ${cid.slice(0, 10)}: expected ${expectedBlake3Hex.slice(0, 12)}, got ${actualHash.slice(0, 12)}`
+        );
+      }
+      return bytes;
+    });
+    this.publicChunkChain = task.catch(() => null);
+    return task;
   }
 
   /** Sign a `SafetyModDelegation` inside `user-delegate` and publish via `UPDATE` to `LayerContract v0.2`! */

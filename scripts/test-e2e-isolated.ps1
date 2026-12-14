@@ -46,10 +46,11 @@ if (-not $FreenetBin) {
 Write-Host "[e2e-isolated] Using Freenet binary: $FreenetBin ($(& $FreenetBin --version | Select-Object -First 1))"
 
 $allSuites = @(
-    @{ Name = "mobile"; Script = "ui\tests\e2e-mobile-audit.mjs" },
-    @{ Name = "stress"; Script = "ui\tests\e2e-stress-freenet.mjs" },
-    @{ Name = "live";   Script = "ui\tests\e2e-live-freenet.mjs" },
-    @{ Name = "heavy";  Script = "ui\tests\e2e-heavy-freenet.mjs" }
+    @{ Name = "basemap"; Script = "ui\tests\e2e-basemap-freenet.mjs" },
+    @{ Name = "mobile";  Script = "ui\tests\e2e-mobile-audit.mjs" },
+    @{ Name = "stress";  Script = "ui\tests\e2e-stress-freenet.mjs" },
+    @{ Name = "live";    Script = "ui\tests\e2e-live-freenet.mjs" },
+    @{ Name = "heavy";   Script = "ui\tests\e2e-heavy-freenet.mjs" }
 )
 $selected = if ($Suite -eq "all") {
     $allSuites
@@ -99,6 +100,13 @@ try {
     Write-Host "[e2e-isolated] Publishing GeoLattice WebContainer ($WebappId) onto isolated node (port $WsPort)..."
     & fdev --port $WsPort publish --code $WebContainerWasm --parameters $WebappParams contract --state $WebappState
     if ($LASTEXITCODE -ne 0) { throw "fdev publish to isolated node failed ($LASTEXITCODE)" }
+
+    $basemapManifest = Join-Path $RepoRoot ".verify-tmp\basemap-b\manifest.json"
+    if (Test-Path $basemapManifest) {
+        Write-Host "[e2e-isolated] Publishing London-region Tier B HD basemap tiles + 73k global search chunks onto isolated node (port $WsPort)..."
+        & node (Join-Path $RepoRoot "scripts\publish-basemap-freenet.mjs") --port $WsPort --only-region "51.5,-0.1"
+        if ($LASTEXITCODE -ne 0) { throw "publish-basemap-freenet to isolated node failed ($LASTEXITCODE)" }
+    }
 
     $env:GEOLATTICE_NODE_PORT = "$WsPort"
     $env:GEOLATTICE_LIVE_URL = "http://127.0.0.1:$WsPort/v1/contract/web/$WebappId/"

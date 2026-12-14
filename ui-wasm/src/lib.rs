@@ -2635,8 +2635,13 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 return Err("safety_mod_quorum out of range".into());
             }
             let blob_hash = Hash32(*blake3::hash(&data).as_bytes());
-            let layer_id = parse_hash32(&layer_id_hex)?;
-            let layer_owner_pk = parse_pubkey(&layer_owner_pk_hex)?;
+            let retirement_authority = if layer_id_hex.is_empty() && layer_owner_pk_hex.is_empty() {
+                None
+            } else {
+                let layer_id = parse_hash32(&layer_id_hex)?;
+                let layer_owner_pk = parse_pubkey(&layer_owner_pk_hex)?;
+                Some((layer_id, layer_owner_pk))
+            };
 
             #[derive(Serialize)]
             struct LayerRetirementBindingWire {
@@ -2648,6 +2653,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             struct MediaChunkParamsWire {
                 expected_hash: Hash32,
                 kind: MediaChunkKind,
+                #[serde(skip_serializing_if = "Option::is_none")]
                 retirement_authority: Option<LayerRetirementBindingWire>,
             }
             #[derive(Serialize)]
@@ -2660,10 +2666,12 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             let params = MediaChunkParamsWire {
                 expected_hash: blob_hash,
                 kind: MediaChunkKind::DataChunk,
-                retirement_authority: Some(LayerRetirementBindingWire {
-                    layer_id,
-                    layer_owner_pk,
-                    safety_mod_quorum: quorum,
+                retirement_authority: retirement_authority.map(|(layer_id, layer_owner_pk)| {
+                    LayerRetirementBindingWire {
+                        layer_id,
+                        layer_owner_pk,
+                        safety_mod_quorum: quorum,
+                    }
                 }),
             };
             let state = MediaChunkStateWire {
@@ -2798,16 +2806,22 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             struct MediaChunkParamsWire {
                 expected_hash: Hash32,
                 kind: MediaChunkKind,
+                #[serde(skip_serializing_if = "Option::is_none")]
                 retirement_authority: Option<LayerRetirementBindingWire>,
             }
-            let params = MediaChunkParamsWire {
-                expected_hash: parse_hash32(&blob_hash_hex)?,
-                kind: MediaChunkKind::DataChunk,
-                retirement_authority: Some(LayerRetirementBindingWire {
+            let retirement_authority = if layer_id_hex.is_empty() && layer_owner_pk_hex.is_empty() {
+                None
+            } else {
+                Some(LayerRetirementBindingWire {
                     layer_id: parse_hash32(&layer_id_hex)?,
                     layer_owner_pk: parse_pubkey(&layer_owner_pk_hex)?,
                     safety_mod_quorum: quorum,
-                }),
+                })
+            };
+            let params = MediaChunkParamsWire {
+                expected_hash: parse_hash32(&blob_hash_hex)?,
+                kind: MediaChunkKind::DataChunk,
+                retirement_authority,
             };
             let params_cbor = cbor_encode_canonical(&params)?;
             let (cid, key_hex) = derive_contract_id_and_key(&wasm, &params_cbor)?;

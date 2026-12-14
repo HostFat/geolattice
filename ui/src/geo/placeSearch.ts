@@ -5,7 +5,7 @@
  */
 
 import { REFERENCE_CITIES } from "../map/basemapData";
-import { GlWorldMap } from "../map/glmapLoader";
+import { GlSearchIndexEntry, GltPoiKind, GlVectorTile, GlWorldMap } from "../map/glmapLoader";
 
 export interface OfflinePlaceResult {
   label: string;
@@ -13,7 +13,7 @@ export interface OfflinePlaceResult {
   lat: number;
   lon: number;
   zoom: number;
-  kind: "coord" | "city" | "country";
+  kind: "coord" | "city" | "country" | "airport" | "port";
 }
 
 const CITY_ALIASES: Record<string, string> = {
@@ -157,7 +157,9 @@ function isValidLatLon(lat: number, lon: number): boolean {
 export function searchOfflinePlaces(
   query: string,
   worldMap: GlWorldMap | null,
-  limit = 8
+  limit = 8,
+  globalIndex?: readonly GlSearchIndexEntry[],
+  loadedTiles?: readonly GlVectorTile[]
 ): OfflinePlaceResult[] {
   const parsedCoord = parseCoordOrMapUrl(query);
   if (parsedCoord) return [parsedCoord];
@@ -171,29 +173,31 @@ export function searchOfflinePlaces(
   const scored: Array<{ score: number; item: OfflinePlaceResult }> = [];
   const seen = new Set<string>();
 
-  const scoreName = (nameNorm: string, isCapital: boolean, isCity: boolean): number => {
+  const scoreName = (nameNorm: string, bonus: number, codeNorm = ""): number => {
     let best = 0;
     for (const t of terms) {
-      if (nameNorm === t) best = Math.max(best, 100);
+      if (nameNorm === t || (codeNorm && codeNorm === t)) best = Math.max(best, 100);
       else if (nameNorm.startsWith(t)) best = Math.max(best, 75);
       else if (nameNorm.includes(` ${t}`)) best = Math.max(best, 60);
       else if (nameNorm.includes(t)) best = Math.max(best, 40);
     }
     if (best === 0) return 0;
-    return best + (isCity ? 10 : 0) + (isCapital ? 8 : 0);
+    return best + bonus;
   };
 
   if (worldMap) {
     for (const c of worldMap.cities) {
-      const sc = scoreName(normText(c.name), c.isCapital, true);
+      const bonus = 10 + (c.isCapital ? 12 : c.isMajor ? 6 : 2);
+      const sc = scoreName(normText(c.name), bonus);
       if (sc > 0) {
-        const key = `city:${c.name}:${c.lat.toFixed(1)}:${c.lon.toFixed(1)}`;
+        const key = `${normText(c.name)}:${c.lat.toFixed(1)}:${c.lon.toFixed(1)}`;
         if (seen.has(key)) continue;
         seen.add(key);
+        const ccSuffix = c.countryCode ? ` (${c.countryCode})` : "";
         scored.push({
           score: sc,
           item: {
-            label: c.name,
+            label: `${c.name}${ccSuffix}`,
             subtitle: `${c.isCapital ? "Capital city" : "City"} · ${c.lat.toFixed(2)}, ${c.lon.toFixed(2)}`,
             lat: c.lat,
             lon: c.lon,
@@ -204,7 +208,7 @@ export function searchOfflinePlaces(
       }
     }
     for (const co of worldMap.countries) {
-      const sc = scoreName(normText(co.name), false, false);
+      const sc = scoreName(normText(co.name), 0);
       if (sc > 0) {
         const key = `country:${co.name}`;
         if (seen.has(key)) continue;
@@ -224,7 +228,7 @@ export function searchOfflinePlaces(
     }
   } else {
     for (const c of REFERENCE_CITIES) {
-      const sc = scoreName(normText(c.name), true, true);
+      const sc = scoreName(normText(c.name), 18);
       if (sc > 0) {
         scored.push({
           score: sc,
@@ -235,6 +239,73 @@ export function searchOfflinePlaces(
             lon: c.lon,
             zoom: 11.5,
             kind: "city",
+          },
+        });
+      }
+    }
+  }
+
+  // Search global Freenet GLS2 index (~73k GeoNames municipalities, airports, ports) if loaded
+  if (globalIndex && globalIndex.length > 0) {
+    for (let i = 0; i < globalIndex.length; i++) {
+      const e = globalIndex[i];
+      const codeNorm = e.code ? e.code.toLowerCase() : "";
+      const isAirport = e.kind === GltPoiKind.Airport;
+      const isPort = e.kind === GltPoiKind.Port;
+      const sc = scoreName(e.normName, e.popTier * 1.4, isAirport ? codeNorm : "");
+      if (sc <= 0) continue;
+      const key = `${e.normName}:${e.lat.toFixed(1)}:${e.lon.toFixed(1)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const label =
+        isAirport && e.code
+          ? `✈ ${e.name} (${e.code})`
+          : isAirport
+            ? `✈ ${e.name}`
+            : isPort
+              ? `⚓ ${e.name}`
+              : e.code
+                ? `${e.name} (${e.code})`
+                : e.name;
+      const subtitle = isAirport
+        ? `Airport · ${e.lat.toFixed(2)}, ${e.lon.toFixed(2)}`
+        : isPort
+          ? `Port · ${e.lat.toFixed(2)}, ${e.lon.toFixed(2)}`
+          : `${e.kind === GltPoiKind.Capital ? "Capital" : e.kind === GltPoiKind.City ? "City" : "Town"} · ${e.lat.toFixed(2)}, ${e.lon.toFixed(2)}`;
+      scored.push({
+        score: sc,
+        item: {
+          label,
+          subtitle,
+          lat: e.lat,
+          lon: e.lon,
+          zoom: isAirport || isPort ? 12.2 : 11.8,
+          kind: isAirport ? "airport" : isPort ? "port" : "city",
+        },
+      });
+    }
+  } else if (loadedTiles && loadedTiles.length > 0) {
+    // Fallback while global search chunks are loading: search POIs inside already loaded HD tiles
+    for (const tile of loadedTiles) {
+      for (let i = 0; i < tile.pois.length; i++) {
+        const poi = tile.pois[i];
+        const norm = normText(poi.name);
+        const isAirport = poi.kind === GltPoiKind.Airport;
+        const isPort = poi.kind === GltPoiKind.Port;
+        const sc = scoreName(norm, poi.kind <= 1 ? 10 : 5, isAirport ? poi.code.toLowerCase() : "");
+        if (sc <= 0) continue;
+        const key = `${norm}:${poi.lat.toFixed(1)}:${poi.lon.toFixed(1)}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        scored.push({
+          score: sc,
+          item: {
+            label: isAirport && poi.code ? `✈ ${poi.name} (${poi.code})` : isPort ? `⚓ ${poi.name}` : poi.code ? `${poi.name} (${poi.code})` : poi.name,
+            subtitle: `${isAirport ? "Airport" : isPort ? "Port" : "Town (HD tile)"} · ${poi.lat.toFixed(2)}, ${poi.lon.toFixed(2)}`,
+            lat: poi.lat,
+            lon: poi.lon,
+            zoom: 12.0,
+            kind: isAirport ? "airport" : isPort ? "port" : "city",
           },
         });
       }

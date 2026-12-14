@@ -39,6 +39,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <button id="reset-view" title="Center map on active layer">⌂</button>
             <button type="button" id="btn-toggle-hubs" title="Toggle spatial Layer Hub Pins on map (auto-enabled when zoomed out <= z7)">🌐</button>
             <button type="button" id="btn-gps-open" title="Opt-in GPS Privacy (disabled by default)">⌖</button>
+            <button type="button" id="btn-toggle-hd-map" class="hd-btn hd-active" aria-pressed="true" title="HD Basemap Tiles from Freenet (10m roads, rail, urban areas, airports, 71k towns at z >= 6.5) — click to toggle">HD</button>
           </div>
           <button type="button" id="btn-search-this-area" class="search-area-btn" style="display:none;" title="Query Freenet LDI layers in this map area">
             🔍 Search this area
@@ -246,7 +247,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <summary>Technical Details &amp; Backup Reminder</summary>
             <div class="mono" style="line-height:1.6;">
               Engine: Freenet P2P (<code>freenet-stdlib 0.12.3</code>, <code>freenet-migrate 0.8.0</code>) · BLAKE3-only PoW (<code>target_q8</code>)<br/>
-              Basemap: Natural Earth 50m (Public Domain / CC0, packed offline, Zero-CDN)<br/>
+              Basemap (Zero-CDN): Tier A offline vector world (~4,500 cities) + Tier B on-demand Freenet HD tiles (highways, rail, urban areas, airports, ports &amp; ~71k municipalities). Data: Natural Earth 10m (Public Domain / CC0) &amp; GeoNames cities5000 (CC-BY 4.0).<br/>
               WASM components: 13 active Freenet contracts + user-delegate v0.4.0 · License: LGPL-3.0-or-later<br/>
               Migration: Use <strong>Export Seed</strong> + <strong>Export Workspace</strong> before switching devices.
             </div>

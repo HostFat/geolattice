@@ -12,8 +12,17 @@
 import { RoundedGpsReading } from "../geo/gps";
 import { CrossLayerMatch } from "../geo/spatialJoin";
 import { aggregateForZoom, CLUSTER_ZOOM_THRESHOLD, MapRenderItem } from "./aggregation";
+import { BasemapTileManager } from "./basemapTileLoader";
 import { OFFLINE_LANDMASSES, REFERENCE_CITIES } from "./basemapData";
-import { GlMapRing, GlWorldMap, loadOfflineWorldMap } from "./glmapLoader";
+import {
+  GlMapRing,
+  GltLineKind,
+  GltPoiKind,
+  GltPolyKind,
+  GlVectorTile,
+  GlWorldMap,
+  loadOfflineWorldMap,
+} from "./glmapLoader";
 import {
   clusterLayerHubs,
   formatHubLabel,
@@ -109,6 +118,7 @@ export class OfflineVectorMap {
   private gpsReading: RoundedGpsReading | null = null;
   private lastItems: MapRenderItem[] = [];
   private worldMap: GlWorldMap | null = null;
+  private tileManager: BasemapTileManager | null = null;
   private hoverCoord: Coord | null = null;
   private draftGeometry: PointGeometry | null = null;
   private layerHubs: LayerHubInput[] = [];
@@ -164,6 +174,11 @@ export class OfflineVectorMap {
 
   getWorldMap(): GlWorldMap | null {
     return this.worldMap;
+  }
+
+  setBasemapTileManager(mgr: BasemapTileManager | null): void {
+    this.tileManager = mgr;
+    this.render();
   }
 
   setDraftGeometry(draft: PointGeometry | null): void {
@@ -370,12 +385,22 @@ export class OfflineVectorMap {
       return true;
     };
 
-    // 3. Offline Real Vector Basemap (Natural Earth 50m) or coarse fallback
+    // 3. Offline Real Vector Basemap (Tier A GLM2 + Tier B HD Freenet GLT2 tiles)
+    const hdTiles: GlVectorTile[] = this.tileManager
+      ? this.tileManager.getVisibleTilesAndPrefetch(
+          rawMinLon,
+          visMinLat,
+          rawMaxLon,
+          visMaxLat,
+          this.vp.zoom
+        )
+      : [];
+
     if (this.worldMap) {
       const landFill = this.vp.zoom >= 9 ? "#15253b" : "#182b45";
       const borderStroke = this.vp.zoom >= 9 ? "#32527a" : "#3a5e8c";
 
-      // 3a. Countries (land fill + crisp coastlines/borders)
+      // 3a. Tier A Countries (land fill + crisp coastlines/borders)
       ctx.fillStyle = landFill;
       ctx.strokeStyle = borderStroke;
       ctx.lineWidth = this.vp.zoom >= 6 ? 1.1 : 0.85;
@@ -392,7 +417,37 @@ export class OfflineVectorMap {
         }
       }
 
-      // 3b. Major Lakes (inland water)
+      // 3a-ii. Tier A Major Urban Footprints (z4.5+)
+      if (this.vp.zoom >= 4.5 && this.worldMap.urbanAreas.length > 0) {
+        ctx.fillStyle = "rgba(56, 88, 128, 0.34)";
+        for (const lonOff of wrapOffsets) {
+          for (const u of this.worldMap.urbanAreas) {
+            if (this.vp.zoom < u.minZoom) continue;
+            if (!ringVisible(u.ring, lonOff)) continue;
+            this.drawRingPath(u.ring, w, h, lonOff, true);
+            ctx.fill();
+          }
+        }
+      }
+
+      // 3a-iii. Tier A Major Admin-1 Borders (z3.8+)
+      if (this.vp.zoom >= 3.8 && this.worldMap.admin1Borders.length > 0) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(74, 111, 158, 0.42)";
+        ctx.lineWidth = 0.7;
+        ctx.setLineDash([4, 3]);
+        for (const lonOff of wrapOffsets) {
+          for (const b of this.worldMap.admin1Borders) {
+            if (this.vp.zoom < b.minZoom) continue;
+            if (!ringVisible(b.ring, lonOff)) continue;
+            this.drawRingPath(b.ring, w, h, lonOff, false);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+
+      // 3b. Tier A Major Lakes (inland water)
       ctx.fillStyle = "#0b1a30";
       ctx.strokeStyle = "#2b4d78";
       ctx.lineWidth = 0.7;
@@ -405,7 +460,7 @@ export class OfflineVectorMap {
         }
       }
 
-      // 3c. Major Rivers (visible at z3+)
+      // 3c. Tier A Major Rivers (visible at z3+)
       if (this.vp.zoom >= 3.0) {
         ctx.strokeStyle = "rgba(56, 139, 214, 0.36)";
         ctx.lineWidth = this.vp.zoom >= 6 ? 1.2 : 0.8;
@@ -418,13 +473,290 @@ export class OfflineVectorMap {
         }
       }
 
-      // 4. Collision-free progressive labels (Cities + Country names)
+      // 3d. Tier B Freenet HD Vector Tiles (10m coastlines, urban footprints, Admin-1, roads, rail, rivers)
       const placed: LabelBox[] = [];
       const pad = 4;
 
-      // 4a. Cities first (higher priority at medium/high zoom)
+      if (hdTiles.length > 0) {
+        for (const tile of hdTiles) {
+          for (const lonOff of wrapOffsets) {
+            if (tile.maxLon + lonOff < rawMinLon || tile.minLon + lonOff > rawMaxLon) continue;
+            const [tx0, ty0] = this.project(tile.minLon, tile.maxLat, w, h, lonOff);
+            const [tx1, ty1] = this.project(tile.maxLon, tile.minLat, w, h, lonOff);
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(tx0 - 0.5, ty0 - 0.5, tx1 - tx0 + 1, ty1 - ty0 + 1);
+            ctx.clip();
+
+            // Repaint clean ocean inside HD tile so 10m coastline replaces coarser Tier A cleanly
+            ctx.fillStyle = oceanGrad;
+            ctx.fillRect(tx0 - 1, ty0 - 1, tx1 - tx0 + 2, ty1 - ty0 + 2);
+
+            // 10m Land polygons
+            ctx.fillStyle = landFill;
+            ctx.strokeStyle = borderStroke;
+            ctx.lineWidth = this.vp.zoom >= 9 ? 1.15 : 0.95;
+            ctx.lineJoin = "round";
+            for (let i = 0; i < tile.polys.length; i++) {
+              const p = tile.polys[i];
+              if (p.kind !== GltPolyKind.Land10m) continue;
+              if (!ringVisible(p.ring, lonOff)) continue;
+              this.drawRingPath(p.ring, w, h, lonOff, true);
+              ctx.fill();
+              ctx.stroke();
+            }
+
+            // 10m Urban Areas (distinct metropolitan footprint tint)
+            ctx.fillStyle = "rgba(62, 98, 142, 0.36)";
+            ctx.strokeStyle = "rgba(96, 142, 196, 0.28)";
+            ctx.lineWidth = 0.6;
+            for (let i = 0; i < tile.polys.length; i++) {
+              const p = tile.polys[i];
+              if (p.kind !== GltPolyKind.UrbanArea || this.vp.zoom < p.minZoom) continue;
+              if (!ringVisible(p.ring, lonOff)) continue;
+              this.drawRingPath(p.ring, w, h, lonOff, true);
+              ctx.fill();
+              ctx.stroke();
+            }
+
+            // Future Tier C Parks (if present in tile)
+            ctx.fillStyle = "rgba(22, 101, 74, 0.35)";
+            for (let i = 0; i < tile.polys.length; i++) {
+              const p = tile.polys[i];
+              if (p.kind !== GltPolyKind.Park || this.vp.zoom < p.minZoom) continue;
+              if (!ringVisible(p.ring, lonOff)) continue;
+              this.drawRingPath(p.ring, w, h, lonOff, true);
+              ctx.fill();
+            }
+
+            // 10m Lakes
+            ctx.fillStyle = "#0a192e";
+            ctx.strokeStyle = "#2d5585";
+            ctx.lineWidth = 0.75;
+            for (let i = 0; i < tile.polys.length; i++) {
+              const p = tile.polys[i];
+              if (p.kind !== GltPolyKind.Lake || this.vp.zoom < p.minZoom) continue;
+              if (!ringVisible(p.ring, lonOff)) continue;
+              this.drawRingPath(p.ring, w, h, lonOff, true);
+              ctx.fill();
+              ctx.stroke();
+            }
+
+            // Admin-1 regional / provincial borders
+            ctx.strokeStyle = "rgba(88, 130, 184, 0.52)";
+            ctx.lineWidth = 0.85;
+            ctx.setLineDash([5, 3]);
+            for (let i = 0; i < tile.lines.length; i++) {
+              const ln = tile.lines[i];
+              if (ln.kind !== GltLineKind.Admin1Border || this.vp.zoom < ln.minZoom) continue;
+              if (!ringVisible(ln.ring, lonOff)) continue;
+              this.drawRingPath(ln.ring, w, h, lonOff, false);
+              ctx.stroke();
+            }
+            ctx.setLineDash([]);
+
+            // 10m Rivers
+            ctx.strokeStyle = "rgba(56, 152, 226, 0.45)";
+            ctx.lineWidth = this.vp.zoom >= 9 ? 1.35 : 1.0;
+            for (let i = 0; i < tile.lines.length; i++) {
+              const ln = tile.lines[i];
+              if (ln.kind !== GltLineKind.River || this.vp.zoom < ln.minZoom) continue;
+              if (!ringVisible(ln.ring, lonOff)) continue;
+              this.drawRingPath(ln.ring, w, h, lonOff, false);
+              ctx.stroke();
+            }
+
+            // Railroads (dashed steel track)
+            if (this.vp.zoom >= 7.2) {
+              ctx.strokeStyle = "rgba(148, 163, 184, 0.42)";
+              ctx.lineWidth = this.vp.zoom >= 10 ? 1.2 : 0.85;
+              ctx.setLineDash([4, 4]);
+              for (let i = 0; i < tile.lines.length; i++) {
+                const ln = tile.lines[i];
+                if (ln.kind !== GltLineKind.Railroad || this.vp.zoom < ln.minZoom) continue;
+                if (!ringVisible(ln.ring, lonOff)) continue;
+                this.drawRingPath(ln.ring, w, h, lonOff, false);
+                ctx.stroke();
+              }
+              ctx.setLineDash([]);
+            }
+
+            // Secondary & residential roads
+            if (this.vp.zoom >= 8.2) {
+              ctx.strokeStyle = "rgba(100, 130, 168, 0.48)";
+              ctx.lineWidth = this.vp.zoom >= 11 ? 1.2 : 0.85;
+              for (let i = 0; i < tile.lines.length; i++) {
+                const ln = tile.lines[i];
+                if (
+                  (ln.kind !== GltLineKind.SecondaryRoad && ln.kind !== GltLineKind.ResidentialRoad) ||
+                  this.vp.zoom < ln.minZoom
+                )
+                  continue;
+                if (!ringVisible(ln.ring, lonOff)) continue;
+                this.drawRingPath(ln.ring, w, h, lonOff, false);
+                ctx.stroke();
+              }
+            }
+
+            // Primary highways
+            if (this.vp.zoom >= 7.2) {
+              ctx.strokeStyle = "rgba(196, 154, 88, 0.62)";
+              ctx.lineWidth = this.vp.zoom >= 10 ? 1.65 : 1.1;
+              for (let i = 0; i < tile.lines.length; i++) {
+                const ln = tile.lines[i];
+                if (ln.kind !== GltLineKind.PrimaryRoad || this.vp.zoom < ln.minZoom) continue;
+                if (!ringVisible(ln.ring, lonOff)) continue;
+                this.drawRingPath(ln.ring, w, h, lonOff, false);
+                ctx.stroke();
+              }
+            }
+
+            // Motorways / Major Highways (dark casing + warm amber core)
+            ctx.lineCap = "round";
+            for (let i = 0; i < tile.lines.length; i++) {
+              const ln = tile.lines[i];
+              if (ln.kind !== GltLineKind.Motorway || this.vp.zoom < ln.minZoom) continue;
+              if (!ringVisible(ln.ring, lonOff)) continue;
+              this.drawRingPath(ln.ring, w, h, lonOff, false);
+              ctx.strokeStyle = "rgba(10, 18, 32, 0.72)";
+              ctx.lineWidth = this.vp.zoom >= 10 ? 3.4 : 2.3;
+              ctx.stroke();
+              ctx.strokeStyle = "rgba(232, 168, 68, 0.84)";
+              ctx.lineWidth = this.vp.zoom >= 10 ? 1.8 : 1.25;
+              ctx.stroke();
+            }
+
+            ctx.restore();
+          }
+        }
+      }
+
+      // 4. Collision-free progressive labels (HD POIs + Cities + Highway shields + Country names)
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
+
+      // 4a-i. Tier B HD POIs (Capitals, Cities, Airports, Ports, GeoNames cities5000 municipalities)
+      if (hdTiles.length > 0) {
+        for (const tile of hdTiles) {
+          for (let i = 0; i < tile.pois.length; i++) {
+            const poi = tile.pois[i];
+            if (this.vp.zoom < poi.minZoom) continue;
+            if (poi.lat < visMinLat || poi.lat > visMaxLat) continue;
+            for (const lonOff of wrapOffsets) {
+              const [sx, sy] = this.project(poi.lon, poi.lat, w, h, lonOff);
+              if (sx < 16 || sx > w - 60 || sy < 40 || sy > h - 90) continue;
+
+              const isCap = poi.kind === GltPoiKind.Capital;
+              const isAirport = poi.kind === GltPoiKind.Airport;
+              const isPort = poi.kind === GltPoiKind.Port;
+              const isMajor = poi.kind === GltPoiKind.City;
+
+              const labelText =
+                isAirport && poi.code
+                  ? `✈ ${poi.code}`
+                  : isAirport
+                    ? `✈ ${poi.name}`
+                    : isPort
+                      ? `⚓ ${poi.name}`
+                      : poi.name;
+
+              ctx.font = isCap
+                ? "600 11.5px system-ui, -apple-system, sans-serif"
+                : isMajor
+                  ? "600 10.5px system-ui, -apple-system, sans-serif"
+                  : isAirport || isPort
+                    ? "600 10px system-ui, -apple-system, sans-serif"
+                    : "10px system-ui, -apple-system, sans-serif";
+              const tw = ctx.measureText(labelText).width;
+              const box: LabelBox = {
+                x1: sx - 4 - pad,
+                y1: sy - 7 - pad,
+                x2: sx + 7 + tw + pad,
+                y2: sy + 7 + pad,
+              };
+              if (collides(placed, box)) continue;
+              placed.push(box);
+
+              if (isAirport) {
+                ctx.fillStyle = "#38bdf8";
+                ctx.fillText(labelText, sx - 2, sy);
+              } else if (isPort) {
+                ctx.fillStyle = "#5eead4";
+                ctx.fillText(labelText, sx - 2, sy);
+              } else if (isCap) {
+                ctx.fillStyle = "#f1f5f9";
+                ctx.strokeStyle = "#0b1526";
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.arc(sx, sy, 2.9, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+                ctx.fillStyle = "#e2e8f0";
+                ctx.fillText(labelText, sx + 6, sy);
+              } else if (isMajor) {
+                ctx.fillStyle = "#94a3b8";
+                ctx.beginPath();
+                ctx.arc(sx, sy, 2.1, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = "#cbd5e1";
+                ctx.fillText(labelText, sx + 5.5, sy);
+              } else {
+                ctx.fillStyle = "#64748b";
+                ctx.beginPath();
+                ctx.arc(sx, sy, 1.6, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = "rgba(186, 204, 226, 0.85)";
+                ctx.fillText(labelText, sx + 5, sy);
+              }
+            }
+          }
+        }
+
+        // 4a-ii. Subtle highway route shield pills at z >= 8.2 (collision-free)
+        if (this.vp.zoom >= 8.2) {
+          ctx.font = "700 9px ui-monospace, SFMono-Regular, monospace";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          const seenRefs = new Set<string>();
+          for (const tile of hdTiles) {
+            for (let i = 0; i < tile.lines.length; i++) {
+              const ln = tile.lines[i];
+              if (ln.kind !== GltLineKind.Motorway || !ln.name || seenRefs.has(ln.name)) continue;
+              const c = ln.ring.coords;
+              if (c.length < 4) continue;
+              const midIdx = Math.floor(c.length / 4) * 2;
+              const mlon = c[midIdx];
+              const mlat = c[midIdx + 1];
+              if (mlat < visMinLat || mlat > visMaxLat) continue;
+              const [sx, sy] = this.project(mlon, mlat, w, h, 0);
+              if (sx < 36 || sx > w - 60 || sy < 44 || sy > h - 94) continue;
+              const tw = ctx.measureText(ln.name).width;
+              const pw = tw + 8;
+              const box: LabelBox = {
+                x1: sx - pw / 2 - 4,
+                y1: sy - 8,
+                x2: sx + pw / 2 + 4,
+                y2: sy + 8,
+              };
+              if (collides(placed, box)) continue;
+              placed.push(box);
+              seenRefs.add(ln.name);
+              ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
+              ctx.strokeStyle = "rgba(232, 168, 68, 0.72)";
+              ctx.lineWidth = 1;
+              ctx.beginPath();
+              ctx.roundRect(sx - pw / 2, sy - 6.5, pw, 13, 3);
+              ctx.fill();
+              ctx.stroke();
+              ctx.fillStyle = "#fde68a";
+              ctx.fillText(ln.name, sx, sy + 0.5);
+            }
+          }
+          ctx.textAlign = "left";
+        }
+      }
+
+      // 4a-iii. Tier A Cities (fills areas without HD tiles loaded yet)
       for (const city of this.worldMap.cities) {
         if (this.vp.zoom < city.minZoom) continue;
         if (city.lat < visMinLat || city.lat > visMaxLat) continue;
@@ -1046,7 +1378,15 @@ export class OfflineVectorMap {
     const zoomStr = `z${this.vp.zoom.toFixed(1)}`;
     const coordFull = `${cLat.toFixed(3)}°, ${cLon.toFixed(3)}°`;
     const coordCompact = `${cLat.toFixed(2)}°, ${cLon.toFixed(2)}°`;
-    const mapSource = this.worldMap ? "NE 50m Offline" : "Offline Coarse";
+    const hdStatus = this.tileManager?.getStatus();
+    const mapSource =
+      hdStatus && hdStatus.visibleLoaded > 0
+        ? "NE 10m HD"
+        : hdStatus && hdStatus.loadingCount > 0
+          ? "HD loading…"
+          : this.worldMap
+            ? "Offline Vector"
+            : "Offline Coarse";
 
     ctx.font = isNarrow
       ? "10.5px ui-monospace, SFMono-Regular, monospace"

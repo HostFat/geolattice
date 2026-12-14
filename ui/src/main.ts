@@ -28,6 +28,7 @@ import {
 } from "./geo/geoExchange";
 import { computeCrossLayerJoin } from "./geo/spatialJoin";
 import { OfflinePlaceResult, searchOfflinePlaces } from "./geo/placeSearch";
+import { BasemapTileManager } from "./map/basemapTileLoader";
 import {
   buildPointHistoryTimeline,
   computeLayerTemporalDiff,
@@ -188,6 +189,7 @@ async function bootstrap(): Promise<void> {
   const btnSearchThisArea = document.getElementById("btn-search-this-area") as HTMLButtonElement;
   const btnToggleHubs = document.getElementById("btn-toggle-hubs") as HTMLButtonElement;
   const btnGpsOpen = document.getElementById("btn-gps-open") as HTMLButtonElement;
+  const btnToggleHdMap = document.getElementById("btn-toggle-hd-map") as HTMLButtonElement | null;
   const gpsModal = document.getElementById("gps-modal") as HTMLElement;
   const btnGpsClose = document.getElementById("btn-gps-close") as HTMLButtonElement;
   const btnGpsConfirm = document.getElementById("btn-gps-confirm") as HTMLButtonElement;
@@ -2401,10 +2403,38 @@ async function bootstrap(): Promise<void> {
     shareModal.style.display = "none";
     document.getElementById("btn-freenet-put-layer")?.click();
   });
-  // Offline Place & Coordinate Search (650 cities + 239 countries + pasted lat,lon / OSM / Google Maps URLs)
+  // Offline Place & Coordinate Search (Tier A ~4,500 cities + 246 countries + lazy Freenet Tier B ~73k GeoNames municipalities/airports/ports)
   const placeSearchInput = document.getElementById("place-search-input") as HTMLInputElement | null;
   const placeSearchResultsEl = document.getElementById("place-search-results") as HTMLElement | null;
   let lastPlaceResults: OfflinePlaceResult[] = [];
+
+  const basemapTiles = new BasemapTileManager({
+    onUpdate: () => {
+      map.render();
+      if (btnToggleHdMap) {
+        const st = basemapTiles.getStatus();
+        btnToggleHdMap.classList.toggle("hd-active", st.enabled);
+        btnToggleHdMap.setAttribute("aria-pressed", st.enabled ? "true" : "false");
+        btnToggleHdMap.title = st.enabled
+          ? `HD Basemap ON (${st.loadedCount} Freenet tile(s) cached, ${st.visibleLoaded}/${st.visibleTotal} visible) — click to turn OFF`
+          : "HD Basemap OFF (using lightweight offline Tier A) — click to turn ON";
+      }
+    },
+    onSearchReady: () => {
+      if (placeSearchInput && placeSearchInput.value.trim().length >= 2) {
+        renderPlaceSearchSuggestions(placeSearchInput.value);
+      }
+    },
+  });
+  map.setBasemapTileManager(basemapTiles);
+
+  btnToggleHdMap?.addEventListener("click", () => {
+    basemapTiles.setEnabled(!basemapTiles.isEnabled());
+    const on = basemapTiles.isEnabled();
+    vitalityStatus.textContent = on
+      ? "HD Basemap (Freenet Tier B tiles) enabled for zoom >= 6.5."
+      : "HD Basemap disabled — using lightweight offline Tier A vector map.";
+  });
 
   function jumpToOfflinePlace(place: OfflinePlaceResult): void {
     map.setViewport({ centerLat: place.lat, centerLon: place.lon, zoom: place.zoom });
@@ -2417,21 +2447,40 @@ async function bootstrap(): Promise<void> {
 
   function renderPlaceSearchSuggestions(raw: string): void {
     if (!placeSearchResultsEl) return;
-    lastPlaceResults = searchOfflinePlaces(raw, map.getWorldMap(), 8);
+    if (raw.trim().length >= 2 && basemapTiles.getGlobalSearchState() === "idle") {
+      void basemapTiles.ensureGlobalSearchIndexLoaded();
+    }
+    lastPlaceResults = searchOfflinePlaces(
+      raw,
+      map.getWorldMap(),
+      8,
+      basemapTiles.getGlobalSearchEntries(),
+      basemapTiles.getLoadedTiles()
+    );
     if (lastPlaceResults.length === 0) {
+      if (raw.trim().length >= 2 && basemapTiles.getGlobalSearchState() === "loading") {
+        placeSearchResultsEl.innerHTML = `<div class="place-search-item"><span class="mono">Loading 73k global towns index from Freenet…</span></div>`;
+        placeSearchResultsEl.style.display = "block";
+        return;
+      }
       placeSearchResultsEl.style.display = "none";
       placeSearchResultsEl.innerHTML = "";
       return;
     }
     const escP = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    placeSearchResultsEl.innerHTML = lastPlaceResults
-      .map(
-        (r, i) => `<button type="button" class="place-search-item" data-place-idx="${i}">
+    const loadingHint =
+      basemapTiles.getGlobalSearchState() === "loading"
+        ? `<div class="place-search-item" style="pointer-events:none;opacity:0.75;"><span class="mono">Loading full 73k global towns index from Freenet…</span></div>`
+        : "";
+    placeSearchResultsEl.innerHTML =
+      lastPlaceResults
+        .map(
+          (r, i) => `<button type="button" class="place-search-item" data-place-idx="${i}">
           <strong>${escP(r.label)}</strong>
           <span class="mono">${escP(r.subtitle)}</span>
         </button>`
-      )
-      .join("");
+        )
+        .join("") + loadingHint;
     placeSearchResultsEl.style.display = "block";
     placeSearchResultsEl.querySelectorAll<HTMLButtonElement>("button[data-place-idx]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -2445,7 +2494,13 @@ async function bootstrap(): Promise<void> {
   placeSearchInput?.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter") {
       ev.preventDefault();
-      const results = searchOfflinePlaces(placeSearchInput.value, map.getWorldMap(), 1);
+      const results = searchOfflinePlaces(
+        placeSearchInput.value,
+        map.getWorldMap(),
+        1,
+        basemapTiles.getGlobalSearchEntries(),
+        basemapTiles.getLoadedTiles()
+      );
       if (results[0]) jumpToOfflinePlace(results[0]);
     } else if (ev.key === "Escape" && placeSearchResultsEl) {
       placeSearchResultsEl.style.display = "none";
@@ -2453,7 +2508,13 @@ async function bootstrap(): Promise<void> {
   });
   document.getElementById("btn-place-search-go")?.addEventListener("click", () => {
     if (!placeSearchInput) return;
-    const results = searchOfflinePlaces(placeSearchInput.value, map.getWorldMap(), 1);
+    const results = searchOfflinePlaces(
+      placeSearchInput.value,
+      map.getWorldMap(),
+      1,
+      basemapTiles.getGlobalSearchEntries(),
+      basemapTiles.getLoadedTiles()
+    );
     if (results[0]) {
       jumpToOfflinePlace(results[0]);
     } else {
@@ -5031,6 +5092,12 @@ async function bootstrap(): Promise<void> {
       }
 
       freenetSyncStatus.textContent = `Live WS + user-delegate v0.4 verified (pk:${init.publicKeyHex.slice(0, 12)}…) · BLAKE3 OK${restoredNote}${ldiNote}`;
+
+      // Activate on-demand Freenet Tier B HD basemap tiles & lazy 73k global search index
+      basemapTiles.setFetcher((blake3Hex, contractId) =>
+        freenetWs ? freenetWs.fetchImmutablePublicChunk(blake3Hex, contractId) : Promise.resolve(null)
+      );
+      map.render();
 
       // If opened via a shared deep link (?l=... or #l=...), resolve it from Freenet LDI / ShardManifest now!
       if (pendingDeepLink) {

@@ -131,7 +131,7 @@ describe("Phase 8 — ModFilter, 1-Click Fork, OwnerCanary, PoW Report & Fail-So
 
     // 8. Natural Earth 50m binary offline basemap decoder
     const glmapBuf = await readFile(resolve(process.cwd(), "public/world-ne50m.glmap"));
-    const world = decodeGlMap(
+    const world = await decodeGlMap(
       glmapBuf.buffer.slice(glmapBuf.byteOffset, glmapBuf.byteOffset + glmapBuf.byteLength)
     );
     expect(world.countries.length).toBeGreaterThan(200);

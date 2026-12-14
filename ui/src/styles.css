@@ -614,6 +614,18 @@ button.fav-active {
   color: var(--emerald);
 }
 
+.zoom-controls button.hd-btn {
+  font-size: 11px;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+}
+
+.zoom-controls button.hd-btn.hd-active {
+  background: rgba(245, 158, 11, 0.2);
+  border-color: rgba(245, 158, 11, 0.7);
+  color: #fde68a;
+}
+
 .node-status-btn {
   cursor: pointer;
 }
