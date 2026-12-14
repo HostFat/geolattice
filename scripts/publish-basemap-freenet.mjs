@@ -165,11 +165,20 @@ async function publishImmutableChunk(label, filePath, expectedHash, expectedCid)
   if (putReq.contract_id !== expectedCid) {
     throw new Error(`ContractId mismatch on ${label}: got ${putReq.contract_id}, expected ${expectedCid}`);
   }
-  await sendAndWait(
-    putReq.frame_hex,
-    (m) => m.kind === "put_response" && m.contract_id === expectedCid,
-    25_000
-  );
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      await sendAndWait(
+        putReq.frame_hex,
+        (m) => m.kind === "put_response" && m.contract_id === expectedCid,
+        60_000
+      );
+      return { status: "put", bytes: data.length };
+    } catch (err) {
+      if (attempt === 3) throw err;
+      console.log(`[publish-basemap]   retry ${attempt}/2 for ${label} after: ${err.message}`);
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
   return { status: "put", bytes: data.length };
 }
 
