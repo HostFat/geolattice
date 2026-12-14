@@ -163,7 +163,7 @@ describe("Scalable Layer Explorer & Delegate Split (#30)", () => {
     const parisCluster = clusters.find((c) => c.layers.length === 1);
     expect(londonCluster?.hasActive).toBe(true);
     expect(londonCluster?.hasHeavy).toBe(true);
-    expect(formatHubLabel(londonCluster!)).toBe("London · 2 layers");
-    expect(formatHubLabel(parisCluster!)).toBe("Paris");
+    expect(formatHubLabel(londonCluster!)).toBe("London · 2 layers · 0 pts");
+    expect(formatHubLabel(parisCluster!)).toBe("Paris · 0 pts");
   });
 });

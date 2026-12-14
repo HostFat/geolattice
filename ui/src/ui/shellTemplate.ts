@@ -18,7 +18,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
 
       <div class="left-overlay">
         <div class="topbar">
-          <span id="brand-title" class="brand">GeoLattice</span>
+          <button type="button" id="brand-title" class="brand brand-btn" title="About GeoLattice — Censorship-Resistant Maps on Freenet">GeoLattice</button>
           <button type="button" id="btn-layer-explorer" class="layer-picker-btn" title="Open Layer Explorer">
             <span class="layer-picker-pin">📍</span>
             <span id="layer-picker-label" class="layer-picker-label">Loading layers…</span>
@@ -225,24 +225,32 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
       </div>
 
       <div id="about-modal" class="modal-backdrop">
-        <div class="card modal-card" style="max-width:520px;">
+        <div class="card modal-card about-modal-card" style="max-width:540px;">
           <div class="row">
-            <h3 id="about-title" style="margin:0;">GeoLattice — Zero Global Creator Power</h3>
+            <h3 id="about-title" style="margin:0;">GeoLattice — Censorship-Resistant Maps on Freenet</h3>
             <button id="btn-about-close">Close ✕</button>
           </div>
-          <p class="muted" style="margin:6px 0;">
-            Decentralized geospatial annotation app on Freenet (<code>freenet-stdlib 0.12.3</code>, <code>freenet-migrate 0.8.0</code>).
-            Zero CDN, vendored Natural Earth 50m offline world basemap, BLAKE3-only PoW (<code>target_q8</code>), opt-in hybrid PQ EXIF encryption (<code>ML-KEM-768 + X25519 + XChaCha20-Poly1305</code>).
-          </p>
           <div class="denylist-box note" style="margin:8px 0;">
-            <strong>Zero Global Creator Power (Fora-inspired):</strong> There is <strong>no global admin key and no global creator denylist</strong>. Media safety is enforced per-layer by each Layer Owner &amp; delegated Safety Mods (<strong>physical media retirement</strong> + <strong>Presidio Epochs</strong> auto-quarantine/freeze), user-chosen <strong>Community Mod Overlays</strong> (redactions, notes, opt-in blocklists), and ownerless 72h <strong>PowSignal</strong> (<code>Deboost/Defend</code>). Releases support <strong>immutable burn-key containers</strong> &amp; 1-click mirrors.
+            <strong>Censorship-Resistant on Freenet P2P:</strong> The app creator holds no global key and cannot touch your layer. A layer's owner can hide points via ModFilter or physically retire media, but cannot erase the layer — and you can always disable their filter or 1-click Fork the layer.
           </div>
-          <div class="mono" style="line-height:1.6;">
-            License: LGPL-3.0-or-later<br/>
-            Basemap: Natural Earth 50m (Public Domain / CC0, packed offline)<br/>
-            WASM components: 13 active Freenet contracts + user-delegate v0.4.0<br/>
-            Migration: Use <strong>Export Seed</strong> + <strong>Export Workspace</strong> before migrating devices.
+          <div style="font-size:12px;line-height:1.5;margin:6px 0;">
+            <strong>What you can add &amp; do:</strong>
+            <ul class="about-list">
+              <li><strong>Layers &amp; Geometries:</strong> Publish <strong>Points</strong>, directed/undirected <strong>Lines/Routes</strong>, and freeform <strong>Polygons</strong> (3–256 vertices) in <strong>Light</strong> (≤ 4 KiB points, ≤ 512 KiB media) or <strong>Heavy</strong> layers (≤ 64 KiB dossiers, revisions, audio transcripts, ≤ 24 MiB multi-chunk PDFs/audio/60s video).</li>
+              <li><strong>Verifiable Evidence &amp; Privacy:</strong> Automatic EXIF/GPS stripping before upload, built-in <strong>C2PA Content Credentials</strong> inspection, and opt-in post-quantum <strong>PQ-EXIF</strong> encryption (<code>ML-KEM-768 + X25519</code>).</li>
+              <li><strong>Time Machine, Temporal Diff &amp; 2-Click Cross-Join:</strong> Replay history, compare <em>before vs after</em> on pins &amp; layers, follow clickable <strong>DAG</strong> chains, and cross any two layers (<code>⊕ Cross</code>) to spot spatial overlaps.</li>
+              <li><strong>Community Verification &amp; Open Formats:</strong> Sign PoW votes (<code>Still Valid</code>, <code>Countersign</code>, <code>Dispute</code>, <code>Defend/Deboost</code>), share Freenet links + offline QR codes, search places offline, and import/export <strong>GeoJSON</strong>, <strong>KML</strong> (Google My Maps / Google Earth) and <strong>GPX</strong> (OsmAnd / Organic Maps / Garmin).</li>
+            </ul>
           </div>
+          <details class="collapsible-section" style="margin-top:6px;">
+            <summary>Technical Details &amp; Backup Reminder</summary>
+            <div class="mono" style="line-height:1.6;">
+              Engine: Freenet P2P (<code>freenet-stdlib 0.12.3</code>, <code>freenet-migrate 0.8.0</code>) · BLAKE3-only PoW (<code>target_q8</code>)<br/>
+              Basemap: Natural Earth 50m (Public Domain / CC0, packed offline, Zero-CDN)<br/>
+              WASM components: 13 active Freenet contracts + user-delegate v0.4.0 · License: LGPL-3.0-or-later<br/>
+              Migration: Use <strong>Export Seed</strong> + <strong>Export Workspace</strong> before switching devices.
+            </div>
+          </details>
         </div>
       </div>
 
@@ -323,16 +331,35 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               </div>
             </details>
             <details class="collapsible-section" id="layer-signals-details" open>
-              <summary>Community Signals &amp; GeoJSON / GPX</summary>
+              <summary>Signals, Cross-Join &amp; Map Export (KML / GPX / GeoJSON)</summary>
               <div class="row">
-                <button id="btn-signal-deboost">Deboost (72h PoW)</button>
-                <button id="btn-signal-defend">Defend (72h PoW)</button>
-                <button id="btn-export-snapshot" title="Download portable JSON snapshot">JSON ↓</button>
+                <button id="btn-signal-deboost" title="72h PoW community deboost signal">Deboost (72h)</button>
+                <button id="btn-signal-defend" title="72h PoW community defend signal">Defend (72h)</button>
+                <button id="btn-export-snapshot" title="Download portable GeoLattice JSON snapshot">JSON ↓</button>
               </div>
-              <div class="row" style="margin-bottom:2px;">
-                <button type="button" id="btn-export-geojson" title="Export active layer as standard RFC 7946 GeoJSON">GeoJSON ↓</button>
-                <button type="button" id="btn-import-geo" title="Import GeoJSON or GPX track/waypoints into composer or layer">Import GPX/GeoJSON ↑</button>
-                <input type="file" id="import-geo-file" accept=".geojson,.json,.gpx,application/geo+json,application/gpx+xml" style="display:none;" />
+              <div class="row" style="margin-bottom:4px;">
+                <button type="button" id="btn-export-geojson" title="Export active layer as RFC 7946 GeoJSON (QGIS / uMap)">GeoJSON ↓</button>
+                <button type="button" id="btn-export-kml" title="Export active layer as KML 2.2 (Google My Maps / Google Earth / Organic Maps)">KML ↓</button>
+                <button type="button" id="btn-export-gpx" title="Export active layer as GPX 1.1 (OsmAnd / Organic Maps / Garmin)">GPX ↓</button>
+              </div>
+              <div class="row" style="margin-bottom:4px;">
+                <button type="button" id="btn-import-geo" title="Import GeoJSON, KML (Google My Maps/Earth), or GPX tracks/waypoints">Import GeoJSON / KML / GPX ↑</button>
+                <input type="file" id="import-geo-file" accept=".geojson,.json,.kml,.gpx,application/geo+json,application/vnd.google-earth.kml+xml,application/gpx+xml" style="display:none;" />
+              </div>
+              <div id="cross-join-box" class="cross-join-box" style="margin-top:4px;">
+                <div class="row" style="margin-bottom:4px;">
+                  <select id="cross-layer-select" title="Pick a second layer to cross/overlay spatially onto the active layer" style="font-size:11px;">
+                    <option value="">⊕ Cross with 2nd layer…</option>
+                  </select>
+                  <select id="cross-radius-select" title="Spatial overlap radius" style="flex:0 0 74px;font-size:11px;">
+                    <option value="100">100 m</option>
+                    <option value="500" selected>500 m</option>
+                    <option value="2000">2 km</option>
+                    <option value="10000">10 km</option>
+                  </select>
+                  <button type="button" id="btn-cross-clear" style="display:none;" title="Clear crossed layer overlay">✕</button>
+                </div>
+                <div id="cross-join-results" class="mono" style="display:none;"></div>
               </div>
             </details>
             <div id="vitality-status" class="mono" style="margin-top:4px;">Completed layers stay discoverable via Evergreen PoW votes.</div>
@@ -440,7 +467,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             </div>
             <div id="freenet-identity-status" class="mono" style="margin-bottom:6px;">Identity: offline preview</div>
             <div class="row">
-              <button id="btn-freenet-put-layer" class="primary">Publish Layer (PUT)</button>
+              <button id="btn-freenet-put-layer" class="primary">Publish Layer</button>
               <button id="btn-freenet-register-del">Sync Delegate</button>
             </div>
             <details class="collapsible-section" id="freenet-advanced-details" open>
@@ -517,8 +544,8 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             </div>
             <div id="presidio-badge" class="pill" style="margin-bottom:6px;">Presidio: —</div>
             <div class="row">
-              <button id="btn-presidio-advance" class="primary">Advance Presidio Epoch</button>
-              <button id="btn-raid-mode">Raid Mode (+2 bits)</button>
+              <button id="btn-presidio-advance" class="primary">Presidio Epoch</button>
+              <button id="btn-raid-mode">Raid Mode (+2b)</button>
             </div>
             <div id="presidio-status" class="mono">Auto-quarantines &amp; freezes unmonitored media uploads.</div>
           </section>
@@ -568,8 +595,8 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               <input type="text" id="fork-name" placeholder="Fork name (optional)" />
             </div>
             <div class="row">
-              <button id="btn-soft-fork">Soft Fork (ModFilter)</button>
-              <button id="btn-hard-fork" class="primary">Hard Fork (capture tips)</button>
+              <button id="btn-soft-fork">Soft Fork</button>
+              <button id="btn-hard-fork" class="primary">Hard Fork (tips)</button>
             </div>
             <div class="row">
               <button id="btn-publish-fork-notice" title="Announce this published Hard Fork to the parent layer's deterministic JoinContract">Publish ForkNotice (On-Chain)</button>
@@ -628,6 +655,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
           ${helpIconHtml("time-machine")}
           <button id="tm-play" title="Play timeline">▶</button>
           <input id="tm-slider" type="range" min="${demoNowTs - 90 * DAY}" max="${maxSlider}" step="${DAY}" value="${maxSlider}" />
+          <button type="button" id="btn-tm-compare" class="tm-compare-btn" title="Temporal Diff: lock current date as Date A, then slide to Date B to highlight added (+), updated (~), and hidden (-) features">⇄ Diff</button>
         </div>
         <div class="tm-row-meta">
           <label style="white-space:nowrap;display:flex;align-items:center;gap:5px;">

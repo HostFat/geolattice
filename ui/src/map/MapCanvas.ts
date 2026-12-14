@@ -10,6 +10,7 @@
  */
 
 import { RoundedGpsReading } from "../geo/gps";
+import { CrossLayerMatch } from "../geo/spatialJoin";
 import { aggregateForZoom, CLUSTER_ZOOM_THRESHOLD, MapRenderItem } from "./aggregation";
 import { OFFLINE_LANDMASSES, REFERENCE_CITIES } from "./basemapData";
 import { GlMapRing, GlWorldMap, loadOfflineWorldMap } from "./glmapLoader";
@@ -114,6 +115,16 @@ export class OfflineVectorMap {
   private forceShowLayerHubs = false;
   private suppressLayerHubs = false;
   private lastHubClusters: LayerHubCluster[] = [];
+  private temporalDiffOverlay: {
+    addedIds: Set<string>;
+    updatedIds: Set<string>;
+    removedPoints: CivicPoint[];
+  } | null = null;
+  private crossLayerOverlay: {
+    layerName: string;
+    points: CivicPoint[];
+    matches: CrossLayerMatch[];
+  } | null = null;
 
   private dragging = false;
   private dragMoved = false;
@@ -158,6 +169,20 @@ export class OfflineVectorMap {
   setDraftGeometry(draft: PointGeometry | null): void {
     this.draftGeometry = draft;
     this.suppressLayerHubs = Boolean(draft && (draft.kind === "LineString" || draft.kind === "Polygon"));
+    this.render();
+  }
+
+  setTemporalDiffHighlight(
+    diff: { addedIds: Set<string>; updatedIds: Set<string>; removedPoints: CivicPoint[] } | null
+  ): void {
+    this.temporalDiffOverlay = diff;
+    this.render();
+  }
+
+  setCrossLayerOverlay(
+    overlay: { layerName: string; points: CivicPoint[]; matches: CrossLayerMatch[] } | null
+  ): void {
+    this.crossLayerOverlay = overlay;
     this.render();
   }
 
@@ -638,6 +663,26 @@ export class OfflineVectorMap {
       }
 
       const [mx, my] = this.project(item.centroid.lon, item.centroid.lat, w, h);
+
+      // Temporal Diff Compare A vs B highlight rings (+ emerald added, ~ amber updated)
+      if (this.temporalDiffOverlay) {
+        if (this.temporalDiffOverlay.addedIds.has(pt.pointId)) {
+          ctx.strokeStyle = "#34d399";
+          ctx.lineWidth = 2.6;
+          ctx.beginPath();
+          ctx.arc(mx, my, 12.5, 0, Math.PI * 2);
+          ctx.stroke();
+        } else if (this.temporalDiffOverlay.updatedIds.has(pt.pointId)) {
+          ctx.strokeStyle = "#fbbf24";
+          ctx.lineWidth = 2.6;
+          ctx.setLineDash([3, 2]);
+          ctx.beginPath();
+          ctx.arc(mx, my, 12.5, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+
       if (isSelected) {
         ctx.strokeStyle = "#f8fafc";
         ctx.lineWidth = 2.5;
@@ -652,6 +697,123 @@ export class OfflineVectorMap {
       ctx.arc(mx, my, isSelected ? 7.5 : 6, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+
+      // Corner update-count badge BEFORE click when feature has revisions or DAG follow-ups
+      const revCount = pt.revisions?.length ?? 0;
+      const dagChildCount = this.points.reduce(
+        (acc, other) => (other.pointId !== pt.pointId && other.dagParents.includes(pt.pointId) ? acc + 1 : acc),
+        0
+      );
+      const historyCount = revCount + dagChildCount;
+      if (historyCount > 0) {
+        const bx = mx + 7;
+        const by = my - 7;
+        ctx.fillStyle = "#f59e0b";
+        ctx.strokeStyle = "#0b1526";
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(bx, by, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#0b1526";
+        ctx.font = "bold 9px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(historyCount > 9 ? "9+" : String(historyCount), bx, by + 0.4);
+      }
+    }
+
+    // 6a-bis. Temporal Diff removed/hidden ghost pins (dashed rose rings)
+    if (this.temporalDiffOverlay && this.temporalDiffOverlay.removedPoints.length > 0) {
+      ctx.save();
+      for (const rp of this.temporalDiffOverlay.removedPoints) {
+        const rc =
+          rp.geometry.kind === "Point"
+            ? rp.geometry.coord
+            : rp.geometry.kind === "LineString"
+              ? rp.geometry.vertices[0]
+              : rp.geometry.outer[0];
+        if (!rc) continue;
+        const [rx, ry] = this.project(rc.lon, rc.lat, w, h);
+        ctx.strokeStyle = "#fb7185";
+        ctx.fillStyle = "rgba(251, 113, 133, 0.22)";
+        ctx.lineWidth = 2;
+        ctx.setLineDash([3, 2]);
+        ctx.beginPath();
+        ctx.arc(rx, ry, 8.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.restore();
+    }
+
+    // 6a-ter. 2-Click Cross-Layer Spatial Join Overlay (Layer B in magenta + glowing match rings)
+    if (this.crossLayerOverlay) {
+      ctx.save();
+      for (const bp of this.crossLayerOverlay.points) {
+        if (bp.geometry.kind === "Polygon" && bp.geometry.outer.length >= 3) {
+          ctx.beginPath();
+          bp.geometry.outer.forEach((v, idx) => {
+            const [sx, sy] = this.project(v.lon, v.lat, w, h);
+            if (idx === 0) ctx.moveTo(sx, sy);
+            else ctx.lineTo(sx, sy);
+          });
+          ctx.closePath();
+          ctx.fillStyle = "rgba(232, 121, 249, 0.16)";
+          ctx.strokeStyle = "#e879f9";
+          ctx.lineWidth = 1.8;
+          ctx.setLineDash([5, 3]);
+          ctx.fill();
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else if (bp.geometry.kind === "LineString" && bp.geometry.vertices.length >= 2) {
+          ctx.beginPath();
+          bp.geometry.vertices.forEach((v, idx) => {
+            const [sx, sy] = this.project(v.lon, v.lat, w, h);
+            if (idx === 0) ctx.moveTo(sx, sy);
+            else ctx.lineTo(sx, sy);
+          });
+          ctx.strokeStyle = "#e879f9";
+          ctx.lineWidth = 2.4;
+          ctx.setLineDash([5, 3]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        const bc =
+          bp.geometry.kind === "Point"
+            ? bp.geometry.coord
+            : bp.geometry.kind === "LineString"
+              ? bp.geometry.vertices[0]
+              : bp.geometry.outer[0];
+        if (bc) {
+          const [bx, by] = this.project(bc.lon, bc.lat, w, h);
+          ctx.fillStyle = "#e879f9";
+          ctx.strokeStyle = "#0b1526";
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.moveTo(bx, by - 6.5);
+          ctx.lineTo(bx + 6.5, by);
+          ctx.lineTo(bx, by + 6.5);
+          ctx.lineTo(bx - 6.5, by);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+
+      // Highlight every spatial overlap/match with a pulsing amber cross-ring + dashed link
+      for (const m of this.crossLayerOverlay.matches) {
+        const [ax, ay] = this.project(m.anchorCoord.lon, m.anchorCoord.lat, w, h);
+        ctx.strokeStyle = m.relation === "inside" ? "#fbbf24" : "#f472b6";
+        ctx.fillStyle = m.relation === "inside" ? "rgba(251, 191, 36, 0.18)" : "rgba(244, 114, 182, 0.15)";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(ax, ay, 15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     // 6b. Interactive Draft Geometry preview (Point crosshair / LineString / Polygon)

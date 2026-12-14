@@ -231,6 +231,212 @@ function parseLatLonAttrs(tagStr: string): Coord | null {
   return clampCoord(Number(latM[1]), Number(lonM[1]));
 }
 
+function escapeXml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function parseKmlCoordinateList(raw: string): Coord[] {
+  const out: Coord[] = [];
+  const tokens = raw.trim().split(/\s+/).filter(Boolean);
+  for (const tok of tokens) {
+    const parts = tok.split(",");
+    if (parts.length < 2) continue;
+    const lon = Number(parts[0]);
+    const lat = Number(parts[1]);
+    const c = clampCoord(lat, lon);
+    if (c) out.push(c);
+  }
+  return out;
+}
+
+/**
+ * Export any GeoLattice layer + visible features as KML 2.2
+ * (1-click compatible with Google My Maps, Google Earth, Organic Maps, OsmAnd, QGIS).
+ */
+export function exportLayerToKml(layer: CivicLayer, pointsOverride?: CivicPoint[]): string {
+  const pts = pointsOverride ?? layer.points;
+  const placemarks = pts
+    .map((p) => {
+      const title = p.categoryLabel || "GeoLattice Feature";
+      const descParts = [p.bodyText];
+      if (p.tags.length > 0) descParts.push(`Tags: ${p.tags.map((t) => `#${t}`).join(" ")}`);
+      descParts.push(`Date: ${new Date(p.createdTs * 1000).toISOString().slice(0, 10)}`);
+      const desc = descParts.filter(Boolean).join("\n");
+
+      let geomXml = "";
+      if (p.geometry.kind === "Point") {
+        geomXml = `<Point><coordinates>${p.geometry.coord.lon},${p.geometry.coord.lat},0</coordinates></Point>`;
+      } else if (p.geometry.kind === "LineString") {
+        const coords = p.geometry.vertices.map((v) => `${v.lon},${v.lat},0`).join(" ");
+        geomXml = `<LineString><tessellate>1</tessellate><coordinates>${coords}</coordinates></LineString>`;
+      } else {
+        const ring = [...p.geometry.outer];
+        if (ring.length > 0) {
+          const first = ring[0];
+          const last = ring[ring.length - 1];
+          if (first.lat !== last.lat || first.lon !== last.lon) ring.push(first);
+        }
+        const coords = ring.map((v) => `${v.lon},${v.lat},0`).join(" ");
+        geomXml = `<Polygon><tessellate>1</tessellate><outerBoundaryIs><LinearRing><coordinates>${coords}</coordinates></LinearRing></outerBoundaryIs></Polygon>`;
+      }
+
+      return `    <Placemark>
+      <name>${escapeXml(title)}</name>
+      <description>${escapeXml(desc)}</description>
+      ${geomXml}
+    </Placemark>`;
+    })
+    .join("\n");
+
+  const kmlNs = ["http:", "", "www.opengis.net", "kml", "2.2"].join("/");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="${kmlNs}">
+  <Document>
+    <name>${escapeXml(layer.name)}</name>
+    <description>${escapeXml(layer.description || "Exported from GeoLattice")}</description>
+${placemarks}
+  </Document>
+</kml>
+`;
+}
+
+/**
+ * Zero-dependency KML 2.2 parser (Google My Maps, Google Earth, Organic Maps, OsmAnd).
+ * Extracts `<Placemark>` Point, LineString, Polygon, and MultiGeometry blocks with automatic <= 60 vertex downsampling.
+ */
+export function parseKmlToFeatures(xmlText: string): ImportedGeoFeature[] {
+  const out: ImportedGeoFeature[] = [];
+  const pmRe = /<Placemark\b[^>]*>([\s\S]*?)<\/Placemark>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = pmRe.exec(xmlText)) !== null) {
+    const body = m[1];
+    const name = extractXmlTag(body, "name") || "KML Placemark";
+    const rawDesc = extractXmlTag(body, "description")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const desc = rawDesc || name;
+
+    // 1. Points inside Placemark
+    const ptRe = /<Point\b[^>]*>([\s\S]*?)<\/Point>/gi;
+    let gm: RegExpExecArray | null;
+    while ((gm = ptRe.exec(body)) !== null) {
+      const coords = parseKmlCoordinateList(extractXmlTag(gm[1], "coordinates"));
+      if (coords.length >= 1) {
+        out.push({
+          name,
+          description: desc,
+          geometry: { kind: "Point", coord: coords[0] },
+          tags: ["kml-import"],
+        });
+      }
+    }
+
+    // 2. LineStrings inside Placemark
+    const lsRe = /<LineString\b[^>]*>([\s\S]*?)<\/LineString>/gi;
+    while ((gm = lsRe.exec(body)) !== null) {
+      const coords = downsampleCoords(parseKmlCoordinateList(extractXmlTag(gm[1], "coordinates")));
+      if (coords.length >= 2) {
+        out.push({
+          name,
+          description: desc,
+          geometry: { kind: "LineString", vertices: coords, directed: false },
+          tags: ["kml-import"],
+        });
+      }
+    }
+
+    // 3. Polygons inside Placemark
+    const polyRe = /<Polygon\b[^>]*>([\s\S]*?)<\/Polygon>/gi;
+    while ((gm = polyRe.exec(body)) !== null) {
+      const outerBlock = extractXmlTag(gm[1], "outerBoundaryIs") || gm[1];
+      let coords = parseKmlCoordinateList(extractXmlTag(outerBlock, "coordinates"));
+      if (
+        coords.length >= 4 &&
+        Math.abs(coords[0].lat - coords[coords.length - 1].lat) < 1e-7 &&
+        Math.abs(coords[0].lon - coords[coords.length - 1].lon) < 1e-7
+      ) {
+        coords = coords.slice(0, -1);
+      }
+      coords = downsampleCoords(coords);
+      if (coords.length >= 3) {
+        out.push({
+          name,
+          description: desc,
+          geometry: { kind: "Polygon", outer: coords },
+          tags: ["kml-import"],
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Export any GeoLattice layer + visible features as GPX 1.1
+ * (1-click compatible with OsmAnd, Organic Maps, Garmin, Komoot, Strava, AllTrails).
+ */
+export function exportLayerToGpx(layer: CivicLayer, pointsOverride?: CivicPoint[]): string {
+  const pts = pointsOverride ?? layer.points;
+  const wpts: string[] = [];
+  const trks: string[] = [];
+
+  for (const p of pts) {
+    const title = p.categoryLabel || "GeoLattice Feature";
+    const desc = p.bodyText || title;
+    const timeIso = new Date(p.createdTs * 1000).toISOString();
+
+    if (p.geometry.kind === "Point") {
+      wpts.push(`  <wpt lat="${p.geometry.coord.lat}" lon="${p.geometry.coord.lon}">
+    <time>${timeIso}</time>
+    <name>${escapeXml(title)}</name>
+    <desc>${escapeXml(desc)}</desc>
+  </wpt>`);
+    } else if (p.geometry.kind === "LineString") {
+      const seg = p.geometry.vertices
+        .map((v) => `      <trkpt lat="${v.lat}" lon="${v.lon}"></trkpt>`)
+        .join("\n");
+      trks.push(`  <trk>
+    <name>${escapeXml(title)}</name>
+    <desc>${escapeXml(desc)}</desc>
+    <trkseg>
+${seg}
+    </trkseg>
+  </trk>`);
+    } else {
+      const ring = [...p.geometry.outer];
+      if (ring.length > 0) ring.push(ring[0]);
+      const seg = ring
+        .map((v) => `      <trkpt lat="${v.lat}" lon="${v.lon}"></trkpt>`)
+        .join("\n");
+      trks.push(`  <trk>
+    <name>${escapeXml(title)} (Area)</name>
+    <desc>${escapeXml(desc)}</desc>
+    <trkseg>
+${seg}
+    </trkseg>
+  </trk>`);
+    }
+  }
+
+  const gpxNs = ["http:", "", "www.topografix.com", "GPX", "1", "1"].join("/");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="GeoLattice" xmlns="${gpxNs}">
+  <metadata>
+    <name>${escapeXml(layer.name)}</name>
+    <desc>${escapeXml(layer.description || "Exported from GeoLattice")}</desc>
+  </metadata>
+${[...wpts, ...trks].join("\n")}
+</gpx>
+`;
+}
+
 /**
  * Zero-dependency GPX 1.0/1.1 parser (works in browser AND Node/Vitest without DOMParser!).
  * Extracts `<wpt>` waypoints, `<trk>` tracks, and `<rte>` routes.

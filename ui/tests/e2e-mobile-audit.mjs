@@ -142,7 +142,17 @@ async function main() {
     await root.locator("#btn-reset-demo").click();
     await page.waitForTimeout(400);
 
-    // 3. Tap mobile bottom-sheet toggle (`☰` -> `✕`) -> verify sidebar opens cleanly
+    // 2b. Tap clickable `GeoLattice` brand -> verify censorship-resistance guide modal opens & closes on backdrop click
+    await root.locator("#brand-title").click();
+    await root
+      .locator("#about-modal")
+      .filter({ hasText: /The app creator holds no global key and cannot touch your layer/ })
+      .waitFor({ timeout: 5_000 });
+    await root.locator("#about-modal").click({ position: { x: 6, y: 6 } });
+    await root.locator("#about-modal").waitFor({ state: "hidden", timeout: 5_000 });
+    console.log(`[mobile-audit] Clickable GeoLattice brand guide modal open/backdrop-close OK!`);
+
+    // 3. Tap mobile bottom-sheet toggle (`☰` -> `✕`) -> verify sidebar opens cleanly & ZERO buttons wrap onto 2 lines!
     await root.locator("#btn-panel-toggle").click();
     await page.waitForTimeout(350);
     const mobilePanelOpen = (await root.locator("#btn-panel-toggle").textContent())?.trim();
@@ -153,7 +163,34 @@ async function main() {
     if (!sheetBox || sheetBox.width > 390 || sheetBox.y + sheetBox.height > 844) {
       throw new Error(`Mobile bottom sheet out of bounds: ${JSON.stringify(sheetBox)}`);
     }
-    console.log(`[mobile-audit] Mobile bottom sheet opened cleanly (${Math.round(sheetBox.width)}x${Math.round(sheetBox.height)}).`);
+    const wrappedBtns = await root.locator("#sidebar button").evaluateAll((els) =>
+      els
+        .map((el) => {
+          const r = el.getBoundingClientRect();
+          return { id: el.id, text: (el.textContent || "").trim(), h: Math.round(r.height), w: Math.round(r.width) };
+        })
+        .filter((x) => x.w > 0 && x.h > 44)
+    );
+    if (wrappedBtns.length > 0) {
+      throw new Error(`Sidebar buttons wrapped onto multiple lines on mobile: ${JSON.stringify(wrappedBtns)}`);
+    }
+    console.log(`[mobile-audit] Mobile bottom sheet opened cleanly (${Math.round(sheetBox.width)}x${Math.round(sheetBox.height)}), zero multi-line buttons!`);
+
+    // 3b. Verify Time Machine ⇄ Diff toggle & 2-click Cross-Layer Join selector work cleanly
+    await root.locator("#btn-tm-compare").click();
+    await root.locator("#tm-label").filter({ hasText: /^Diff \d{4}-\d{2}-\d{2}→/ }).waitFor({ timeout: 5_000 });
+    await root.locator("#btn-tm-compare").click();
+    const crossOptVal = await root.locator("#cross-layer-select option").nth(1).getAttribute("value");
+    if (crossOptVal) {
+      const sigDetails = root.locator("#layer-signals-details");
+      if ((await sigDetails.getAttribute("open")) === null) {
+        await sigDetails.locator("summary").click();
+      }
+      await root.locator("#cross-layer-select").selectOption(crossOptVal);
+      await root.locator("#cross-join-results").filter({ hasText: /Cross:/ }).waitFor({ timeout: 5_000 });
+      await root.locator("#btn-cross-clear").click();
+    }
+    console.log(`[mobile-audit] Time Machine ⇄ Diff & 2-click Cross-Layer Join OK!`);
 
     // 4. Local Hidden Layers & Layer Explorer test on 390x844: hide active layer (London) -> Hidden (1), then Hide Samples -> Hidden (7)
     await root.locator("#btn-hide-active-layer").click();

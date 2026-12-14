@@ -263,6 +263,8 @@ export function createLayerExplorer(opts: {
   getVisibleBounds: () => GeoBounds;
   getCutoffTs: () => number;
   onSelectLayer: (index: number) => void;
+  onCrossLayer?: (layerId: string) => void;
+  getCrossedLayerId?: () => string | null;
   onToggleSubscribe: (layerId: string) => void;
   onShareLayer?: (layerId: string) => void;
   onHideLayer: (layerId: string) => void;
@@ -446,6 +448,12 @@ export function createLayerExplorer(opts: {
             : isActive
               ? `<span class="pill ok le-current-badge" title="Currently open on the map">✓ Current</span>`
               : `<button type="button" class="le-act-btn primary" data-le-open="${row.index}">Open</button>`;
+          const crossedId = opts.getCrossedLayerId?.() ?? null;
+          const isCrossed = crossedId === row.layer.layerId;
+          const crossBtn =
+            row.isHidden || isActive || !opts.onCrossLayer
+              ? ""
+              : `<button type="button" class="le-act-btn ${isCrossed ? "fav-active" : ""}" data-le-cross="${escHtml(row.layer.layerId)}" title="${isCrossed ? "Remove spatial cross-overlay" : "2-click Cross-Layer Spatial Join: overlay on active layer & find overlaps"}">${isCrossed ? "✕ Cross" : "⊕ Cross"}</button>`;
 
           return `<div class="le-card ${isActive ? "active" : ""}" data-explorer-layer-id="${escHtml(row.layer.layerId)}">
             <div class="le-card-top">
@@ -456,7 +464,7 @@ export function createLayerExplorer(opts: {
             </div>
             <div class="le-card-bottom">
               <span class="mono">${escHtml(distText)} · S:${row.rankScore.toFixed(1)} · Ev:${row.evergreenScore} · ${row.layer.points.length} pts</span>
-              <div class="le-card-actions">${openBtn}${shareBtn}${subBtn}${hideBtn}</div>
+              <div class="le-card-actions">${openBtn}${crossBtn}${shareBtn}${subBtn}${hideBtn}</div>
             </div>
           </div>`;
         })
@@ -479,6 +487,16 @@ export function createLayerExplorer(opts: {
           if (id) {
             opts.onToggleSubscribe(id);
             render();
+          }
+        });
+      });
+      listEl.querySelectorAll<HTMLButtonElement>("button[data-le-cross]").forEach((btn) => {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const id = btn.dataset.leCross;
+          if (id && opts.onCrossLayer) {
+            opts.onCrossLayer(id);
+            close();
           }
         });
       });

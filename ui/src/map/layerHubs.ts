@@ -14,6 +14,7 @@ export interface LayerHubInput {
   center: Coord;
   areaKm2: number;
   weightClass: "Light" | "Heavy";
+  pointCount?: number;
   isActive: boolean;
   isSample: boolean;
 }
@@ -23,6 +24,7 @@ export interface LayerHubCluster {
   screenY: number;
   center: Coord;
   layers: LayerHubInput[];
+  totalPoints: number;
   hasActive: boolean;
   hasHeavy: boolean;
   maxAreaKm2: number;
@@ -62,6 +64,7 @@ export function clusterLayerHubs(
         screenY: sy,
         center: { ...hub.center },
         layers: [hub],
+        totalPoints: Math.max(0, hub.pointCount ?? 0),
         hasActive: hub.isActive,
         hasHeavy: hub.weightClass === "Heavy",
         maxAreaKm2: hub.areaKm2,
@@ -75,6 +78,7 @@ export function clusterLayerHubs(
         lon: (matched.center.lon * n + hub.center.lon) / (n + 1),
       };
       matched.layers.push(hub);
+      matched.totalPoints += Math.max(0, hub.pointCount ?? 0);
       matched.hasActive = matched.hasActive || hub.isActive;
       matched.hasHeavy = matched.hasHeavy || hub.weightClass === "Heavy";
       matched.maxAreaKm2 = Math.max(matched.maxAreaKm2, hub.areaKm2);
@@ -85,13 +89,15 @@ export function clusterLayerHubs(
 }
 
 export function formatHubLabel(cluster: LayerHubCluster): string {
+  const ptsSuffix = ` · ${cluster.totalPoints} pts`;
   if (cluster.layers.length === 1) {
     const only = cluster.layers[0];
     const base = only.name.split("—")[0]?.trim() || only.name;
-    const clipped = base.length > 18 ? `${base.slice(0, 17)}…` : base;
-    return only.weightClass === "Heavy" ? `${clipped} [H]` : clipped;
+    const clipped = base.length > 16 ? `${base.slice(0, 15)}…` : base;
+    const hTag = only.weightClass === "Heavy" ? " [H]" : "";
+    return `${clipped}${hTag}${ptsSuffix}`;
   }
   const firstCity = cluster.layers[0].name.split("—")[0]?.split(",")[0]?.trim();
   const shortCity = firstCity && firstCity.length <= 12 ? `${firstCity} · ` : "";
-  return `${shortCity}${cluster.layers.length} layers`;
+  return `${shortCity}${cluster.layers.length} layers${ptsSuffix}`;
 }

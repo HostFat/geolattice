@@ -18,8 +18,21 @@ import {
   requestOptInBrowserGps,
   roundCoordinate,
 } from "./geo/gps";
-import { exportLayerToGeoJson, parseGeoJsonToFeatures, parseGpxToFeatures } from "./geo/geoExchange";
+import {
+  exportLayerToGeoJson,
+  exportLayerToGpx,
+  exportLayerToKml,
+  parseGeoJsonToFeatures,
+  parseGpxToFeatures,
+  parseKmlToFeatures,
+} from "./geo/geoExchange";
+import { computeCrossLayerJoin } from "./geo/spatialJoin";
 import { OfflinePlaceResult, searchOfflinePlaces } from "./geo/placeSearch";
+import {
+  buildPointHistoryTimeline,
+  computeLayerTemporalDiff,
+  computeWordDiff,
+} from "./state/temporalDiff";
 import {
   createDefaultMapFilter,
   filterVisiblePoints,
@@ -118,10 +131,14 @@ async function bootstrap(): Promise<void> {
     if (brandTitleEl) {
       brandTitleEl.textContent = "GeoLattice";
       brandTitleEl.dataset.build = suffix;
-      brandTitleEl.title = `GeoLattice ${suffix}`;
+      brandTitleEl.title = `GeoLattice ${suffix} — click for guide & censorship resistance info`;
     }
-    if (aboutTitleEl) aboutTitleEl.textContent = `GeoLattice ${suffix} — Zero Global Creator Power`;
+    if (aboutTitleEl) aboutTitleEl.textContent = `GeoLattice ${suffix} — Censorship-Resistant Maps on Freenet`;
   };
+  brandTitleEl?.addEventListener("click", () => {
+    const am = document.getElementById("about-modal");
+    if (am) am.style.display = "flex";
+  });
   applyBuildLabel("dev");
   void fetch("./version.txt", { cache: "no-store" })
     .then((r) => (r.ok ? r.text() : ""))
@@ -140,6 +157,9 @@ async function bootstrap(): Promise<void> {
   let activeLayerIdx = loaded.activeLayerIdx;
   let lastLdiSearchCenter: Coord = { ...(layers[activeLayerIdx]?.center ?? { lat: 51.5074, lon: -0.1278 }) };
   let cutoffTs = layers[activeLayerIdx]?.freenetLayerContractId ? liveNowTs() : DEMO_NOW_TS;
+  let compareBaseTs: number | null = null;
+  let crossedLayerId: string | null = null;
+  let crossRadiusMeters = 500;
   let applyModFilter = true;
   let selectedPoint: CivicPoint | null = null;
   const initialCenter = layers[activeLayerIdx]?.center ?? { lat: 51.5074, lon: -0.1278 };
@@ -1091,6 +1111,7 @@ async function bootstrap(): Promise<void> {
         center: l.center!,
         areaKm2: l.areaKm2,
         weightClass: l.weightClass,
+        pointCount: l.points.length,
         isActive: l.layerId === activeId,
         isSample: DEFAULT_DEMO_LAYER_IDS.has(l.layerId) && !l.freenetLayerContractId,
       }));
@@ -1340,9 +1361,25 @@ async function bootstrap(): Promise<void> {
          </div>`
       : `<div style="margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere;">${redacted.text}${redactedBadgeHtml}</div>`;
 
+    const ptCoord =
+      pt.geometry.kind === "Point"
+        ? pt.geometry.coord
+        : pt.geometry.kind === "LineString"
+          ? pt.geometry.vertices[0] ?? layer.center
+          : pt.geometry.outer[0] ?? layer.center;
+    const geoMapsHref = ptCoord
+      ? `geo:${ptCoord.lat.toFixed(6)},${ptCoord.lon.toFixed(6)}?q=${ptCoord.lat.toFixed(6)},${ptCoord.lon.toFixed(6)}`
+      : null;
+    const historyTimeline = buildPointHistoryTimeline(layer, pt);
+    const hasPinDiff = historyTimeline.length >= 2;
+    const pinDiffBtnHtml = hasPinDiff
+      ? `<button type="button" id="btn-point-temporal-diff" title="Compare earlier vs later text/tags/media across revisions & DAG follow-ups">⇄ Diff (${historyTimeline[0].dateIso}→${historyTimeline[historyTimeline.length - 1].dateIso})</button>`
+      : "";
+
     inspector.innerHTML = `
       <div><strong>${escHtml(pt.categoryLabel)}</strong> (${PROVENANCE_LABELS[pt.provenance]})${isHeavyLive ? ` <span class="pill ok" style="font-size:10px;padding:1px 6px;">Heavy</span>` : ""}</div>
       ${bodyBlockHtml}
+      <div id="pin-temporal-diff-host" style="display:none;"></div>
       ${revisionsHtml}
       ${transcriptsHtml}
       ${notesHtml}
@@ -1351,16 +1388,67 @@ async function bootstrap(): Promise<void> {
       ${parentsHtml}
       <div class="mono">Countersigns: ${pt.countersigns} · Still Valid: ${pt.stillValidCount ?? pt.countersigns} · Disputes: ${pt.disputes}</div>
       <div style="display:flex;gap:5px;flex-wrap:wrap;margin:6px 0;">
-        <button id="btn-point-still-valid">✓ Still Valid (PoW)</button>
+        <button id="btn-point-still-valid">✓ Still Valid</button>
         <button id="btn-point-countersign" title="Sign live SignalRecord::Countersign (12-bit PoW)">✓ Countersign</button>
         <button id="btn-point-dispute" title="Sign live SignalRecord::Dispute (12-bit PoW)">⚑ Dispute</button>
         <button type="button" id="btn-point-share" title="Create shareable Freenet link & offline QR for this feature">🔗 Share</button>
+        ${geoMapsHref ? `<a class="btn-link" href="${geoMapsHref}" title="Open coordinates in device Maps app (OsmAnd, Organic Maps, Google/Apple Maps)">🧭 Maps</a>` : ""}
+        ${pinDiffBtnHtml}
       </div>
       ${heavyRevFormHtml}
       ${heavyTranscriptFormHtml}
       ${reportsHtml}
       <div>${mediaHtml}</div>
     `;
+
+    // Point-level Temporal Diff ("2019 vs 2024") inline viewer
+    if (hasPinDiff) {
+      const diffBtn = inspector.querySelector("#btn-point-temporal-diff") as HTMLButtonElement | null;
+      const diffHost = inspector.querySelector("#pin-temporal-diff-host") as HTMLElement | null;
+      const renderPinDiffBox = (idxA: number, idxB: number): void => {
+        if (!diffHost) return;
+        const eA = historyTimeline[idxA];
+        const eB = historyTimeline[idxB];
+        const tokens = computeWordDiff(eA.text, eB.text);
+        const diffHtml = tokens
+          .map((t) =>
+            t.kind === "del"
+              ? `<span class="diff-del">${escHtml(t.text)}</span>`
+              : t.kind === "add"
+                ? `<span class="diff-add">${escHtml(t.text)}</span>`
+                : escHtml(t.text)
+          )
+          .join(" ");
+        const optHtml = (sel: number) =>
+          historyTimeline
+            .map(
+              (h, i) =>
+                `<option value="${i}" ${i === sel ? "selected" : ""}>${escHtml(h.dateIso)} · ${escHtml(h.label)}</option>`
+            )
+            .join("");
+        const mediaDelta = eB.mediaCount - eA.mediaCount;
+        diffHost.innerHTML = `<div class="diff-box">
+          <div class="row" style="margin-bottom:5px;gap:4px;">
+            <select id="pin-diff-sel-a" style="font-size:11px;">${optHtml(idxA)}</select>
+            <span class="mono">→</span>
+            <select id="pin-diff-sel-b" style="font-size:11px;">${optHtml(idxB)}</select>
+          </div>
+          <div>${diffHtml || `<span class="muted">No text difference.</span>`}</div>
+          <div class="mono" style="margin-top:5px;">Media delta: ${mediaDelta >= 0 ? `+${mediaDelta}` : mediaDelta} · Tags: ${escHtml(eA.tags.join(", ") || "none")} → ${escHtml(eB.tags.join(", ") || "none")}</div>
+        </div>`;
+        const selA = diffHost.querySelector("#pin-diff-sel-a") as HTMLSelectElement | null;
+        const selB = diffHost.querySelector("#pin-diff-sel-b") as HTMLSelectElement | null;
+        const onCh = () => renderPinDiffBox(Number(selA?.value ?? 0), Number(selB?.value ?? historyTimeline.length - 1));
+        selA?.addEventListener("change", onCh);
+        selB?.addEventListener("change", onCh);
+      };
+      diffBtn?.addEventListener("click", () => {
+        if (!diffHost) return;
+        const opening = diffHost.style.display === "none";
+        diffHost.style.display = opening ? "block" : "none";
+        if (opening) renderPinDiffBox(0, historyTimeline.length - 1);
+      });
+    }
 
     // Expand / Collapse handler for long Heavy dossier bodies
     inspector.querySelector("[data-toggle-inspector-body]")?.addEventListener("click", (ev) => {
@@ -2019,11 +2107,95 @@ async function bootstrap(): Promise<void> {
     const filteredVisible = filterVisiblePoints(snap.visiblePoints, mapFilter);
     map.setPoints(filteredVisible);
 
+    // Temporal Diff Compare A vs B (Time Machine)
+    const btnTmCompare = document.getElementById("btn-tm-compare") as HTMLButtonElement | null;
     const dateStr = new Date(cutoffTs * 1000).toISOString().slice(0, 10);
     const filterActive = isMapFilterActive(mapFilter);
-    tmLabel.textContent = filterActive
-      ? `${dateStr} · ${filteredVisible.length}/${snap.visiblePoints.length} filtered (${snap.hiddenPointIds.size} hidden)`
-      : `${dateStr} · ${snap.visiblePoints.length}/${snap.totalExistingAtCutoff} visible (${snap.hiddenPointIds.size} hidden)`;
+    if (compareBaseTs !== null) {
+      const layerDiff = computeLayerTemporalDiff(layer, compareBaseTs, cutoffTs, applyModFilter);
+      map.setTemporalDiffHighlight({
+        addedIds: layerDiff.addedIds,
+        updatedIds: layerDiff.updatedIds,
+        removedPoints: layerDiff.removedPoints,
+      });
+      const dateA = new Date(layerDiff.tsA * 1000).toISOString().slice(0, 10);
+      const dateB = new Date(layerDiff.tsB * 1000).toISOString().slice(0, 10);
+      tmLabel.textContent = `Diff ${dateA}→${dateB} · +${layerDiff.addedIds.size} ~${layerDiff.updatedIds.size} -${layerDiff.removedIds.size}`;
+      btnTmCompare?.classList.add("active");
+    } else {
+      map.setTemporalDiffHighlight(null);
+      btnTmCompare?.classList.remove("active");
+      tmLabel.textContent = filterActive
+        ? `${dateStr} · ${filteredVisible.length}/${snap.visiblePoints.length} filtered (${snap.hiddenPointIds.size} hidden)`
+        : `${dateStr} · ${snap.visiblePoints.length}/${snap.totalExistingAtCutoff} visible (${snap.hiddenPointIds.size} hidden)`;
+    }
+
+    // 2-Click Cross-Layer Spatial Join Overlay & Overlap Detection
+    const crossSel = document.getElementById("cross-layer-select") as HTMLSelectElement | null;
+    const crossClearBtn = document.getElementById("btn-cross-clear") as HTMLButtonElement | null;
+    const crossResultsEl = document.getElementById("cross-join-results") as HTMLElement | null;
+    if (crossedLayerId === layer.layerId) crossedLayerId = null;
+    if (crossSel) {
+      const otherCandidates = layers.filter(
+        (l) => l.layerId !== layer.layerId && !hiddenLayerIds.has(l.layerId)
+      );
+      const desiredVal = crossedLayerId && otherCandidates.some((l) => l.layerId === crossedLayerId) ? crossedLayerId : "";
+      crossSel.innerHTML =
+        `<option value="">⊕ Cross with 2nd layer…</option>` +
+        otherCandidates
+          .map(
+            (l) =>
+              `<option value="${l.layerId.replace(/"/g, "&quot;")}" ${l.layerId === desiredVal ? "selected" : ""}>${l.name.replace(/</g, "&lt;")} (${l.points.length} pts)</option>`
+          )
+          .join("");
+      if (!desiredVal) crossedLayerId = null;
+    }
+    if (crossedLayerId) {
+      const layerB = layers.find((l) => l.layerId === crossedLayerId);
+      if (layerB) {
+        const snapB = evaluateTimeMachine(layerB, cutoffTs, applyModFilter);
+        const joinRes = computeCrossLayerJoin(layer, layerB, filteredVisible, snapB.visiblePoints, crossRadiusMeters);
+        map.setCrossLayerOverlay({
+          layerName: layerB.name,
+          points: snapB.visiblePoints,
+          matches: joinRes.matches,
+        });
+        if (crossClearBtn) crossClearBtn.style.display = "inline-flex";
+        if (crossResultsEl) {
+          crossResultsEl.style.display = "block";
+          const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+          const chips = joinRes.matches
+            .slice(0, 8)
+            .map(
+              (m, idx) =>
+                `<button type="button" class="cross-match-chip" data-cross-jump="${idx}" title="Jump to overlap between ${esc(m.pointA.bodyText.slice(0, 40))} and ${esc(m.pointB.bodyText.slice(0, 40))}">${m.relation === "inside" ? "◉ inside" : `↔ ${m.distanceMeters}m`}: ${esc((m.pointA.bodyText || m.pointA.categoryLabel).slice(0, 20))} × ${esc((m.pointB.bodyText || m.pointB.categoryLabel).slice(0, 20))}</button>`
+            )
+            .join("");
+          crossResultsEl.innerHTML = `<div style="margin-bottom:4px;color:#f5d0fe;"><strong>Cross:</strong> ${esc(layerB.name.slice(0, 28))} (${snapB.visiblePoints.length} pts) · <strong>${joinRes.matches.length} overlap(s)</strong> within ${crossRadiusMeters >= 1000 ? `${crossRadiusMeters / 1000} km` : `${crossRadiusMeters} m`}</div>
+            ${chips ? `<div style="display:flex;flex-wrap:wrap;gap:4px;">${chips}</div>` : `<div class="muted">No overlaps within radius — try increasing radius or switching layer.</div>`}`;
+          crossResultsEl.querySelectorAll<HTMLButtonElement>("button[data-cross-jump]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const m = joinRes.matches[Number(btn.dataset.crossJump)];
+              if (!m) return;
+              map.setViewport({
+                centerLat: m.anchorCoord.lat,
+                centerLon: m.anchorCoord.lon,
+                zoom: Math.max(map.getViewport().zoom, 13),
+              });
+              map.setSelectedPoint(m.pointA.pointId);
+              renderInspector(m.pointA);
+            });
+          });
+        }
+      } else {
+        crossedLayerId = null;
+        map.setCrossLayerOverlay(null);
+      }
+    } else {
+      map.setCrossLayerOverlay(null);
+      if (crossClearBtn) crossClearBtn.style.display = "none";
+      if (crossResultsEl) crossResultsEl.style.display = "none";
+    }
     const filterSummaryEl = document.getElementById("map-filters-summary");
     if (filterSummaryEl) {
       filterSummaryEl.textContent = filterActive
@@ -2345,6 +2517,70 @@ async function bootstrap(): Promise<void> {
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
     vitalityStatus.textContent = `Exported ${pts.length} feature(s) as standard RFC 7946 GeoJSON.`;
   });
+
+  const downloadGeoFile = (content: string, mime: string, ext: string, label: string): void => {
+    const layer = layers[activeLayerIdx];
+    if (!layer) return;
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${layer.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 48) || "geolattice-layer"}.${ext}`;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    vitalityStatus.textContent = label;
+  };
+  document.getElementById("btn-export-kml")?.addEventListener("click", () => {
+    const layer = layers[activeLayerIdx];
+    if (!layer) return;
+    const snap = evaluateTimeMachine(layer, cutoffTs, applyModFilter);
+    const pts = filterVisiblePoints(snap.visiblePoints, mapFilter);
+    downloadGeoFile(
+      exportLayerToKml(layer, pts),
+      "application/vnd.google-earth.kml+xml",
+      "kml",
+      `Exported ${pts.length} feature(s) as KML 2.2 (Google My Maps / Google Earth / Organic Maps).`
+    );
+  });
+  document.getElementById("btn-export-gpx")?.addEventListener("click", () => {
+    const layer = layers[activeLayerIdx];
+    if (!layer) return;
+    const snap = evaluateTimeMachine(layer, cutoffTs, applyModFilter);
+    const pts = filterVisiblePoints(snap.visiblePoints, mapFilter);
+    downloadGeoFile(
+      exportLayerToGpx(layer, pts),
+      "application/gpx+xml",
+      "gpx",
+      `Exported ${pts.length} feature(s) as GPX 1.1 (OsmAnd / Organic Maps / Garmin).`
+    );
+  });
+
+  document.getElementById("cross-layer-select")?.addEventListener("change", (ev) => {
+    const val = (ev.currentTarget as HTMLSelectElement).value;
+    crossedLayerId = val || null;
+    refreshLayerView();
+  });
+  document.getElementById("cross-radius-select")?.addEventListener("change", (ev) => {
+    crossRadiusMeters = Number((ev.currentTarget as HTMLSelectElement).value) || 500;
+    refreshLayerView();
+  });
+  document.getElementById("btn-cross-clear")?.addEventListener("click", () => {
+    crossedLayerId = null;
+    refreshLayerView();
+  });
+  document.getElementById("btn-tm-compare")?.addEventListener("click", () => {
+    if (compareBaseTs === null) {
+      compareBaseTs = cutoffTs;
+      vitalityStatus.textContent = `Temporal Diff active: Date A locked to ${new Date(compareBaseTs * 1000).toISOString().slice(0, 10)}. Drag Time Machine slider to Date B!`;
+    } else {
+      compareBaseTs = null;
+      vitalityStatus.textContent = "Temporal Diff comparison cleared.";
+    }
+    refreshLayerView();
+  });
   const importGeoFileInput = document.getElementById("import-geo-file") as HTMLInputElement | null;
   document.getElementById("btn-import-geo")?.addEventListener("click", () => {
     importGeoFileInput?.click();
@@ -2356,8 +2592,14 @@ async function bootstrap(): Promise<void> {
     if (!layer) return;
     try {
       const text = await file.text();
-      const isGpx = file.name.toLowerCase().endsWith(".gpx") || text.trimStart().startsWith("<?xml") || text.includes("<gpx");
-      const imported = isGpx ? parseGpxToFeatures(text) : parseGeoJsonToFeatures(text);
+      const lower = file.name.toLowerCase();
+      const isKml = lower.endsWith(".kml") || text.includes("<kml") || text.includes("<Placemark");
+      const isGpx = !isKml && (lower.endsWith(".gpx") || text.includes("<gpx"));
+      const imported = isKml
+        ? parseKmlToFeatures(text)
+        : isGpx
+          ? parseGpxToFeatures(text)
+          : parseGeoJsonToFeatures(text);
       if (imported.length === 0) {
         vitalityStatus.textContent = `No valid Point, LineString, or Polygon features found in ${file.name}.`;
         return;
@@ -2645,6 +2887,17 @@ async function bootstrap(): Promise<void> {
     getVisibleBounds: () => map.getVisibleBounds(0.25),
     getCutoffTs: () => cutoffTs,
     onSelectLayer: (idx) => switchToLayer(idx),
+    onCrossLayer: (lid) => {
+      crossedLayerId = crossedLayerId === lid ? null : lid;
+      refreshLayerView();
+      if (crossedLayerId) {
+        const other = layers.find((l) => l.layerId === crossedLayerId);
+        if (other) {
+          vitalityStatus.textContent = `Crossed "${other.name}" onto active layer (radius ${crossRadiusMeters >= 1000 ? `${crossRadiusMeters / 1000} km` : `${crossRadiusMeters} m`}).`;
+        }
+      }
+    },
+    getCrossedLayerId: () => crossedLayerId,
     onToggleSubscribe: (lid) => toggleLayerSubscription(lid),
     onShareLayer: (lid) => {
       const target = layers.find((l) => l.layerId === lid);
