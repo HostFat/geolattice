@@ -85,6 +85,8 @@ export interface CivicMediaAttachment {
   pqExifEnvelopeHash?: string;
   pqExifEnvelopeHex?: string;
   hasC2pa?: boolean;
+  c2paSidecarHash?: string;
+  c2paSummary?: string;
   durationMs?: number;
   denylistSeverity?: "soft" | "hard";
 }

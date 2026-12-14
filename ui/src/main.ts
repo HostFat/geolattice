@@ -18,6 +18,14 @@ import {
   requestOptInBrowserGps,
   roundCoordinate,
 } from "./geo/gps";
+import { exportLayerToGeoJson, parseGeoJsonToFeatures, parseGpxToFeatures } from "./geo/geoExchange";
+import { OfflinePlaceResult, searchOfflinePlaces } from "./geo/placeSearch";
+import {
+  createDefaultMapFilter,
+  filterVisiblePoints,
+  isMapFilterActive,
+  MapFilterState,
+} from "./state/mapFilters";
 import {
   auditSuccessionQuorum,
   evaluateCanaryStatus,
@@ -1093,6 +1101,8 @@ async function bootstrap(): Promise<void> {
     modTargetPoint.value = pt.pointId;
     reportTargetPoint.value = pt.pointId;
 
+    const escHtml = (s: string) =>
+      s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const dateStr = new Date(pt.createdTs * 1000).toISOString().slice(0, 10);
     const unreachable = denylistUnreachable.checked;
     const presidioState = evaluatePresidioStatus(layer);
@@ -1182,14 +1192,28 @@ async function bootstrap(): Promise<void> {
               m.hasPqExif || m.pqExifEnvelopeHex
                 ? `<div class="mono" data-pq-exif-output="${m.blobHash}" style="margin-top:4px;word-break:break-word;"></div>`
                 : "";
+            const c2paBadgeHtml =
+              m.hasC2pa || m.c2paSidecarHash
+                ? ` <span class="pill ok" style="font-size:10px;padding:1px 6px;">✓ C2PA</span>`
+                : "";
+            const c2paBtnHtml =
+              m.hasC2pa || m.c2paSidecarHash
+                ? `<button data-inspect-c2pa="${m.blobHash}" style="margin-top:4px;">Inspect C2PA</button>`
+                : "";
+            const c2paOutHtml =
+              m.hasC2pa || m.c2paSidecarHash
+                ? `<div class="mono" data-c2pa-output="${m.blobHash}" style="margin-top:4px;word-break:break-word;">${m.c2paSummary ? escHtml(m.c2paSummary) : ""}</div>`
+                : "";
             return `<div class="denylist-box">
-              <div>${m.kind} · ${(m.sizeBytes / 1024).toFixed(1)} KB${dayNote}${m.hasPqExif || m.pqExifEnvelopeHex ? " · PQ-EXIF (ML-KEM-768)" : ""}${m.coverHash ? " · Cover≤64KB" : ""}</div>
+              <div>${m.kind} · ${(m.sizeBytes / 1024).toFixed(1)} KB${dayNote}${m.hasPqExif || m.pqExifEnvelopeHex ? " · PQ-EXIF (ML-KEM-768)" : ""}${m.coverHash ? " · Cover≤64KB" : ""}${c2paBadgeHtml}</div>
               ${liveImgHtml}
               <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
                 ${pqExifBtnHtml}
+                ${c2paBtnHtml}
                 <button data-retire-blob="${m.blobHash}" style="margin-top:4px;">Physically Retire (Safety Mod)</button>
               </div>
               ${pqExifOutHtml}
+              ${c2paOutHtml}
             </div>`;
           })
           .join("")
@@ -1211,14 +1235,27 @@ async function bootstrap(): Promise<void> {
         : pt.geometry.kind === "Polygon"
           ? `Polygon (${pt.geometry.outer.length} pts)`
           : "Point";
-    const escHtml = (s: string) =>
-      s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const tagsHtml = pt.tags.length
       ? `<div class="mono" style="margin-top:2px;">Tags: ${pt.tags.map((t) => `#${escHtml(t)}`).join(" ")}</div>`
       : "";
-    const parentsHtml = pt.dagParents.length
-      ? `<div class="mono" style="margin-top:2px;color:var(--accent);">DAG Parent(s): ${pt.dagParents.map((p) => escHtml(p.slice(0, 12)) + "…").join(", ")}</div>`
-      : "";
+    const dagChildren = layer.points.filter(
+      (other) => other.pointId !== pt.pointId && other.dagParents.includes(pt.pointId)
+    );
+    const renderDagChip = (pid: string, dirPrefix: string): string => {
+      const target = layer.points.find((x) => x.pointId === pid);
+      if (target) {
+        const snippet = target.bodyText.slice(0, 26).trim() || target.categoryLabel;
+        return `<button type="button" class="dag-link-chip" data-jump-point="${escHtml(pid)}" title="Jump to linked feature ${escHtml(pid)}">${dirPrefix} ${escHtml(snippet)}${target.bodyText.length > 26 ? "…" : ""}</button>`;
+      }
+      return `<span class="mono" title="${escHtml(pid)}">${dirPrefix} ${escHtml(pid.slice(0, 12))}…</span>`;
+    };
+    const parentsHtml =
+      pt.dagParents.length > 0 || dagChildren.length > 0
+        ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;align-items:center;">
+            ${pt.dagParents.map((p) => renderDagChip(p, "← Parent:")).join("")}
+            ${dagChildren.map((c) => renderDagChip(c.pointId, "→ Follow-up:")).join("")}
+          </div>`
+        : "";
     const isHeavyLive = layer.weightClass === "Heavy" && Boolean(layer.freenetLayerContractId);
     const revisionsHtml =
       pt.revisions && pt.revisions.length > 0
@@ -1465,6 +1502,62 @@ async function bootstrap(): Promise<void> {
         if (hash) {
           approvedDownloads.add(hash);
           renderInspector(pt);
+        }
+      });
+    });
+
+    inspector.querySelectorAll<HTMLButtonElement>("button[data-jump-point]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const targetId = btn.dataset.jumpPoint;
+        if (!targetId) return;
+        const target = layer.points.find((x) => x.pointId === targetId);
+        if (!target) return;
+        const c = geometryCentroid(target.geometry);
+        map.setViewport({ centerLat: c.lat, centerLon: c.lon, zoom: Math.max(11.5, map.getViewport().zoom) });
+        map.setSelectedPoint(target.pointId);
+        renderInspector(target);
+        syncAddressBarToCurrentView();
+      });
+    });
+
+    inspector.querySelectorAll<HTMLButtonElement>("button[data-inspect-c2pa]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!wasm) return;
+        const hash = btn.dataset.inspectC2pa;
+        if (!hash) return;
+        const outEl = inspector.querySelector<HTMLElement>(`[data-c2pa-output="${hash}"]`);
+        const att = pt.media.find((m) => m.blobHash === hash);
+        if (!att?.c2paSidecarHash) {
+          if (outEl) outEl.textContent = "No C2PA sidecar hash committed on this attachment.";
+          return;
+        }
+        if (!freenetWs?.connected) {
+          if (outEl) outEl.textContent = att.c2paSummary || `C2PA hash=${att.c2paSidecarHash.slice(0, 14)}… (connect to Freenet to fetch sidecar).`;
+          return;
+        }
+        if (outEl) {
+          outEl.style.color = "var(--accent)";
+          outEl.textContent = `Fetching C2PA JUMBF sidecar ${att.c2paSidecarHash.slice(0, 12)}… from Freenet…`;
+        }
+        try {
+          const fetched = await freenetWs.fetchMediaChunkByHash(layer, att.c2paSidecarHash, 10_000);
+          if (!fetched.bytes || fetched.bytes.length === 0) {
+            throw new Error("Empty or retired C2PA sidecar chunk");
+          }
+          const info = wasm.inspectC2paManifest(bytesToHex(fetched.bytes));
+          const summary = info.present
+            ? `✓ C2PA (${info.status === "c2pa_cose_signed" ? `COSE ${info.signing_alg ?? "signed"}` : info.status}) · gen=${info.claim_generator ?? "unknown"}${info.title ? ` · title=${info.title}` : ""}${info.has_data_hash_assertion ? " · hash-bound" : ""} · ${info.manifest_bytes} B`
+            : "Sidecar fetched, but no valid C2PA JUMBF manifest found.";
+          att.c2paSummary = summary;
+          if (outEl) {
+            outEl.style.color = info.has_cose_signature ? "var(--emerald)" : "var(--amber)";
+            outEl.textContent = summary;
+          }
+        } catch (err) {
+          if (outEl) {
+            outEl.style.color = "var(--rose)";
+            outEl.textContent = `C2PA sidecar fetch failed: ${(err as Error).message}`;
+          }
         }
       });
     });
@@ -1857,6 +1950,8 @@ async function bootstrap(): Promise<void> {
       : "Layer Hub Pins auto mode (visible when zoomed out ≤ z7).";
   });
 
+  let mapFilter: MapFilterState = createDefaultMapFilter();
+
   function refreshLayerView(): void {
     const layer = layers[activeLayerIdx];
     if (!layer) {
@@ -1882,10 +1977,20 @@ async function bootstrap(): Promise<void> {
         ? "Heavy civic dossier / report (≤ 64 KiB CBOR)…"
         : "Civic observation (≤ 4 KiB CBOR)…";
     const snap = evaluateTimeMachine(layer, cutoffTs, applyModFilter);
-    map.setPoints(snap.visiblePoints);
+    const filteredVisible = filterVisiblePoints(snap.visiblePoints, mapFilter);
+    map.setPoints(filteredVisible);
 
     const dateStr = new Date(cutoffTs * 1000).toISOString().slice(0, 10);
-    tmLabel.textContent = `${dateStr} · ${snap.visiblePoints.length}/${snap.totalExistingAtCutoff} visible (${snap.hiddenPointIds.size} hidden)`;
+    const filterActive = isMapFilterActive(mapFilter);
+    tmLabel.textContent = filterActive
+      ? `${dateStr} · ${filteredVisible.length}/${snap.visiblePoints.length} filtered (${snap.hiddenPointIds.size} hidden)`
+      : `${dateStr} · ${snap.visiblePoints.length}/${snap.totalExistingAtCutoff} visible (${snap.hiddenPointIds.size} hidden)`;
+    const filterSummaryEl = document.getElementById("map-filters-summary");
+    if (filterSummaryEl) {
+      filterSummaryEl.textContent = filterActive
+        ? `Map Filters (ACTIVE: ${filteredVisible.length}/${snap.visiblePoints.length})`
+        : "Map Filters (Category / Provenance / Tag / Media)";
+    }
 
     // Update strictly explicit Favorite ★ button & Evergreen / LDI Signal badges
     const isFav = isLayerFavorite(layer);
@@ -2085,6 +2190,206 @@ async function bootstrap(): Promise<void> {
     shareModal.style.display = "none";
     document.getElementById("btn-freenet-put-layer")?.click();
   });
+  // Offline Place & Coordinate Search (650 cities + 239 countries + pasted lat,lon / OSM / Google Maps URLs)
+  const placeSearchInput = document.getElementById("place-search-input") as HTMLInputElement | null;
+  const placeSearchResultsEl = document.getElementById("place-search-results") as HTMLElement | null;
+  let lastPlaceResults: OfflinePlaceResult[] = [];
+
+  function jumpToOfflinePlace(place: OfflinePlaceResult): void {
+    map.setViewport({ centerLat: place.lat, centerLon: place.lon, zoom: place.zoom });
+    setDraftCoord({ lat: place.lat, lon: place.lon });
+    if (placeSearchInput) placeSearchInput.value = place.label;
+    if (placeSearchResultsEl) placeSearchResultsEl.style.display = "none";
+    vitalityStatus.textContent = `Jumped offline to ${place.label} (${place.lat.toFixed(4)}, ${place.lon.toFixed(4)})`;
+    if (window.innerWidth <= 860) setSheetOpen(false);
+  }
+
+  function renderPlaceSearchSuggestions(raw: string): void {
+    if (!placeSearchResultsEl) return;
+    lastPlaceResults = searchOfflinePlaces(raw, map.getWorldMap(), 8);
+    if (lastPlaceResults.length === 0) {
+      placeSearchResultsEl.style.display = "none";
+      placeSearchResultsEl.innerHTML = "";
+      return;
+    }
+    const escP = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    placeSearchResultsEl.innerHTML = lastPlaceResults
+      .map(
+        (r, i) => `<button type="button" class="place-search-item" data-place-idx="${i}">
+          <strong>${escP(r.label)}</strong>
+          <span class="mono">${escP(r.subtitle)}</span>
+        </button>`
+      )
+      .join("");
+    placeSearchResultsEl.style.display = "block";
+    placeSearchResultsEl.querySelectorAll<HTMLButtonElement>("button[data-place-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.placeIdx ?? "-1");
+        if (lastPlaceResults[idx]) jumpToOfflinePlace(lastPlaceResults[idx]);
+      });
+    });
+  }
+
+  placeSearchInput?.addEventListener("input", () => renderPlaceSearchSuggestions(placeSearchInput.value));
+  placeSearchInput?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      const results = searchOfflinePlaces(placeSearchInput.value, map.getWorldMap(), 1);
+      if (results[0]) jumpToOfflinePlace(results[0]);
+    } else if (ev.key === "Escape" && placeSearchResultsEl) {
+      placeSearchResultsEl.style.display = "none";
+    }
+  });
+  document.getElementById("btn-place-search-go")?.addEventListener("click", () => {
+    if (!placeSearchInput) return;
+    const results = searchOfflinePlaces(placeSearchInput.value, map.getWorldMap(), 1);
+    if (results[0]) {
+      jumpToOfflinePlace(results[0]);
+    } else {
+      vitalityStatus.textContent = `No offline place or coordinate matched "${placeSearchInput.value.trim()}".`;
+    }
+  });
+  document.addEventListener("click", (ev) => {
+    const t = ev.target as HTMLElement | null;
+    if (placeSearchResultsEl && !t?.closest(".place-search-wrap")) {
+      placeSearchResultsEl.style.display = "none";
+    }
+  });
+
+  // Map Filters (Category / Provenance / #tag / Media only)
+  const filterVocabEl = document.getElementById("filter-vocab") as HTMLSelectElement | null;
+  const filterProvEl = document.getElementById("filter-provenance") as HTMLSelectElement | null;
+  const filterTagEl = document.getElementById("filter-tag") as HTMLInputElement | null;
+  const btnFilterMediaOnly = document.getElementById("btn-filter-media-only") as HTMLButtonElement | null;
+  filterVocabEl?.addEventListener("change", () => {
+    mapFilter.vocabCode = filterVocabEl.value === "all" ? "all" : Number(filterVocabEl.value);
+    refreshLayerView();
+  });
+  filterProvEl?.addEventListener("change", () => {
+    mapFilter.provenance = filterProvEl.value === "all" ? "all" : Number(filterProvEl.value);
+    refreshLayerView();
+  });
+  filterTagEl?.addEventListener("input", () => {
+    mapFilter.tagQuery = filterTagEl.value;
+    refreshLayerView();
+  });
+  btnFilterMediaOnly?.addEventListener("click", () => {
+    mapFilter.mediaOnly = !mapFilter.mediaOnly;
+    btnFilterMediaOnly.classList.toggle("primary", mapFilter.mediaOnly);
+    refreshLayerView();
+  });
+  document.getElementById("btn-filter-reset")?.addEventListener("click", () => {
+    mapFilter = createDefaultMapFilter();
+    if (filterVocabEl) filterVocabEl.value = "all";
+    if (filterProvEl) filterProvEl.value = "all";
+    if (filterTagEl) filterTagEl.value = "";
+    btnFilterMediaOnly?.classList.remove("primary");
+    refreshLayerView();
+  });
+
+  // GeoJSON Export + GeoJSON / GPX Import
+  document.getElementById("btn-export-geojson")?.addEventListener("click", () => {
+    const layer = layers[activeLayerIdx];
+    if (!layer) return;
+    const snap = evaluateTimeMachine(layer, cutoffTs, applyModFilter);
+    const pts = filterVisiblePoints(snap.visiblePoints, mapFilter);
+    const geojson = exportLayerToGeoJson(layer, pts);
+    const blob = new Blob([geojson], { type: "application/geo+json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${layer.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 48) || "geolattice-layer"}.geojson`;
+    a.click();
+    URL.revokeObjectURL(url);
+    vitalityStatus.textContent = `Exported ${pts.length} feature(s) as standard RFC 7946 GeoJSON.`;
+  });
+  const importGeoFileInput = document.getElementById("import-geo-file") as HTMLInputElement | null;
+  document.getElementById("btn-import-geo")?.addEventListener("click", () => {
+    importGeoFileInput?.click();
+  });
+  importGeoFileInput?.addEventListener("change", async () => {
+    const file = importGeoFileInput.files?.[0];
+    if (!file) return;
+    const layer = layers[activeLayerIdx];
+    if (!layer) return;
+    try {
+      const text = await file.text();
+      const isGpx = file.name.toLowerCase().endsWith(".gpx") || text.trimStart().startsWith("<?xml") || text.includes("<gpx");
+      const imported = isGpx ? parseGpxToFeatures(text) : parseGeoJsonToFeatures(text);
+      if (imported.length === 0) {
+        vitalityStatus.textContent = `No valid Point, LineString, or Polygon features found in ${file.name}.`;
+        return;
+      }
+      // Load first feature straight into Composer draft so the user can review & Sign/Publish on Freenet in 1 click!
+      const first = imported[0];
+      const firstCenter = geometryCentroid(first.geometry);
+      setDraftCoord(firstCenter);
+      newTextEl.value = first.description || first.name;
+      if (first.tags.length > 0) newPointTagsEl.value = first.tags.join(", ");
+      if (first.geometry.kind === "Point") {
+        draftGeomKind = "Point";
+        draftVertices = [];
+      } else if (first.geometry.kind === "LineString") {
+        draftGeomKind = "LineString";
+        draftVertices = [...first.geometry.vertices];
+        draftDirectedEl.checked = Boolean(first.geometry.directed);
+      } else {
+        draftGeomKind = "Polygon";
+        draftVertices = [...first.geometry.outer];
+      }
+      updateDraftGeometryUi();
+
+      // If multiple features, also add them into local preview on the active layer & fit map bounds
+      const allCoords: Coord[] = [];
+      for (const feat of imported) {
+        if (feat.geometry.kind === "Point") allCoords.push(feat.geometry.coord);
+        else if (feat.geometry.kind === "LineString") allCoords.push(...feat.geometry.vertices);
+        else allCoords.push(...feat.geometry.outer);
+      }
+      if (imported.length > 1) {
+        const nowTs = liveNowTs();
+        for (let i = 0; i < imported.length; i++) {
+          const f = imported[i];
+          const pid = wasm
+            ? wasm.blake3Hex(bytesToHex(new TextEncoder().encode(`import:${layer.layerId}:${nowTs}:${i}:${f.name}`)))
+            : `import-${nowTs}-${i}`;
+          layer.points.push({
+            pointId: pid,
+            layerId: layer.layerId,
+            authorPk: freenetWs?.identityPublicKeyHex ?? layer.ownerPk,
+            authorLabel: "imported",
+            createdTs: nowTs,
+            vocabCode: f.vocabCode ?? 1,
+            categoryLabel: VOCAB_LABELS[f.vocabCode ?? 1] ?? "Imported Feature",
+            provenance: 1,
+            isEvent: false,
+            geometry: f.geometry,
+            bodyText: f.description || f.name,
+            tags: Array.from(new Set([...f.tags, isGpx ? "gpx-import" : "geojson-import"])),
+            dagParents: [],
+            countersigns: 0,
+            disputes: 0,
+            media: [],
+          });
+        }
+        schedulePersistWorkspace();
+        refreshLayerView();
+      }
+      map.fitBounds(allCoords, firstCenter, 12.0);
+      const fmt = isGpx ? "GPX" : "GeoJSON";
+      const summaryMsg =
+        imported.length === 1
+          ? `Loaded ${fmt} ${first.geometry.kind} ("${first.name}") into Composer — review on map & click Sign & Add to publish LIVE!`
+          : `Imported ${imported.length} ${fmt} feature(s) (first loaded in Composer for 1-click LIVE publish).`;
+      vitalityStatus.textContent = summaryMsg;
+      powStatusEl.textContent = summaryMsg;
+    } catch (err) {
+      vitalityStatus.textContent = `Geo import error: ${(err as Error).message}`;
+    } finally {
+      importGeoFileInput.value = "";
+    }
+  });
+
   document.getElementById("btn-share-active-layer")?.addEventListener("click", () => {
     const layer = layers[activeLayerIdx];
     if (layer) openShareModal(layer);
@@ -2796,12 +3101,32 @@ async function bootstrap(): Promise<void> {
           kind: number;
           capture_day_utc: number;
           exif_encrypted_hash_hex?: string | null;
+          c2pa_sidecar_hash_hex?: string | null;
         }> = [];
         const uiMediaAttachments: CivicPoint["media"] = [];
 
         if (selectedFile) {
           const rawBuf = new Uint8Array(await selectedFile.arrayBuffer());
           if (isSelectedImage) {
+            // Inspect real C2PA Content Credentials JUMBF manifest BEFORE stripping metadata!
+            let c2paSidecarHash: string | undefined;
+            let c2paSummary: string | undefined;
+            try {
+              const c2pa = wasm.inspectC2paManifest(bytesToHex(rawBuf));
+              if (c2pa.present && c2pa.manifest_jumb_hex) {
+                powStatusEl.textContent = `C2PA manifest detected (${c2pa.signing_alg ?? c2pa.status}) — uploading C2PA sidecar chunk…`;
+                const c2paChunk = await freenetWs.publishMediaChunk(
+                  layer,
+                  hexToBytes(c2pa.manifest_jumb_hex),
+                  "application/octet-stream"
+                );
+                c2paSidecarHash = c2paChunk.blobHashHex;
+                c2paSummary = `✓ C2PA (${c2pa.status === "c2pa_cose_signed" ? `COSE ${c2pa.signing_alg ?? "signed"}` : c2pa.status}) · gen=${c2pa.claim_generator ?? "unknown"} · ${c2pa.manifest_bytes} B`;
+              }
+            } catch {
+              // non-fatal if image has no C2PA
+            }
+
             powStatusEl.textContent = "Extracting EXIF DateTimeOriginal & stripping GPS/EXIF metadata…";
             const prepPhoto = await sanitizeAndPreparePhoto(
               rawBuf,
@@ -2869,6 +3194,7 @@ async function bootstrap(): Promise<void> {
               kind: 0,
               capture_day_utc: prepPhoto.captureDayUtc,
               exif_encrypted_hash_hex: pqEnvelopeHash ?? null,
+              c2pa_sidecar_hash_hex: c2paSidecarHash ?? null,
             });
             uiMediaAttachments.push({
               blobHash: uploaded.blobHashHex,
@@ -2883,6 +3209,9 @@ async function bootstrap(): Promise<void> {
               hasPqExif: Boolean(pqEnvelopeHex),
               pqExifEnvelopeHash: pqEnvelopeHash,
               pqExifEnvelopeHex: pqEnvelopeHex,
+              hasC2pa: Boolean(c2paSidecarHash),
+              c2paSidecarHash,
+              c2paSummary,
             });
           } else {
             if (rawBuf.length === 0 || rawBuf.length > 512 * 1024) {

@@ -151,6 +151,10 @@ export class OfflineVectorMap {
     return { ...this.vp };
   }
 
+  getWorldMap(): GlWorldMap | null {
+    return this.worldMap;
+  }
+
   setDraftGeometry(draft: PointGeometry | null): void {
     this.draftGeometry = draft;
     this.suppressLayerHubs = Boolean(draft && (draft.kind === "LineString" || draft.kind === "Polygon"));
@@ -524,6 +528,51 @@ export class OfflineVectorMap {
     // 6. Layer geometries & zoom-adaptive clusters
     this.lastItems = aggregateForZoom(this.points, this.vp.zoom);
     let clusterCount = 0;
+
+    // 6a. Subtle dashed DAG lineage connectors (parent -> child) when features are unclustered
+    if (this.vp.zoom >= 7.5) {
+      const featureCoordById = new Map<string, [number, number]>();
+      for (const item of this.lastItems) {
+        if (item.kind === "feature") {
+          featureCoordById.set(
+            item.point.pointId,
+            this.project(item.centroid.lon, item.centroid.lat, w, h)
+          );
+        }
+      }
+      ctx.save();
+      for (const item of this.lastItems) {
+        if (item.kind !== "feature" || item.point.dagParents.length === 0) continue;
+        const childPos = featureCoordById.get(item.point.pointId);
+        if (!childPos) continue;
+        for (const parentId of item.point.dagParents) {
+          const parentPos = featureCoordById.get(parentId);
+          if (!parentPos) continue;
+          const highlighted =
+            item.point.pointId === this.selectedPointId || parentId === this.selectedPointId;
+          ctx.beginPath();
+          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = highlighted ? "rgba(56, 189, 248, 0.92)" : "rgba(148, 163, 184, 0.45)";
+          ctx.lineWidth = highlighted ? 2.0 : 1.15;
+          ctx.moveTo(parentPos[0], parentPos[1]);
+          ctx.lineTo(childPos[0], childPos[1]);
+          ctx.stroke();
+          // Small midpoint directional arrow parent -> child
+          const mx = (parentPos[0] + childPos[0]) / 2;
+          const my = (parentPos[1] + childPos[1]) / 2;
+          const ang = Math.atan2(childPos[1] - parentPos[1], childPos[0] - parentPos[0]);
+          ctx.setLineDash([]);
+          ctx.fillStyle = highlighted ? "#38bdf8" : "rgba(148, 163, 184, 0.65)";
+          ctx.beginPath();
+          ctx.moveTo(mx + 4 * Math.cos(ang), my + 4 * Math.sin(ang));
+          ctx.lineTo(mx - 4 * Math.cos(ang - 0.55), my - 4 * Math.sin(ang - 0.55));
+          ctx.lineTo(mx - 4 * Math.cos(ang + 0.55), my - 4 * Math.sin(ang + 0.55));
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
 
     for (const item of this.lastItems) {
       if (item.kind === "cluster") {

@@ -166,6 +166,7 @@ export interface DecodedBucketMedia {
   kind: number;
   capture_day_utc?: number | null;
   exif_encrypted_hash_hex?: string | null;
+  c2pa_sidecar_hash_hex?: string | null;
 }
 
 export interface DecodedBucketPoint {
@@ -196,6 +197,7 @@ export function decodedBucketPointToCivic(
     const binding = mediaBindings?.[m.blob_hash_hex];
     const pqHash = m.exif_encrypted_hash_hex ?? undefined;
     const pqHex = pqHash ? pqExifEnvelopes?.[pqHash] : undefined;
+    const c2paHash = m.c2pa_sidecar_hash_hex ?? undefined;
     return {
       blobHash: m.blob_hash_hex,
       kind: kindMap[m.kind] ?? "Image",
@@ -207,6 +209,8 @@ export function decodedBucketPointToCivic(
       hasPqExif: Boolean(pqHash || pqHex),
       pqExifEnvelopeHash: pqHash,
       pqExifEnvelopeHex: pqHex,
+      hasC2pa: Boolean(c2paHash),
+      c2paSidecarHash: c2paHash,
     };
   });
   const baseLabel = VOCAB_LABELS[p.vocab_code] ?? "Freenet P2P observation";

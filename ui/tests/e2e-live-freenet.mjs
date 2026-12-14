@@ -398,7 +398,7 @@ async function main() {
       !lineInsp?.includes("Cycleway / Route") ||
       !lineInsp?.includes("Documentary Record") ||
       !lineInsp?.includes("#bike-lane") ||
-      !lineInsp?.includes("DAG Parent(s):")
+      !lineInsp?.includes("← Parent:")
     ) {
       throw new Error(`Unexpected LineString Inspector content: ${lineInsp}`);
     }

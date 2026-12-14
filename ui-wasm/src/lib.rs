@@ -479,6 +479,10 @@ pub enum RpcRequest {
     ExtractExifCaptureDay {
         image_hex: String,
     },
+    /// Parse & inspect real C2PA Content Credentials JUMBF manifest (`APP11 JP` in JPEG, `caBX` in PNG, or standalone JUMBF sidecar).
+    InspectC2paManifest {
+        data_hex: String,
+    },
     /// Deterministically derive `ModFilterContract v0.2` address for `(layer_id, authority_pk)`
     /// so third-party readers auto-discover the Layer Owner's `Hide`/`Unhide` log and layer title metadata.
     DeriveModFilterContract {
@@ -947,6 +951,8 @@ pub struct MediaRefRpcInput {
     #[serde(default)]
     pub exif_encrypted_hash_hex: Option<String>,
     #[serde(default)]
+    pub c2pa_sidecar_hash_hex: Option<String>,
+    #[serde(default)]
     pub cover_hash_hex: Option<String>,
     #[serde(default)]
     pub duration_ms: Option<u32>,
@@ -1058,6 +1064,12 @@ fn parse_media_refs(
             .filter(|s| !s.is_empty())
             .map(parse_hash32)
             .transpose()?;
+        let c2pa_sidecar_hash = m
+            .c2pa_sidecar_hash_hex
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(parse_hash32)
+            .transpose()?;
         let cover_hash = m
             .cover_hash_hex
             .as_deref()
@@ -1077,7 +1089,7 @@ fn parse_media_refs(
                 coarse_cell: Some(coarse_cell),
             }),
             exif_encrypted_hash,
-            c2pa_sidecar_hash: None,
+            c2pa_sidecar_hash,
             perceptual_hash: None,
             duration_ms: m.duration_ms,
             claimed_first_appearance: false,
@@ -2244,6 +2256,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                             "kind": m.kind as u8,
                             "capture_day_utc": m.exif_public.and_then(|e| e.capture_day_utc),
                             "exif_encrypted_hash_hex": m.exif_encrypted_hash.map(|h| h.to_hex()),
+                            "c2pa_sidecar_hash_hex": m.c2pa_sidecar_hash.map(|h| h.to_hex()),
                         })
                     })
                     .collect();
@@ -3485,6 +3498,10 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                     "source": "none",
                 })),
             }
+        }
+        RpcRequest::InspectC2paManifest { data_hex } => {
+            let bytes = decode_hex(&data_hex).map_err(|e| e.to_string())?;
+            Ok(inspect_c2pa_bytes(&bytes))
         }
         RpcRequest::DeriveModFilterContract {
             mod_filter_wasm_hex,
@@ -5172,6 +5189,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                             "kind": m.kind as u8,
                             "capture_day_utc": m.exif_public.and_then(|e| e.capture_day_utc),
                             "exif_encrypted_hash_hex": m.exif_encrypted_hash.map(|h| h.to_hex()),
+                            "c2pa_sidecar_hash_hex": m.c2pa_sidecar_hash.map(|h| h.to_hex()),
                             "cover_hash_hex": m.cover_hash.map(|h| h.to_hex()),
                             "duration_ms": m.duration_ms,
                         })
@@ -6348,4 +6366,435 @@ mod tests {
         );
         assert!(bad_raw.contains(r#""status":"err""#), "{bad_raw}");
     }
+
+    #[test]
+    fn rpc_c2pa_jpeg_and_sidecar_inspection() {
+        fn make_box(btype: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+            let total = (8 + payload.len()) as u32;
+            let mut out = Vec::with_capacity(total as usize);
+            out.extend_from_slice(&total.to_be_bytes());
+            out.extend_from_slice(btype);
+            out.extend_from_slice(payload);
+            out
+        }
+        fn make_jumd(uuid: &[u8; 16], label: &str) -> Vec<u8> {
+            let mut p = Vec::new();
+            p.extend_from_slice(uuid);
+            p.push(0x03); // toggles: requestable + label present
+            p.extend_from_slice(label.as_bytes());
+            p.push(0x00);
+            make_box(b"jumd", &p)
+        }
+        // Build CBOR claim (`c2cl`) with `claim_generator` & `dc:title`
+        let claim_val = ciborium::value::Value::Map(vec![
+            (
+                ciborium::value::Value::Text("claim_generator".into()),
+                ciborium::value::Value::Text("GeoLattice-Camera/1.0".into()),
+            ),
+            (
+                ciborium::value::Value::Text("dc:title".into()),
+                ciborium::value::Value::Text("Civic Proof Photo".into()),
+            ),
+        ]);
+        let mut claim_cbor = Vec::new();
+        ciborium::ser::into_writer(&claim_val, &mut claim_cbor).unwrap();
+        let mut c2cl_body = make_jumd(&C2PA_UUID_CLAIM, "c2pa.claim");
+        c2cl_body.extend_from_slice(&make_box(b"cbor", &claim_cbor));
+        let c2cl_box = make_box(b"jumb", &c2cl_body);
+
+        // Build COSE_Sign1 (`c2cs`) with protected header { 1: -7 (ES256) }
+        let prot_map = ciborium::value::Value::Map(vec![(
+            ciborium::value::Value::Integer(1.into()),
+            ciborium::value::Value::Integer((-7).into()),
+        )]);
+        let mut prot_bytes = Vec::new();
+        ciborium::ser::into_writer(&prot_map, &mut prot_bytes).unwrap();
+        let cose_arr = ciborium::value::Value::Array(vec![
+            ciborium::value::Value::Bytes(prot_bytes),
+            ciborium::value::Value::Map(vec![]),
+            ciborium::value::Value::Null,
+            ciborium::value::Value::Bytes(vec![0xab; 64]),
+        ]);
+        let mut cose_cbor = Vec::new();
+        ciborium::ser::into_writer(&cose_arr, &mut cose_cbor).unwrap();
+        let mut c2cs_body = make_jumd(&C2PA_UUID_SIGNATURE, "c2pa.signature");
+        c2cs_body.extend_from_slice(&make_box(b"cbor", &cose_cbor));
+        let c2cs_box = make_box(b"jumb", &c2cs_body);
+
+        // Hard-binding data hash assertion label
+        let mut hash_body = make_jumd(&C2PA_UUID_ASSERTION, "c2pa.hash.data");
+        hash_body.extend_from_slice(&make_box(b"cbor", &[0xa0]));
+        let hash_box = make_box(b"jumb", &hash_body);
+
+        // Manifest store (`c2pa`)
+        let mut store_body = make_jumd(&C2PA_UUID_MANIFEST_STORE, "c2pa");
+        store_body.extend_from_slice(&c2cl_box);
+        store_body.extend_from_slice(&c2cs_box);
+        store_body.extend_from_slice(&hash_box);
+        let jumb = make_box(b"jumb", &store_body);
+
+        // Wrap inside JPEG SOI + APP11 (JP, en=1, z=1) + EOI
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xeb];
+        let seg_len = (2 + 2 + 2 + 4 + jumb.len()) as u16;
+        jpeg.extend_from_slice(&seg_len.to_be_bytes());
+        jpeg.extend_from_slice(b"JP");
+        jpeg.extend_from_slice(&1u16.to_be_bytes());
+        jpeg.extend_from_slice(&1u32.to_be_bytes());
+        jpeg.extend_from_slice(&jumb);
+        jpeg.extend_from_slice(&[0xff, 0xd9]);
+
+        let res = rpc_ok(serde_json::json!({
+            "op": "inspect_c2pa_manifest",
+            "data_hex": encode_hex(&jpeg),
+        }));
+        assert_eq!(res["present"], true);
+        assert_eq!(res["status"], "c2pa_cose_signed");
+        assert_eq!(res["claim_generator"], "GeoLattice-Camera/1.0");
+        assert_eq!(res["title"], "Civic Proof Photo");
+        assert_eq!(res["signing_alg"], "ES256");
+        assert_eq!(res["has_cose_signature"], true);
+        assert_eq!(res["has_data_hash_assertion"], true);
+
+        // Inspecting the extracted raw JUMBF sidecar directly must produce the EXACT same manifest_hash_hex!
+        let sidecar_hex = res["manifest_jumb_hex"].as_str().unwrap();
+        let res2 = rpc_ok(serde_json::json!({
+            "op": "inspect_c2pa_manifest",
+            "data_hex": sidecar_hex,
+        }));
+        assert_eq!(res2["present"], true);
+        assert_eq!(res2["manifest_hash_hex"], res["manifest_hash_hex"]);
+        assert_eq!(res2["signing_alg"], "ES256");
+
+        // Plain non-C2PA JPEG -> present = false, status = "none"
+        let plain = rpc_ok(serde_json::json!({
+            "op": "inspect_c2pa_manifest",
+            "data_hex": "ffd8ffd9",
+        }));
+        assert_eq!(plain["present"], false);
+        assert_eq!(plain["status"], "none");
+    }
+}
+
+// ============================================================================
+// Pure-Rust C2PA Content Credentials (JUMBF / CBOR / COSE_Sign1) Inspector
+// ============================================================================
+
+const C2PA_UUID_MANIFEST_STORE: [u8; 16] = [
+    0xd8, 0xfe, 0xc3, 0xd6, 0x1b, 0x0e, 0x48, 0x3c, 0x92, 0x97, 0x58, 0x28, 0x87, 0x7e, 0xc4, 0x81,
+];
+const C2PA_UUID_CLAIM: [u8; 16] = [
+    0x63, 0x32, 0x63, 0x6c, 0x00, 0x11, 0x00, 0x10, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,
+];
+const C2PA_UUID_SIGNATURE: [u8; 16] = [
+    0x63, 0x32, 0x63, 0x73, 0x00, 0x11, 0x00, 0x10, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,
+];
+const C2PA_UUID_ASSERTION: [u8; 16] = [
+    0x63, 0x62, 0x6f, 0x72, 0x00, 0x11, 0x00, 0x10, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,
+];
+
+fn extract_c2pa_jumbf(data: &[u8]) -> Option<Vec<u8>> {
+    // 1. Standalone JUMBF box starting with [len:4]["jumb"]
+    if data.len() >= 28 && &data[4..8] == b"jumb" && find_subslice(data, &C2PA_UUID_MANIFEST_STORE).is_some() {
+        return Some(data.to_vec());
+    }
+    // 2. JPEG APP11 (0xFF 0xEB) segments with Common Identifier "JP" (ISO/IEC 19566-5)
+    if data.len() >= 4 && data[0] == 0xff && data[1] == 0xd8 {
+        let mut i = 2usize;
+        let mut groups: BTreeMap<u16, Vec<(u32, Vec<u8>)>> = BTreeMap::new();
+        while i + 4 <= data.len() {
+            if data[i] != 0xff {
+                break;
+            }
+            while i < data.len() && data[i] == 0xff {
+                i += 1;
+            }
+            if i >= data.len() {
+                break;
+            }
+            let marker = data[i];
+            i += 1;
+            if marker == 0xd9 || marker == 0xda {
+                break;
+            }
+            if (0xd0..=0xd7).contains(&marker) || marker == 0x01 {
+                continue;
+            }
+            if i + 2 > data.len() {
+                break;
+            }
+            let seg_len = u16::from_be_bytes([data[i], data[i + 1]]) as usize;
+            if seg_len < 2 || i + seg_len > data.len() {
+                break;
+            }
+            let payload = &data[i + 2..i + seg_len];
+            // APP11 (0xEB): CI="JP" (2B), En (2B), Z (4B), JUMBF payload
+            if marker == 0xeb && payload.len() >= 8 && &payload[0..2] == b"JP" {
+                let en = u16::from_be_bytes([payload[2], payload[3]]);
+                let z = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]);
+                let chunk = if z == 1 {
+                    payload[8..].to_vec()
+                } else if payload.len() > 16 && &payload[12..16] == b"jumb" {
+                    // Continuation packets repeat 8-byte box header (LBox + TBox) per ISO 19566-5
+                    payload[16..].to_vec()
+                } else {
+                    payload[8..].to_vec()
+                };
+                groups.entry(en).or_default().push((z, chunk));
+            }
+            i += seg_len;
+        }
+        for (_, mut parts) in groups {
+            parts.sort_by_key(|(z, _)| *z);
+            let mut merged = Vec::new();
+            for (_, p) in parts {
+                merged.extend_from_slice(&p);
+            }
+            if merged.len() >= 28
+                && &merged[4..8] == b"jumb"
+                && find_subslice(&merged, &C2PA_UUID_MANIFEST_STORE).is_some()
+            {
+                return Some(merged);
+            }
+        }
+    }
+    // 3. PNG `caBX` ancillary chunk
+    if data.len() >= 16 && &data[0..8] == b"\x89PNG\r\n\x1a\n" {
+        let mut i = 8usize;
+        while i + 12 <= data.len() {
+            let clen = u32::from_be_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]) as usize;
+            let ctype = &data[i + 4..i + 8];
+            let start = i + 8;
+            let end = start.saturating_add(clen);
+            if end + 4 > data.len() {
+                break;
+            }
+            if ctype == b"caBX" && clen >= 28 && &data[start + 4..start + 8] == b"jumb" {
+                return Some(data[start..end].to_vec());
+            }
+            i = end + 4;
+        }
+    }
+    None
+}
+
+fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > hay.len() {
+        return None;
+    }
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+#[derive(Default)]
+struct C2paParsedSummary {
+    claim_generator: Option<String>,
+    title: Option<String>,
+    signing_alg: Option<String>,
+    has_cose_signature: bool,
+    has_data_hash_assertion: bool,
+    labels: Vec<String>,
+}
+
+fn cose_alg_name(alg: i128) -> Option<&'static str> {
+    match alg {
+        -7 => Some("ES256"),
+        -35 => Some("ES384"),
+        -36 => Some("ES512"),
+        -37 => Some("PS256"),
+        -38 => Some("PS384"),
+        -39 => Some("PS512"),
+        -8 => Some("Ed25519"),
+        _ => None,
+    }
+}
+
+fn parse_cose_sign1_alg(raw: &[u8]) -> (bool, Option<String>) {
+    let val: ciborium::value::Value = match ciborium::de::from_reader(raw) {
+        Ok(v) => v,
+        Err(_) => return (false, None),
+    };
+    // Unwrap optional CBOR Tag(18) for COSE_Sign1
+    let inner = match val {
+        ciborium::value::Value::Tag(18, boxed) => *boxed,
+        other => other,
+    };
+    let arr = match inner {
+        ciborium::value::Value::Array(a) if a.len() == 4 => a,
+        _ => return (false, None),
+    };
+    let sig_ok = matches!(&arr[3], ciborium::value::Value::Bytes(b) if b.len() >= 32);
+    if !sig_ok {
+        return (false, None);
+    }
+    let mut alg_name: Option<String> = None;
+    if let ciborium::value::Value::Bytes(prot) = &arr[0] {
+        if let Ok(ciborium::value::Value::Map(entries)) = ciborium::de::from_reader::<ciborium::value::Value, _>(prot.as_slice()) {
+            for (k, v) in entries {
+                if let (ciborium::value::Value::Integer(ki), ciborium::value::Value::Integer(vi)) = (k, v) {
+                    if i128::from(ki) == 1 {
+                        if let Some(name) = cose_alg_name(i128::from(vi)) {
+                            alg_name = Some(name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (true, alg_name)
+}
+
+fn parse_c2pa_claim_cbor(raw: &[u8], out: &mut C2paParsedSummary) {
+    let Ok(ciborium::value::Value::Map(entries)) = ciborium::de::from_reader::<ciborium::value::Value, _>(raw) else {
+        return;
+    };
+    for (k, v) in entries {
+        if let ciborium::value::Value::Text(key) = k {
+            match key.as_str() {
+                "claim_generator" => {
+                    if let ciborium::value::Value::Text(s) = v {
+                        out.claim_generator = Some(s.chars().take(120).collect());
+                    }
+                }
+                "dc:title" => {
+                    if let ciborium::value::Value::Text(s) = v {
+                        out.title = Some(s.chars().take(120).collect());
+                    }
+                }
+                "alg" => {
+                    if out.signing_alg.is_none() {
+                        if let ciborium::value::Value::Text(s) = v {
+                            out.signing_alg = Some(s.chars().take(24).collect());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn walk_jumbf_boxes(slice: &[u8], depth: u8, out: &mut C2paParsedSummary) {
+    if depth > 8 {
+        return;
+    }
+    let mut i = 0usize;
+    let mut current_uuid: Option<[u8; 16]> = None;
+    let mut current_label: Option<String> = None;
+
+    while i + 8 <= slice.len() {
+        let len32 = u32::from_be_bytes([slice[i], slice[i + 1], slice[i + 2], slice[i + 3]]) as usize;
+        let btype = &slice[i + 4..i + 8];
+        let (hdr_len, box_len) = if len32 == 1 {
+            if i + 16 > slice.len() {
+                break;
+            }
+            let len64 = u64::from_be_bytes([
+                slice[i + 8],
+                slice[i + 9],
+                slice[i + 10],
+                slice[i + 11],
+                slice[i + 12],
+                slice[i + 13],
+                slice[i + 14],
+                slice[i + 15],
+            ]) as usize;
+            (16usize, len64)
+        } else if len32 == 0 {
+            (8usize, slice.len() - i)
+        } else {
+            (8usize, len32)
+        };
+        if box_len < hdr_len || i + box_len > slice.len() {
+            break;
+        }
+        let body = &slice[i + hdr_len..i + box_len];
+
+        if btype == b"jumb" {
+            walk_jumbf_boxes(body, depth + 1, out);
+        } else if btype == b"jumd" && body.len() >= 17 {
+            let mut uuid = [0u8; 16];
+            uuid.copy_from_slice(&body[0..16]);
+            current_uuid = Some(uuid);
+            let toggles = body[16];
+            if (toggles & 0x02) != 0 && body.len() > 17 {
+                let lbl_bytes = &body[17..];
+                let nul = lbl_bytes.iter().position(|&b| b == 0).unwrap_or(lbl_bytes.len());
+                if let Ok(lbl) = std::str::from_utf8(&lbl_bytes[..nul]) {
+                    if !lbl.is_empty() {
+                        current_label = Some(lbl.to_string());
+                        if out.labels.len() < 16 {
+                            out.labels.push(lbl.to_string());
+                        }
+                        if lbl.contains("c2pa.hash.data") {
+                            out.has_data_hash_assertion = true;
+                        }
+                    }
+                }
+            }
+        } else if btype == b"cbor" || btype == b"bfdb" || btype == b"json" {
+            let is_sig = current_uuid == Some(C2PA_UUID_SIGNATURE)
+                || current_label.as_deref().map(|l| l.contains("c2pa.signature")).unwrap_or(false);
+            let is_claim = current_uuid == Some(C2PA_UUID_CLAIM)
+                || current_label.as_deref().map(|l| l.contains("c2pa.claim")).unwrap_or(false);
+            if is_sig {
+                let (ok, alg) = parse_cose_sign1_alg(body);
+                if ok {
+                    out.has_cose_signature = true;
+                    if alg.is_some() {
+                        out.signing_alg = alg;
+                    }
+                }
+            } else if is_claim {
+                parse_c2pa_claim_cbor(body, out);
+            }
+        }
+
+        i += box_len;
+    }
+}
+
+fn inspect_c2pa_bytes(data: &[u8]) -> serde_json::Value {
+    let Some(jumb) = extract_c2pa_jumbf(data) else {
+        return serde_json::json!({
+            "present": false,
+            "status": "none",
+            "manifest_hash_hex": null,
+            "manifest_jumb_hex": null,
+            "manifest_bytes": 0,
+            "claim_generator": null,
+            "title": null,
+            "signing_alg": null,
+            "has_cose_signature": false,
+            "has_data_hash_assertion": false,
+            "labels": [],
+        });
+    };
+    let mut parsed = C2paParsedSummary::default();
+    walk_jumbf_boxes(&jumb, 0, &mut parsed);
+    let hash_hex = Hash32(*blake3::hash(&jumb).as_bytes()).to_hex();
+    let status = if parsed.has_cose_signature {
+        "c2pa_cose_signed"
+    } else if parsed.claim_generator.is_some() || !parsed.labels.is_empty() {
+        "c2pa_unsigned"
+    } else {
+        "invalid"
+    };
+    // Only return raw JUMBF hex when within MediaChunkContract's 256 KiB C2paSidecar limit
+    let jumb_hex = if jumb.len() <= 256 * 1024 {
+        Some(encode_hex(&jumb))
+    } else {
+        None
+    };
+    serde_json::json!({
+        "present": true,
+        "status": status,
+        "manifest_hash_hex": hash_hex,
+        "manifest_jumb_hex": jumb_hex,
+        "manifest_bytes": jumb.len(),
+        "claim_generator": parsed.claim_generator,
+        "title": parsed.title,
+        "signing_alg": parsed.signing_alg,
+        "has_cose_signature": parsed.has_cose_signature,
+        "has_data_hash_assertion": parsed.has_data_hash_assertion,
+        "labels": parsed.labels,
+    })
 }

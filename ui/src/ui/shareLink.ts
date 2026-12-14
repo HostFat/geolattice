@@ -173,8 +173,18 @@ export async function copyTextReliable(text: string): Promise<boolean> {
   let ok = false;
   if (typeof window !== "undefined" && window.parent && window.parent !== window) {
     try {
-      window.parent.postMessage({ type: "clipboard", text: text.slice(0, 2048) }, "*");
+      window.parent.postMessage({ type: "clipboard", text: text.slice(0, 4096) }, "*");
       ok = true;
+      // Inside Freenet's opaque sandboxed iframe (`window.origin === "null"`), the parent bridge
+      // handles clipboard cleanly; avoid invoking navigator.clipboard directly (which emits a
+      // Chromium Permissions Policy console error even inside try/catch).
+      if (
+        (typeof window.origin === "string" && window.origin === "null") ||
+        window.location.origin === "null" ||
+        window.location.search.includes("__sandbox=1")
+      ) {
+        return true;
+      }
     } catch {
       // fall through
     }

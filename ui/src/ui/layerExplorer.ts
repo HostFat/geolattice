@@ -45,6 +45,7 @@ export interface ExplorerQueryResult {
   pageItems: ExplorerLayerRow[];
   remaining: number;
   tabCounts: Record<ExplorerTab, number>;
+  skippedEmptyCount: number;
 }
 
 const TIER_LABELS: Record<number, string> = {
@@ -101,8 +102,11 @@ export function queryExplorerLayers(opts: {
   sort: ExplorerSort;
   searchQuery: string;
   limit: number;
+  hideEmpty?: boolean;
+  activeLayerIdx?: number;
 }): ExplorerQueryResult {
   const q = opts.searchQuery.trim().toLowerCase();
+  const hideEmpty = opts.hideEmpty ?? false;
   const tabCounts: Record<ExplorerTab, number> = {
     area: 0,
     subscribed: 0,
@@ -110,6 +114,14 @@ export function queryExplorerLayers(opts: {
     network: 0,
     samples: 0,
     hidden: 0,
+  };
+  let skippedEmptyCount = 0;
+
+  const isRowEmptyForHide = (r: { layer: CivicLayer; index: number; isSubscribed: boolean; isHidden: boolean }): boolean => {
+    if (!hideEmpty || q.length >= 2) return false;
+    if (r.isHidden || r.isSubscribed) return false;
+    if (opts.activeLayerIdx !== undefined && r.index === opts.activeLayerIdx) return false;
+    return r.layer.points.length === 0;
   };
 
   const rows: ExplorerLayerRow[] = [];
@@ -131,14 +143,17 @@ export function queryExplorerLayers(opts: {
       ...layer.points.map((p) => p.createdTs)
     );
 
+    const emptySkipped = isRowEmptyForHide({ layer, index: i, isSubscribed, isHidden });
     if (isHidden) {
       tabCounts.hidden += 1;
-    } else {
+    } else if (!emptySkipped) {
       if (inArea) tabCounts.area += 1;
       if (isSubscribed) tabCounts.subscribed += 1;
       if (layer.ldiTier === 0) tabCounts.global += 1;
       if (!isSample) tabCounts.network += 1;
       if (isSample) tabCounts.samples += 1;
+    } else {
+      skippedEmptyCount += 1;
     }
 
     rows.push({
@@ -160,6 +175,7 @@ export function queryExplorerLayers(opts: {
   let filtered = rows.filter((r) => {
     if (opts.tab === "hidden") return r.isHidden;
     if (r.isHidden) return false;
+    if (opts.tab !== "subscribed" && isRowEmptyForHide(r)) return false;
     if (opts.tab === "area") return r.inArea;
     if (opts.tab === "subscribed") return r.isSubscribed;
     if (opts.tab === "global") return r.layer.ldiTier === 0;
@@ -212,6 +228,7 @@ export function queryExplorerLayers(opts: {
     pageItems,
     remaining: Math.max(0, totalMatching - pageItems.length),
     tabCounts,
+    skippedEmptyCount,
   };
 }
 
@@ -262,6 +279,7 @@ export function createLayerExplorer(opts: {
   const searchInput = document.getElementById("le-search") as HTMLInputElement;
   const tabsEl = document.getElementById("le-tabs") as HTMLElement;
   const filterChipsEl = document.getElementById("le-filter-chips") as HTMLElement;
+  const btnHideEmpty = document.getElementById("btn-le-hide-empty") as HTMLButtonElement | null;
   const sortSelect = document.getElementById("le-sort") as HTMLSelectElement;
   const listEl = document.getElementById("le-list") as HTMLElement;
   const summaryEl = document.getElementById("le-summary") as HTMLElement;
@@ -274,6 +292,7 @@ export function createLayerExplorer(opts: {
   let activeTab: ExplorerTab = "area";
   let activeFilter: ExplorerFilter = "all";
   let activeSort: ExplorerSort = "score";
+  let hideEmptyLayers = true;
   let searchQuery = "";
   let pageLimit = 25;
   let lastTabCounts: Record<ExplorerTab, number> = {
@@ -304,8 +323,20 @@ export function createLayerExplorer(opts: {
       sort: activeSort,
       searchQuery,
       limit: pageLimit,
+      hideEmpty: hideEmptyLayers,
+      activeLayerIdx: activeIdx,
     });
     lastTabCounts = result.tabCounts;
+
+    if (btnHideEmpty) {
+      btnHideEmpty.className = `pill ${hideEmptyLayers ? "ok" : ""}`;
+      btnHideEmpty.setAttribute("aria-pressed", String(hideEmptyLayers));
+      btnHideEmpty.textContent = hideEmptyLayers
+        ? result.skippedEmptyCount > 0
+          ? `Hide empty (${result.skippedEmptyCount})`
+          : "Hide empty: ON"
+        : "Show empty: ALL";
+    }
 
     // Update topbar picker button label & nearby badge
     if (activeLayer && !hiddenSet.has(activeLayer.layerId)) {
@@ -350,7 +381,7 @@ export function createLayerExplorer(opts: {
     // Only rebuild the card list when modal is open (zero DOM cost while browsing map!)
     if (modal.style.display !== "flex") return;
 
-    summaryEl.textContent = `Showing ${result.pageItems.length} of ${result.totalMatching} layer(s) · Explicit Favorites ★: ${result.tabCounts.subscribed}`;
+    summaryEl.textContent = `Showing ${result.pageItems.length} of ${result.totalMatching} layer(s) · Favorites ★: ${result.tabCounts.subscribed}${result.skippedEmptyCount > 0 ? ` · ${result.skippedEmptyCount} empty hidden` : ""}`;
 
     // Contextual batch actions for Samples / Hidden tabs
     if (activeTab === "samples" && result.tabCounts.samples > 0) {
@@ -536,6 +567,12 @@ export function createLayerExplorer(opts: {
       pageLimit = 25;
       render();
     });
+  });
+
+  btnHideEmpty?.addEventListener("click", () => {
+    hideEmptyLayers = !hideEmptyLayers;
+    pageLimit = 25;
+    render();
   });
 
   sortSelect.addEventListener("change", () => {

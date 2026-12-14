@@ -159,6 +159,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               <button type="button" data-le-filter="Evergreen">Evergreen</button>
               <button type="button" data-le-filter="Mine">Mine</button>
             </div>
+            <button type="button" id="btn-le-hide-empty" class="pill ok" aria-pressed="true" style="cursor:pointer;font-size:11px;padding:3px 8px;" title="Ignore empty layers (0 pts) by default — click to include empty layers">Hide empty: ON</button>
             <select id="le-sort" style="width:auto;min-width:130px;font-size:11px;padding:3px 6px;">
               <option value="score" selected>Sort: Score S</option>
               <option value="nearest">Sort: Nearest</option>
@@ -269,6 +270,13 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               <h3>Layer &amp; Discovery (LDI)</h3>
               ${helpIconHtml("ldi-discovery")}
             </div>
+            <div class="place-search-wrap">
+              <div class="row" style="margin-bottom:4px;">
+                <input type="text" id="place-search-input" placeholder="Search city, country, lat,lon or OSM URL (offline)…" autocomplete="off" style="font-size:11px;" />
+                <button type="button" id="btn-place-search-go" title="Jump to place or coordinates">Go</button>
+              </div>
+              <div id="place-search-results" class="place-search-results" style="display:none;"></div>
+            </div>
             <div id="layer-buckets-row" class="badge-list" style="margin-top:0;margin-bottom:6px;"></div>
             <div class="row">
               <button id="btn-freenet-discover-ldi" title="Discover layers & shards near the current map center, active layer, and Global tier">Discover Here (LDI)</button>
@@ -287,12 +295,44 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               <span id="pow-pill" class="pill">PoW: —</span>
               <span id="cluster-pill" class="pill">Items: —</span>
             </div>
+            <details class="collapsible-section" id="map-filters-details">
+              <summary><span id="map-filters-summary">Map Filters (Category / Provenance / Tag / Media)</span></summary>
+              <div class="row">
+                <select id="filter-vocab" title="Filter by category" style="flex:1;min-width:0;font-size:11px;">
+                  <option value="all" selected>All Categories</option>
+                  <option value="1">${VOCAB_LABELS[1]}</option>
+                  <option value="2">${VOCAB_LABELS[2]}</option>
+                  <option value="3">${VOCAB_LABELS[3]}</option>
+                  <option value="4">${VOCAB_LABELS[4]}</option>
+                  <option value="5">${VOCAB_LABELS[5]}</option>
+                  <option value="6">${VOCAB_LABELS[6]}</option>
+                </select>
+                <select id="filter-provenance" title="Filter by provenance tier" style="flex:1;min-width:0;font-size:11px;">
+                  <option value="all" selected>All Provenance</option>
+                  <option value="0">${PROVENANCE_LABELS[0]}</option>
+                  <option value="1">${PROVENANCE_LABELS[1]}</option>
+                  <option value="2">${PROVENANCE_LABELS[2]}</option>
+                  <option value="3">${PROVENANCE_LABELS[3]}</option>
+                  <option value="4">${PROVENANCE_LABELS[4]}</option>
+                </select>
+              </div>
+              <div class="row" style="margin-bottom:2px;">
+                <input type="text" id="filter-tag" placeholder="Filter #tag or text…" style="flex:1;font-size:11px;" />
+                <button type="button" id="btn-filter-media-only" title="Show only features with attached media">Media only</button>
+                <button type="button" id="btn-filter-reset" title="Clear all map filters">Reset</button>
+              </div>
+            </details>
             <details class="collapsible-section" id="layer-signals-details" open>
-              <summary>Community Signals &amp; Snapshot Export</summary>
+              <summary>Community Signals &amp; GeoJSON / GPX</summary>
               <div class="row">
                 <button id="btn-signal-deboost">Deboost (72h PoW)</button>
                 <button id="btn-signal-defend">Defend (72h PoW)</button>
-                <button id="btn-export-snapshot" title="Download portable JSON snapshot">Export JSON</button>
+                <button id="btn-export-snapshot" title="Download portable JSON snapshot">JSON ↓</button>
+              </div>
+              <div class="row" style="margin-bottom:2px;">
+                <button type="button" id="btn-export-geojson" title="Export active layer as standard RFC 7946 GeoJSON">GeoJSON ↓</button>
+                <button type="button" id="btn-import-geo" title="Import GeoJSON or GPX track/waypoints into composer or layer">Import GPX/GeoJSON ↑</button>
+                <input type="file" id="import-geo-file" accept=".geojson,.json,.gpx,application/geo+json,application/gpx+xml" style="display:none;" />
               </div>
             </details>
             <div id="vitality-status" class="mono" style="margin-top:4px;">Completed layers stay discoverable via Evergreen PoW votes.</div>

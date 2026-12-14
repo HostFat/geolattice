@@ -445,6 +445,7 @@ export class GeoLatticeWasm {
       kind?: number;
       capture_day_utc?: number | null;
       exif_encrypted_hash_hex?: string | null;
+      c2pa_sidecar_hash_hex?: string | null;
     }>;
     powNonce?: number;
   }): {
@@ -495,6 +496,7 @@ export class GeoLatticeWasm {
       kind?: number;
       capture_day_utc?: number | null;
       exif_encrypted_hash_hex?: string | null;
+      c2pa_sidecar_hash_hex?: string | null;
     }>;
     floorQ8: number;
     powNonce: number;
@@ -558,6 +560,7 @@ export class GeoLatticeWasm {
         kind: number;
         capture_day_utc?: number | null;
         exif_encrypted_hash_hex?: string | null;
+        c2pa_sidecar_hash_hex?: string | null;
       }>;
       header_cbor_hex?: string;
     }>;
@@ -1089,6 +1092,22 @@ export class GeoLatticeWasm {
     source: "exif_datetime_original" | "none";
   } {
     return this.rpc({ op: "extract_exif_capture_day", image_hex: imageHex });
+  }
+
+  inspectC2paManifest(dataHex: string): {
+    present: boolean;
+    status: "none" | "c2pa_cose_signed" | "c2pa_unsigned" | "invalid";
+    manifest_hash_hex: string | null;
+    manifest_jumb_hex: string | null;
+    manifest_bytes: number;
+    claim_generator: string | null;
+    title: string | null;
+    signing_alg: string | null;
+    has_cose_signature: boolean;
+    has_data_hash_assertion: boolean;
+    labels: string[];
+  } {
+    return this.rpc({ op: "inspect_c2pa_manifest", data_hex: dataHex });
   }
 
   deriveModFilterContract(input: {
@@ -1767,6 +1786,7 @@ export class GeoLatticeWasm {
       kind?: number;
       capture_day_utc?: number | null;
       exif_encrypted_hash_hex?: string | null;
+      c2pa_sidecar_hash_hex?: string | null;
       cover_hash_hex?: string | null;
       duration_ms?: number | null;
     }>;
@@ -1820,6 +1840,7 @@ export class GeoLatticeWasm {
       kind?: number;
       capture_day_utc?: number | null;
       exif_encrypted_hash_hex?: string | null;
+      c2pa_sidecar_hash_hex?: string | null;
       cover_hash_hex?: string | null;
       duration_ms?: number | null;
     }>;
@@ -1988,6 +2009,7 @@ export class GeoLatticeWasm {
         kind: number;
         capture_day_utc?: number | null;
         exif_encrypted_hash_hex?: string | null;
+        c2pa_sidecar_hash_hex?: string | null;
         cover_hash_hex?: string | null;
         duration_ms?: number | null;
       }>;

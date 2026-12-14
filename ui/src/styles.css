@@ -287,6 +287,61 @@ button.fav-active {
   word-break: break-word;
 }
 
+.place-search-wrap {
+  position: relative;
+  margin-bottom: 4px;
+}
+
+.place-search-results {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  z-index: 35;
+  background: rgba(10, 17, 30, 0.98);
+  border: 1px solid var(--panel-border);
+  border-radius: 7px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.place-search-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 6px 9px;
+  border: none;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  font-size: 12px;
+}
+
+.place-search-item:hover {
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.dag-link-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  font-size: 10.5px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  color: #bae6fd;
+  cursor: pointer;
+}
+
+.dag-link-chip:hover {
+  background: rgba(56, 189, 248, 0.25);
+}
+
 .zoom-controls {
   display: flex;
   flex-direction: column;
