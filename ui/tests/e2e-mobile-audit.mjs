@@ -129,12 +129,16 @@ async function main() {
     console.log(`[mobile-audit] Single-row mobile topbar (${Math.round(topbarBox.height)}px), "+" & "☰" icons, and untruncated 2-row Time Machine verified!`);
     console.log(`[mobile-audit] Zero overlap & zero horizontal overflow verified at 390x844!`);
 
-    // 2. Open + New modal & verify fit on mobile, then reset demo for clean test
+    // 2. Open + New modal, verify backdrop click closes it, then reopen & reset demo for clean test
     await root.locator("#btn-new-layer-open").click();
     const nlBox = await root.locator("#new-layer-modal .modal-card").boundingBox();
     if (!nlBox || nlBox.width > 390 || nlBox.height > 844) {
       throw new Error(`New Layer modal overflows 390x844: ${JSON.stringify(nlBox)}`);
     }
+    // Click outside the modal card on the dark backdrop -> modal must close!
+    await root.locator("#new-layer-modal").click({ position: { x: 6, y: 6 } });
+    await root.locator("#new-layer-modal").waitFor({ state: "hidden", timeout: 5_000 });
+    await root.locator("#btn-new-layer-open").click();
     await root.locator("#btn-reset-demo").click();
     await page.waitForTimeout(400);
 

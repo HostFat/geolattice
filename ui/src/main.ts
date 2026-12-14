@@ -868,6 +868,9 @@ async function bootstrap(): Promise<void> {
   document.getElementById("btn-about-close")?.addEventListener("click", () => {
     aboutModal.style.display = "none";
   });
+  aboutModal.addEventListener("click", (ev) => {
+    if (ev.target === aboutModal) aboutModal.style.display = "none";
+  });
 
   function updateNewLayerTargetPreview(): void {
     if (!wasm) return;
@@ -892,6 +895,16 @@ async function bootstrap(): Promise<void> {
   });
   document.getElementById("btn-new-layer-close")?.addEventListener("click", () => {
     newLayerModal.style.display = "none";
+  });
+  newLayerModal.addEventListener("click", (ev) => {
+    if (ev.target === newLayerModal) newLayerModal.style.display = "none";
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape") return;
+    if (newLayerModal.style.display === "flex") newLayerModal.style.display = "none";
+    if (aboutModal.style.display === "flex") aboutModal.style.display = "none";
+    if (shareModal.style.display === "flex") shareModal.style.display = "none";
+    if (gpsModal.style.display === "flex") gpsModal.style.display = "none";
   });
 
   document.getElementById("btn-reset-demo")?.addEventListener("click", () => {
