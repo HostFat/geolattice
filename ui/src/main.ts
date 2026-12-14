@@ -1369,8 +1369,8 @@ async function bootstrap(): Promise<void> {
         : pt.geometry.kind === "LineString"
           ? pt.geometry.vertices[0] ?? layer.center
           : pt.geometry.outer[0] ?? layer.center;
-    const geoMapsHref = ptCoord
-      ? `geo:${ptCoord.lat.toFixed(6)},${ptCoord.lon.toFixed(6)}?q=${ptCoord.lat.toFixed(6)},${ptCoord.lon.toFixed(6)}`
+    const ptCoordText = ptCoord
+      ? `${ptCoord.lat.toFixed(6)}, ${ptCoord.lon.toFixed(6)}`
       : null;
     const historyTimeline = buildPointHistoryTimeline(layer, pt);
     const hasPinDiff = historyTimeline.length >= 2;
@@ -1394,7 +1394,7 @@ async function bootstrap(): Promise<void> {
         <button id="btn-point-countersign" title="Sign live SignalRecord::Countersign (12-bit PoW)">✓ Countersign</button>
         <button id="btn-point-dispute" title="Sign live SignalRecord::Dispute (12-bit PoW)">⚑ Dispute</button>
         <button type="button" id="btn-point-share" title="Create shareable Freenet link & offline QR for this feature">🔗 Share</button>
-        ${geoMapsHref ? `<a class="btn-link" href="${geoMapsHref}" title="Open coordinates in device Maps app (OsmAnd, Organic Maps, Google/Apple Maps)">🧭 Maps</a>` : ""}
+        ${ptCoordText ? `<button type="button" id="btn-point-copy-coords" title="Copy WGS84 coordinates (${escHtml(ptCoordText)}) to clipboard">📋 Coords</button>` : ""}
         ${pinDiffBtnHtml}
       </div>
       ${heavyRevFormHtml}
@@ -1623,6 +1623,21 @@ async function bootstrap(): Promise<void> {
     inspector.querySelector("#btn-point-countersign")?.addEventListener("click", () => void handlePointSignal("Countersign"));
     inspector.querySelector("#btn-point-dispute")?.addEventListener("click", () => void handlePointSignal("Dispute"));
     inspector.querySelector("#btn-point-share")?.addEventListener("click", () => openShareModal(layer, pt));
+    const copyCoordsBtn = inspector.querySelector("#btn-point-copy-coords") as HTMLButtonElement | null;
+    if (copyCoordsBtn && ptCoordText) {
+      copyCoordsBtn.addEventListener("click", async () => {
+        const ok = await copyTextReliable(ptCoordText);
+        copyCoordsBtn.textContent = ok ? "✓ Copied" : "📋 Coords";
+        vitalityStatus.textContent = ok
+          ? `Copied coordinates: ${ptCoordText}`
+          : `Coordinates: ${ptCoordText}`;
+        if (ok) {
+          window.setTimeout(() => {
+            if (copyCoordsBtn.isConnected) copyCoordsBtn.textContent = "📋 Coords";
+          }, 1800);
+        }
+      });
+    }
     syncAddressBarToCurrentView();
 
     inspector.querySelectorAll<HTMLButtonElement>("button[data-download-blob]").forEach((btn) => {
