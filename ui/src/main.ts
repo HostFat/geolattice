@@ -3124,25 +3124,42 @@ async function bootstrap(): Promise<void> {
   }
   syncGpsModalUi();
 
-  function applyGpsReading(reading: RoundedGpsReading, centerMap: boolean, persistChange = false): void {
+  function applyGpsReading(
+    reading: RoundedGpsReading,
+    opts: { centerMap: boolean; applyZoom: boolean; updateDraft: boolean; persistChange: boolean }
+  ): void {
     const spec = GPS_ROUNDING_SPECS[reading.mode];
+    const prevRounded = gpsState.reading?.rounded ?? null;
+    const moved =
+      !prevRounded ||
+      prevRounded.lat !== reading.rounded.lat ||
+      prevRounded.lon !== reading.rounded.lon;
     gpsState.enabled = true;
     gpsState.reading = reading;
     gpsState.error = null;
-    setDraftCoord(reading.rounded);
+    if (opts.updateDraft) {
+      setDraftCoord(reading.rounded);
+    }
     map.setGpsReading(reading);
-    if (centerMap) {
-      map.setViewport({
-        centerLat: reading.rounded.lat,
-        centerLon: reading.rounded.lon,
-        zoom: spec.recommendedZoom,
-      });
+    if (opts.centerMap && (opts.applyZoom || moved)) {
+      map.setViewport(
+        opts.applyZoom
+          ? {
+              centerLat: reading.rounded.lat,
+              centerLon: reading.rounded.lon,
+              zoom: spec.recommendedZoom,
+            }
+          : {
+              centerLat: reading.rounded.lat,
+              centerLon: reading.rounded.lon,
+            }
+      );
     }
     const accNote = reading.sensorAccuracyMeters ? `, sensor ±${reading.sensorAccuracyMeters}m` : "";
     gpsOutput.textContent = `${gpsState.watching ? "Live follow" : "Centered"} @ ${reading.rounded.lat}, ${reading.rounded.lon} (${reading.coarseCellLabel}, r≈${reading.radiusMeters}m${accNote}, z${spec.recommendedZoom})`;
     renderGpsPermBadge("granted");
     syncGpsModalUi();
-    if (persistChange) {
+    if (opts.persistChange) {
       persistGpsPrefsNow();
     }
   }
@@ -3189,7 +3206,12 @@ async function bootstrap(): Promise<void> {
             firstFixSettled = true;
             gpsRequestInFlight = false;
             btnGpsConfirm.disabled = false;
-            applyGpsReading(reading, centerMap, isFirst && !autoRestore);
+            applyGpsReading(reading, {
+              centerMap,
+              applyZoom: isFirst,
+              updateDraft: isFirst,
+              persistChange: isFirst && !autoRestore,
+            });
             if (isFirst) {
               gpsModal.style.display = "none";
             }
@@ -3223,7 +3245,12 @@ async function bootstrap(): Promise<void> {
 
     try {
       const reading = await requestOptInBrowserGps(gpsState.mode);
-      applyGpsReading(reading, centerMap, !autoRestore);
+      applyGpsReading(reading, {
+        centerMap,
+        applyZoom: true,
+        updateDraft: true,
+        persistChange: !autoRestore,
+      });
       gpsModal.style.display = "none";
     } catch (err) {
       const e = err as { code?: number; message?: string };

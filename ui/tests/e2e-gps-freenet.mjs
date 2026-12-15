@@ -131,12 +131,20 @@ try {
   }
   console.log(`[e2e-gps] One-shot GPS acquired & locally rounded: ${outText}`);
 
-  // 5. Enable Live Follow (watchPosition) with Block ~110m precision, then move device position
+  // 5. Enable Live Follow (watchPosition) with Block ~110m precision, zoom out manually, then move device position
+  //    Verify user's manual zoom-out is preserved across subsequent GPS watch ticks (no zoom snap-back!).
   await frame.locator("#btn-gps-open").click();
   await frame.locator("#gps-mode").selectOption("block_100m");
   await frame.locator("#gps-live-watch").check();
   await frame.locator("#btn-gps-confirm").click();
   await frame.locator("#gps-modal").waitFor({ state: "hidden", timeout: 15_000 });
+
+  // Zoom out 3 steps (from z14.5 -> ~z11.5) while Live follow is active
+  await frame.locator("#zoom-out").click();
+  await frame.locator("#zoom-out").click();
+  await frame.locator("#zoom-out").click();
+  await page.waitForTimeout(200);
+  const hashBeforeTick = await frame.evaluate(() => window.location.hash || window.location.search);
 
   await context.setGeolocation({ latitude: 45.46421, longitude: 9.19002, accuracy: 6 });
   await frame.waitForFunction(
@@ -144,7 +152,16 @@ try {
     null,
     { timeout: 15_000 }
   );
-  console.log(`[e2e-gps] Live watchPosition update verified: ${await frame.locator("#gps-output").textContent()}`);
+  // Confirm zoom did NOT snap back to z14.5 after the new GPS tick!
+  const zoomAfterTick = await frame.evaluate(() => {
+    const h = window.location.hash || "";
+    const m = h.match(/[?&#]z=([\d.]+)/);
+    return m ? Number(m[1]) : null;
+  });
+  if (zoomAfterTick !== null && zoomAfterTick >= 14.0) {
+    throw new Error(`Zoom snapped back to z${zoomAfterTick} on GPS watch tick (before=${hashBeforeTick})!`);
+  }
+  console.log(`[e2e-gps] Live watchPosition update verified (zoom preserved: z=${zoomAfterTick}): ${await frame.locator("#gps-output").textContent()}`);
 
   // 6. Reload page -> verify persisted GPS preference automatically re-enables GPS with ZERO prompt!
   await page.waitForTimeout(900);
