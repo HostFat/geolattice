@@ -35,7 +35,7 @@ export interface HdBasemapStatus {
 export type GlobalSearchLoadState = "idle" | "loading" | "ready" | "partial" | "unavailable";
 
 const MAX_CACHED_TILES = 16;
-const FAILED_TILE_RETRY_MS = 45_000;
+const FAILED_TILE_RETRY_MS = 120_000;
 const MAX_CONCURRENT_TILE_FETCHES = 2;
 
 export class BasemapTileManager {

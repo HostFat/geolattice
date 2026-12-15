@@ -24,6 +24,8 @@ export interface ShareTarget {
   /** Optional crossed 2nd layer ID for shareable 2-click Cross-Layer Spatial Join links (`&x=...&xr=...`). */
   crossLayerId?: string;
   crossRadiusMeters?: number;
+  /** Optional Tier C City Street Pack immutable Freenet manifest Contract ID (`#pack=...`). */
+  packContractId?: string;
 }
 
 function fmtCoord(c: Coord): string {
@@ -65,6 +67,7 @@ export function encodeShareParams(target: ShareTarget): string {
   ) {
     params.set("xr", String(Math.round(target.crossRadiusMeters)));
   }
+  if (target.packContractId) params.set("pack", target.packContractId);
   return params.toString();
 }
 
@@ -75,7 +78,13 @@ function parseParamsObject(raw: string): ShareTarget | null {
   const qIdx = cleaned.indexOf("?");
   const hIdx = cleaned.indexOf("#");
   let payload = cleaned;
-  if (qIdx >= 0 && !cleaned.startsWith("l=") && !cleaned.startsWith("p=") && !cleaned.startsWith("cid=")) {
+  if (
+    qIdx >= 0 &&
+    !cleaned.startsWith("l=") &&
+    !cleaned.startsWith("p=") &&
+    !cleaned.startsWith("cid=") &&
+    !cleaned.startsWith("pack=")
+  ) {
     payload = cleaned.slice(qIdx + 1);
   } else if (hIdx >= 0) {
     payload = cleaned.slice(hIdx + 1);
@@ -84,7 +93,8 @@ function parseParamsObject(raw: string): ShareTarget | null {
   const layerId = (sp.get("l") ?? "").trim();
   const pointId = (sp.get("p") ?? "").trim() || undefined;
   const cid = (sp.get("cid") ?? "").trim() || undefined;
-  if (!layerId && !cid) return null;
+  const packContractId = (sp.get("pack") ?? "").trim() || undefined;
+  if (!layerId && !cid && !packContractId) return null;
 
   const tierRaw = sp.get("t");
   const tierNum = tierRaw !== null ? Number(tierRaw) : NaN;
@@ -117,6 +127,7 @@ function parseParamsObject(raw: string): ShareTarget | null {
     cid,
     crossLayerId,
     crossRadiusMeters,
+    packContractId,
   };
 }
 

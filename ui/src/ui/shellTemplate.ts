@@ -40,6 +40,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <button type="button" id="btn-toggle-hubs" title="Toggle spatial Layer Hub Pins on map (auto-enabled when zoomed out <= z7)">🌐</button>
             <button type="button" id="btn-gps-open" title="Opt-in GPS Privacy (disabled by default)">⌖</button>
             <button type="button" id="btn-toggle-hd-map" class="hd-btn hd-active" aria-pressed="true" title="HD Basemap Tiles from Freenet (10m roads, rail, urban areas, airports, 71k towns at z >= 6.5) — click to toggle">HD</button>
+            <button type="button" id="btn-tierc-open" class="hd-btn" title="City Street Packs (Tier C — urban streets, names & transit from local .glpack / OSM or Freenet)">🏙</button>
           </div>
           <button type="button" id="btn-search-this-area" class="search-area-btn" style="display:none;" title="Query Freenet LDI layers in this map area">
             🔍 Search this area
@@ -269,6 +270,51 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               Migration: Use <strong>Export Seed</strong> + <strong>Export Workspace</strong> before switching devices.
             </div>
           </details>
+        </div>
+      </div>
+
+      <!-- CITY STREET PACKS (TIER C — ON-DEMAND LOCAL & FREENET URBAN MAPS) -->
+      <div id="tierc-modal" class="modal-backdrop">
+        <div class="card modal-card about-modal-card" style="max-width:540px;">
+          <div class="row" style="margin-bottom:6px;">
+            <h3 style="margin:0;">🏙 City Street Packs (Tier C)</h3>
+            <button type="button" id="btn-tierc-close">Close ✕</button>
+          </div>
+          <p class="muted" style="margin:0 0 8px 0;font-size:12px;">
+            Add detailed urban street names, parks, and transit stops (<code>z &gt;= 11</code>) for your city — stored in local browser <strong>IndexedDB</strong> (never consuming your Freenet delegate quota) and optionally published as immutable <code>&lt;= 384 KiB</code> Freenet chunks.
+          </p>
+
+          <div class="tierc-section">
+            <div class="mono" style="margin-bottom:4px;color:#bae6fd;font-weight:600;">Load from File (Scenario B — Local / Offline)</div>
+            <div class="row" style="margin-bottom:4px;">
+              <input type="file" id="tierc-file-input" accept=".glpack,.json,.geojson,.gz" style="display:none;" />
+              <button type="button" id="btn-tierc-import-file" class="primary" style="flex:1;">📂 Import .glpack / OSM JSON / GeoJSON</button>
+            </div>
+            <div class="mono" style="font-size:10.5px;color:var(--muted);">Accepts native <code>.glpack</code>, OpenStreetMap Overpass <code>.json</code>, or <code>.geojson</code> road exports (auto-tiled into &lt;= 384 KiB <code>GLT2</code> chunks).</div>
+          </div>
+
+          <div class="tierc-section">
+            <div class="mono" style="margin-bottom:4px;color:#bae6fd;font-weight:600;">Subscribe from Freenet (Scenario A — P2P On-Demand)</div>
+            <div class="row" style="margin-bottom:0;">
+              <input type="text" id="tierc-freenet-cid" placeholder="Paste Tier C Pack Manifest Contract ID…" style="flex:1;font-size:11.5px;" />
+              <button type="button" id="btn-tierc-subscribe" class="primary">Load Pack</button>
+            </div>
+          </div>
+
+          <div class="tierc-section tierc-why-box">
+            <div class="mono" style="margin-bottom:4px;color:#fde68a;font-weight:600;">Why a separate .html file is needed to download new city streets</div>
+            <p class="muted" style="margin:0 0 6px 0;font-size:11.5px;line-height:1.45;">
+              Freenet's security sandbox (<code>Content-Security-Policy</code>) <strong>strictly blocks web apps from contacting external Internet servers</strong> (including OpenStreetMap). That privacy guarantee stops any Freenet dApp from silently leaking your IP — so GeoLattice itself cannot query OpenStreetMap directly.
+            </p>
+            <p class="muted" style="margin:0 0 8px 0;font-size:11.5px;line-height:1.45;">
+              To generate a street pack for your city without any central server: download the tiny self-contained builder below once, open it <strong>outside Freenet</strong> (on Android choose <strong>Open with Chrome or Firefox</strong> — not Android's built-in HTML Viewer, which disables JavaScript), save the downloaded <code>.osm.json</code>, and import it above. <em>(Or export roads directly from <code>overpass-turbo.eu</code> as GeoJSON/JSON without downloading the builder.)</em>
+            </p>
+            <button type="button" id="btn-tierc-download-builder" style="width:100%;">⬇ Download Offline Street Pack Builder (.html)</button>
+          </div>
+
+          <div id="tierc-status" class="mono" style="margin:6px 0;color:#7dd3fc;"></div>
+          <div class="mono" style="margin:6px 0 4px;font-weight:600;">Installed &amp; Subscribed City Packs</div>
+          <div id="tierc-packs-list" class="tierc-packs-list"></div>
         </div>
       </div>
 

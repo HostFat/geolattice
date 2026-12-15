@@ -9,6 +9,7 @@
  */
 
 import { PersistedGpsPrefs } from "../geo/gps";
+import { PersistedTierCPackRef } from "../map/tierCPacks";
 import { CivicLayer, CivicPoint, SuccessionProposalItem } from "../types/model";
 import { GeoLatticeWasm } from "../wasm/bridge";
 
@@ -89,6 +90,7 @@ export function buildCompactWorkspacePayload(opts: {
   gpsPrefs?: PersistedGpsPrefs;
   advancedMode?: boolean;
   overlayLayerIds?: string[];
+  tierCPacks?: PersistedTierCPackRef[];
 }): {
   version: 2;
   activeLayerIdx: number;
@@ -98,6 +100,7 @@ export function buildCompactWorkspacePayload(opts: {
   gpsPrefs?: PersistedGpsPrefs;
   advancedMode?: boolean;
   overlayLayerIds?: string[];
+  tierCPacks?: PersistedTierCPackRef[];
   layers: CivicLayer[];
 } {
   const compactForDelegate = opts.compactForDelegate ?? true;
@@ -156,6 +159,7 @@ export function buildCompactWorkspacePayload(opts: {
     ...(opts.overlayLayerIds && opts.overlayLayerIds.length > 0
       ? { overlayLayerIds: opts.overlayLayerIds.slice(0, 3) }
       : {}),
+    ...(opts.tierCPacks && opts.tierCPacks.length > 0 ? { tierCPacks: opts.tierCPacks } : {}),
     layers: compactLayers,
   };
 }

@@ -246,6 +246,10 @@ export class FreenetWsClient {
   private publicChunkChain: Promise<unknown> = Promise.resolve();
   private readonly wasmCache = new Map<string, string>();
   private readonly subscribedContracts: string[] = [];
+  private readonly notFoundCache = new Map<string, number>();
+  private readonly lastWorkspaceChunkCounts = new Map<string, number>();
+  private activeStreamingPuts = 0;
+  private readonly streamingPutQueue: Array<() => void> = [];
   private rpcChain: Promise<unknown> = Promise.resolve();
   private activeWaiter: ((msg: Record<string, unknown>) => boolean) | null = null;
   private activeWaiterAbort: ((reason: string) => void) | null = null;
@@ -279,6 +283,53 @@ export class FreenetWsClient {
   }
 
   private reconnectInFlight: Promise<boolean> | null = null;
+
+  private isCachedNotFound(key: string): boolean {
+    const exp = this.notFoundCache.get(key);
+    if (!exp) return false;
+    if (exp <= Date.now()) {
+      this.notFoundCache.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  private markNotFound(key: string, ttlMs: number): void {
+    this.notFoundCache.set(key, Date.now() + ttlMs);
+  }
+
+  public clearNotFound(key?: string): void {
+    if (key) this.notFoundCache.delete(key);
+    else this.notFoundCache.clear();
+  }
+
+  /** Bound concurrent streaming PUTs to <= 2 (respects Freenet v0.2.177 #6802 streaming PUT cap). */
+  private async withPutConcurrencySlot<T>(fn: () => Promise<T>): Promise<T> {
+    const MAX_CONCURRENT_PUTS = 2;
+    if (this.activeStreamingPuts >= MAX_CONCURRENT_PUTS) {
+      await new Promise<void>((resolve) => this.streamingPutQueue.push(resolve));
+    }
+    this.activeStreamingPuts++;
+    try {
+      return await fn();
+    } finally {
+      this.activeStreamingPuts--;
+      const next = this.streamingPutQueue.shift();
+      if (next) next();
+    }
+  }
+
+  private resetSocketSubState(): void {
+    this.subscribedContracts.length = 0;
+    if (this.publicChunkWs) {
+      try {
+        this.publicChunkWs.close();
+      } catch {
+        // ignore
+      }
+      this.publicChunkWs = null;
+    }
+  }
 
   private abortActiveWaiter(reason: string): void {
     const abort = this.activeWaiterAbort;
@@ -331,6 +382,7 @@ export class FreenetWsClient {
       }
       this.connected = false;
       this.delegateReady = false;
+      this.resetSocketSubState();
       this.abortActiveWaiter("WebSocket reset for reconnect");
       try {
         await this.connect(5000);
@@ -417,6 +469,7 @@ export class FreenetWsClient {
         if (this.ws === ws) this.ws = null;
         this.connected = false;
         this.delegateReady = false;
+        this.resetSocketSubState();
         this.abortActiveWaiter("WebSocket error");
         if (!settled) {
           settled = true;
@@ -429,6 +482,7 @@ export class FreenetWsClient {
         const wasConnected = this.connected;
         this.connected = false;
         this.delegateReady = false;
+        this.resetSocketSubState();
         this.abortActiveWaiter("WebSocket closed");
         if (!settled) {
           settled = true;
@@ -680,14 +734,30 @@ export class FreenetWsClient {
   async saveWorkspaceToDelegate(workspaceObj: unknown, slot = "workspace"): Promise<number> {
     const CHUNK_LIMIT = 96 * 1024;
     const MAX_CHUNKS = 16;
+    const prevChunks = this.lastWorkspaceChunkCounts.get(slot) ?? 0;
     const json = JSON.stringify(workspaceObj);
     const bytes = new TextEncoder().encode(json);
+    const cleanupOrphans = async (fromIdx: number) => {
+      for (let i = fromIdx; i < prevChunks; i++) {
+        try {
+          await this.sendDelegateCommand({
+            cmdOp: "put_app_state",
+            slot: `${slot}__c${i}`,
+            dataHex: "",
+          });
+        } catch {
+          // best-effort orphan cleanup for Freenet v0.2.177 delegate quota (#6819)
+        }
+      }
+    };
     if (bytes.length <= CHUNK_LIMIT) {
       const rep = await this.sendDelegateCommand({
         cmdOp: "put_app_state",
         slot,
         dataHex: bytesToHex(bytes),
       });
+      await cleanupOrphans(0);
+      this.lastWorkspaceChunkCounts.set(slot, 0);
       return Number(rep.bytes ?? bytes.length);
     }
     const chunkCount = Math.ceil(bytes.length / CHUNK_LIMIT);
@@ -710,6 +780,8 @@ export class FreenetWsClient {
       slot,
       dataHex: bytesToHex(metaBytes),
     });
+    await cleanupOrphans(chunkCount);
+    this.lastWorkspaceChunkCounts.set(slot, chunkCount);
     return bytes.length;
   }
 
@@ -719,6 +791,7 @@ export class FreenetWsClient {
     if (!dataHex) return null;
     const parsed = JSON.parse(hexToUtf8(dataHex)) as Record<string, unknown>;
     if (parsed && parsed.__gl_chunked_ws === 1 && typeof parsed.count === "number" && parsed.count > 0) {
+      this.lastWorkspaceChunkCounts.set(slot, parsed.count);
       const chunks: Uint8Array[] = [];
       let total = 0;
       for (let i = 0; i < parsed.count; i++) {
@@ -737,6 +810,7 @@ export class FreenetWsClient {
       }
       return JSON.parse(new TextDecoder().decode(merged)) as T;
     }
+    this.lastWorkspaceChunkCounts.set(slot, 0);
     return parsed as T;
   }
 
@@ -1997,38 +2071,88 @@ export class FreenetWsClient {
     if (!this.delegateReady || !this.identityPublicKeyHex) {
       throw new Error("user-delegate not initialized");
     }
-    const mediaWasmHex = await this.fetchVerifiedContractWasmHex("media-chunk");
-    const built = this.wasm.buildMediaChunkContract({
-      dataHex: bytesToHex(bytes),
-      layerIdHex: layer.layerId,
-      layerOwnerPkHex: layer.ownerPk,
-      safetyModQuorum: CANONICAL_MEDIA_SAFETY_QUORUM,
+    return this.withPutConcurrencySlot(async () => {
+      const mediaWasmHex = await this.fetchVerifiedContractWasmHex("media-chunk");
+      const built = this.wasm.buildMediaChunkContract({
+        dataHex: bytesToHex(bytes),
+        layerIdHex: layer.layerId,
+        layerOwnerPkHex: layer.ownerPk,
+        safetyModQuorum: CANONICAL_MEDIA_SAFETY_QUORUM,
+      });
+      const put = this.wasm.freenetEncodePutContract({
+        wasmHex: mediaWasmHex,
+        paramsHex: built.params_hex,
+        stateHex: built.state_hex,
+        subscribe: true,
+      });
+      const resp = await this.sendFrameSerialized(
+        put.frame_hex,
+        (m) => this.isPutAck(m, put.contract_id),
+        `put:media-chunk:${put.contract_id.slice(0, 8)}`
+      );
+      this.clearNotFound(put.contract_id);
+      this.trackContractSubscription(put.contract_id);
+      return {
+        blobHashHex: built.blob_hash_hex,
+        sizeBytes: built.size_bytes,
+        mimeId: mimeTypeToId(mimeType),
+        mimeType,
+        chunkContractId: String(resp.contract_id ?? put.contract_id),
+        chunkKeyHex: put.contract_key_hex,
+      };
     });
-    const put = this.wasm.freenetEncodePutContract({
-      wasmHex: mediaWasmHex,
-      paramsHex: built.params_hex,
-      stateHex: built.state_hex,
-      subscribe: true,
-    });
-    const resp = await this.sendFrameSerialized(
-      put.frame_hex,
-      (m) => this.isPutAck(m, put.contract_id),
-      `put:media-chunk:${put.contract_id.slice(0, 8)}`
-    );
-    return {
-      blobHashHex: built.blob_hash_hex,
-      sizeBytes: built.size_bytes,
-      mimeId: mimeTypeToId(mimeType),
-      mimeType,
-      chunkContractId: String(resp.contract_id ?? put.contract_id),
-      chunkKeyHex: put.contract_key_hex,
-    };
   }
 
-  /** Block 3: Fetch & decode a live `MediaChunkContract v0.2` (returns live bytes or retired tombstone). */
+  /**
+   * Publish an immutable public `MediaChunkContract` (`retirement_authority: None`, BLAKE3 content-addressed).
+   * Used for community Tier C City Street Packs (`GLT2` tiles + pack manifests), bounded to <= 2 concurrent PUTs (#6802).
+   */
+  async publishImmutablePublicChunk(
+    bytes: Uint8Array,
+    timeoutMs = 35_000
+  ): Promise<{
+    blake3Hex: string;
+    contractId: string;
+    keyHex: string;
+    sizeBytes: number;
+  }> {
+    await this.connect();
+    if (bytes.length === 0 || bytes.length > 480 * 1024) {
+      throw new Error(`Immutable public chunk size ${bytes.length} B exceeds 480 KiB transport bound`);
+    }
+    return this.withPutConcurrencySlot(async () => {
+      const mediaWasmHex = await this.fetchVerifiedContractWasmHex("media-chunk");
+      const built = this.wasm.buildMediaChunkContract({
+        dataHex: bytesToHex(bytes),
+        layerIdHex: "",
+        layerOwnerPkHex: "",
+      });
+      const put = this.wasm.freenetEncodePutContract({
+        wasmHex: mediaWasmHex,
+        paramsHex: built.params_hex,
+        stateHex: built.state_hex,
+        subscribe: false,
+      });
+      const resp = await this.sendFrameSerialized(
+        put.frame_hex,
+        (m) => this.isPutAck(m, put.contract_id),
+        `put:public-chunk:${put.contract_id.slice(0, 8)}`,
+        timeoutMs
+      );
+      this.clearNotFound(`pub:${put.contract_id}`);
+      return {
+        blake3Hex: built.blob_hash_hex,
+        contractId: String(resp.contract_id ?? put.contract_id),
+        keyHex: put.contract_key_hex,
+        sizeBytes: built.size_bytes,
+      };
+    });
+  }
+
+  /** Block 3: Fetch & decode a live `MediaChunkContract v0.2` with mobile stream-retry resilience (Freenet v0.2.176 #6768). */
   async fetchMediaChunk(
     chunkContractId: string,
-    timeoutMs = 15_000
+    timeoutMs = 25_000
   ): Promise<{
     retired: boolean;
     retirementReason: string | null;
@@ -2037,20 +2161,33 @@ export class FreenetWsClient {
   }> {
     await this.connect();
     const cid = chunkContractId.trim();
-    const req = this.wasm.freenetEncodeGetContract(cid, false);
-    const resp = await this.sendFrameSerialized(
-      req.frame_hex,
-      (m) => m.kind === "get_response" && m.contract_id === cid,
-      `get:media-chunk:${cid.slice(0, 8)}`,
-      timeoutMs
-    );
-    const dec = this.wasm.decodeMediaChunkState(String(resp.state_hex ?? ""));
-    return {
-      retired: dec.retired,
-      retirementReason: dec.retirement_reason ?? null,
-      bytes: dec.data_hex ? hexToBytes(dec.data_hex) : null,
-      sizeBytes: dec.size_bytes,
+    const attemptOnce = async () => {
+      const req = this.wasm.freenetEncodeGetContract(cid, false);
+      const resp = await this.sendFrameSerialized(
+        req.frame_hex,
+        (m) => m.kind === "get_response" && m.contract_id === cid,
+        `get:media-chunk:${cid.slice(0, 8)}`,
+        timeoutMs
+      );
+      const dec = this.wasm.decodeMediaChunkState(String(resp.state_hex ?? ""));
+      return {
+        retired: dec.retired,
+        retirementReason: dec.retirement_reason ?? null,
+        bytes: dec.data_hex ? hexToBytes(dec.data_hex) : null,
+        sizeBytes: dec.size_bytes,
+      };
     };
+    try {
+      return await attemptOnce();
+    } catch (err) {
+      const msg = String((err as Error)?.message ?? "").toLowerCase();
+      // Only retry transient stream/timeout failures (never NotFound)
+      if (msg.includes("not found") || msg.includes("notfound") || msg.includes("missing")) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 320 + Math.floor(Math.random() * 240)));
+      return await attemptOnce();
+    }
   }
 
   private async ensurePublicChunkWs(timeoutMs = 5_000): Promise<WebSocket | null> {
@@ -2094,29 +2231,38 @@ export class FreenetWsClient {
 
   /**
    * Fetch & cryptographically BLAKE3-verify a public immutable `MediaChunkContract`
-   * (used for Tier B HD basemap tiles and lazy Global Search Index chunks).
-   * Runs on a dedicated read-only WebSocket so background basemap tile downloads
-   * NEVER block delegate operations (`put_app_state`, signing, PUT/UPDATE).
+   * (used for Tier B HD basemap tiles, Tier C City Street Packs, and Global Search Index chunks).
+   * Features:
+   * - Dedicated read-only WebSocket so downloads never block delegate writes.
+   * - 120s negative NotFound cache (complements Freenet v0.2.177 #6807/#6817 backoff).
+   * - 1 automatic jittered retry on transient stream/timeout failures (Freenet v0.2.176 #6768).
    */
   async fetchImmutablePublicChunk(
-    expectedBlake3Hex: string,
+    expectedBlake3Hex: string | null,
     chunkContractId: string,
-    timeoutMs = 6_000
+    timeoutMs = 5_000,
+    bypassNegativeCache = false
   ): Promise<Uint8Array | null> {
     if (!this.connected) return null;
     const cid = chunkContractId.trim();
-    const task = this.publicChunkChain.then(async (): Promise<Uint8Array | null> => {
+    if (!cid) return null;
+    if (!bypassNegativeCache && this.isCachedNotFound(`pub:${cid}`)) {
+      return null;
+    }
+    const fetchOnce = async (): Promise<{ stateHex: string | null; notFound: boolean; retryable: boolean }> => {
       const sock = await this.ensurePublicChunkWs(4_000);
-      if (!sock || sock.readyState !== WebSocket.OPEN) return null;
+      if (!sock || sock.readyState !== WebSocket.OPEN) {
+        return { stateHex: null, notFound: false, retryable: true };
+      }
       const req = this.wasm.freenetEncodeGetContract(cid, false);
-      const stateHex = await new Promise<string | null>((resolve) => {
+      return new Promise((resolve) => {
         const cleanup = () => {
           clearTimeout(timer);
           sock.onmessage = null;
         };
         const timer = setTimeout(() => {
           cleanup();
-          resolve(null);
+          resolve({ stateHex: null, notFound: true, retryable: false });
         }, timeoutMs);
         sock.onmessage = (ev) => {
           const buf = ev.data instanceof ArrayBuffer ? new Uint8Array(ev.data) : null;
@@ -2125,10 +2271,18 @@ export class FreenetWsClient {
             const decoded = this.wasm.freenetDecodeHostResponse(bytesToHex(buf));
             if (decoded.kind === "get_response" && decoded.contract_id === cid) {
               cleanup();
-              resolve(String(decoded.state_hex ?? ""));
+              resolve({ stateHex: String(decoded.state_hex ?? ""), notFound: false, retryable: false });
             } else if (decoded.kind === "error") {
               cleanup();
-              resolve(null);
+              const msg = String(decoded.message ?? "").toLowerCase();
+              const nf =
+                msg.includes("not found") ||
+                msg.includes("notfound") ||
+                msg.includes("missing") ||
+                msg.includes("get failed") ||
+                msg.includes("failed to get");
+              const streamErr = msg.includes("stream") || msg.includes("cancelled") || msg.includes("reset");
+              resolve({ stateHex: null, notFound: nf, retryable: streamErr && !nf });
             }
           } catch {
             // ignore unrelated frame
@@ -2138,19 +2292,33 @@ export class FreenetWsClient {
           sock.send(hexToBytes(req.frame_hex));
         } catch {
           cleanup();
-          resolve(null);
+          resolve({ stateHex: null, notFound: false, retryable: true });
         }
       });
-      if (!stateHex) return null;
-      const dec = this.wasm.decodeMediaChunkState(stateHex);
+    };
+
+    const task = this.publicChunkChain.then(async (): Promise<Uint8Array | null> => {
+      let res = await fetchOnce();
+      if (!res.stateHex && res.retryable && !res.notFound) {
+        await new Promise((r) => setTimeout(r, 300 + Math.floor(Math.random() * 250)));
+        res = await fetchOnce();
+      }
+      if (!res.stateHex) {
+        if (res.notFound) this.markNotFound(`pub:${cid}`, 120_000);
+        return null;
+      }
+      this.clearNotFound(`pub:${cid}`);
+      const dec = this.wasm.decodeMediaChunkState(res.stateHex);
       if (dec.retired || !dec.data_hex) return null;
       const bytes = hexToBytes(dec.data_hex);
       if (bytes.length === 0) return null;
-      const actualHash = this.wasm.blake3Hex(bytesToHex(bytes)).toLowerCase();
-      if (actualHash !== expectedBlake3Hex.toLowerCase()) {
-        throw new Error(
-          `Immutable chunk BLAKE3 mismatch for ${cid.slice(0, 10)}: expected ${expectedBlake3Hex.slice(0, 12)}, got ${actualHash.slice(0, 12)}`
-        );
+      if (expectedBlake3Hex) {
+        const actualHash = this.wasm.blake3Hex(bytesToHex(bytes)).toLowerCase();
+        if (actualHash !== expectedBlake3Hex.toLowerCase()) {
+          throw new Error(
+            `Immutable chunk BLAKE3 mismatch for ${cid.slice(0, 10)}: expected ${expectedBlake3Hex.slice(0, 12)}, got ${actualHash.slice(0, 12)}`
+          );
+        }
       }
       return bytes;
     });
@@ -3126,8 +3294,11 @@ export class FreenetWsClient {
       (m) => this.isPutAck(m, put.contract_id),
       `put:ldi:${put.contract_id.slice(0, 8)}`
     );
+    const ldiCid = String(resp.contract_id ?? put.contract_id);
+    this.clearNotFound(`ldi:${ldiCid}`);
+    this.trackContractSubscription(ldiCid);
     return {
-      ldiContractId: String(resp.contract_id ?? put.contract_id),
+      ldiContractId: ldiCid,
       ldiKeyHex: put.contract_key_hex,
       recordCborHex: fin.record_cbor_hex,
     };
@@ -3138,7 +3309,8 @@ export class FreenetWsClient {
     tier: 0 | 1 | 2 | 3,
     centerLat: number,
     centerLon: number,
-    cellOverride?: string
+    cellOverride?: string,
+    opts?: { forceRefresh?: boolean }
   ): Promise<{
     ldiContractId: string;
     ldiKeyHex: string;
@@ -3155,13 +3327,30 @@ export class FreenetWsClient {
       cellU64Override: cellOverride,
       epoch: 0,
     });
+    const negKey = `ldi:${derived.contract_id}`;
+    if (opts?.forceRefresh) {
+      this.clearNotFound(negKey);
+    } else if (this.isCachedNotFound(negKey)) {
+      return { ldiContractId: derived.contract_id, ldiKeyHex: derived.contract_key_hex, layers: [] };
+    }
     const req = this.wasm.freenetEncodeGetContract(derived.contract_id, true);
-    const resp = await this.sendFrameSerialized(
-      req.frame_hex,
-      (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
-      `get:ldi:${derived.contract_id.slice(0, 8)}`,
-      3_500
-    );
+    let resp: Record<string, unknown>;
+    try {
+      resp = await this.sendFrameSerialized(
+        req.frame_hex,
+        (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
+        `get:ldi:${derived.contract_id.slice(0, 8)}`,
+        3_500
+      );
+      this.clearNotFound(negKey);
+      this.trackContractSubscription(derived.contract_id);
+    } catch (err) {
+      const msg = String((err as Error)?.message ?? "").toLowerCase();
+      if (msg.includes("not found") || msg.includes("notfound") || msg.includes("missing")) {
+        this.markNotFound(negKey, 45_000);
+      }
+      throw err;
+    }
     const dec = this.wasm.decodeLdiAnnounceState(String(resp.state_hex ?? ""), layerWasmHex);
     const tierNames = ["Global", "Res0", "Res1", "Res2"];
     const discovered: CivicLayer[] = dec.entries

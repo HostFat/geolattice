@@ -121,6 +121,78 @@ try {
   await frame.locator("#btn-about-close").click();
   console.log("[e2e-basemap] About modal attribution verified.");
 
+  // 5. Tier C City Street Packs LIVE E2E (Scenario B import + Freenet publish -> #pack= QR -> Scenario A subscribe back!)
+  await frame.locator("#btn-tierc-open").click();
+  await frame.locator("#tierc-modal").waitFor({ state: "visible", timeout: 5_000 });
+  const tierCText = (await frame.locator("#tierc-modal").textContent()) || "";
+  if (!tierCText.includes("Content-Security-Policy") || !tierCText.includes("Download Offline Street Pack Builder")) {
+    throw new Error("Missing Freenet CSP explanation or Offline Builder download button in Tier C modal!");
+  }
+  const sampleOsmPayload = JSON.stringify({
+    elements: [
+      { type: "node", id: 1, lat: -34.6037, lon: -58.3816, tags: { railway: "station", name: "Obelisco" } },
+      {
+        type: "way",
+        id: 2,
+        tags: { highway: "primary", name: "Avenida 9 de Julio" },
+        geometry: [
+          { lat: -34.612, lon: -58.3816 },
+          { lat: -34.6037, lon: -58.3816 },
+          { lat: -34.596, lon: -58.3816 },
+        ],
+      },
+      {
+        type: "way",
+        id: 3,
+        tags: { leisure: "park", name: "Plaza de Mayo" },
+        geometry: [
+          { lat: -34.609, lon: -58.374 },
+          { lat: -34.609, lon: -58.371 },
+          { lat: -34.607, lon: -58.371 },
+          { lat: -34.607, lon: -58.374 },
+          { lat: -34.609, lon: -58.374 },
+        ],
+      },
+    ],
+  });
+  await frame.locator("#tierc-file-input").setInputFiles({
+    name: "buenos-aires-test.osm.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(sampleOsmPayload, "utf8"),
+  });
+  await frame.locator("#tierc-packs-list .tierc-pack-card").first().waitFor({ timeout: 10_000 });
+  console.log("[e2e-basemap] Tier C Scenario B (local OSM JSON -> GLT2 IndexedDB) verified!");
+
+  // Publish to live Freenet node -> verifies Share #pack= modal opens with real Manifest Contract ID!
+  await frame.locator("button[data-tierc-publish]").first().click();
+  await frame.locator("#share-modal").waitFor({ state: "visible", timeout: 30_000 });
+  const packShareLocal = await frame.locator("#share-url-local").inputValue();
+  const packMatch = packShareLocal.match(/[?&#]pack=([A-Za-z0-9_-]+)/);
+  if (!packMatch) {
+    throw new Error(`Expected #pack=<manifestContractId> in Share modal, got: ${packShareLocal}`);
+  }
+  const manifestCid = packMatch[1];
+  await frame.locator("#btn-share-close").click();
+  console.log(`[e2e-basemap] Tier C Freenet publish & #pack=${manifestCid.slice(0, 12)}… share link verified!`);
+
+  // Delete local copy, then subscribe back from Freenet by Manifest Contract ID (Scenario A!)
+  await frame.locator("#btn-tierc-open").click();
+  await frame.locator("button[data-tierc-delete]").first().click();
+  await frame.waitForFunction(
+    () => document.querySelectorAll("#tierc-packs-list .tierc-pack-card").length === 0,
+    null,
+    { timeout: 5_000 }
+  );
+  await frame.locator("#tierc-freenet-cid").fill(manifestCid);
+  await frame.locator("#btn-tierc-subscribe").click();
+  await frame.locator("#tierc-packs-list .tierc-pack-card").first().waitFor({ timeout: 20_000 });
+  const subText = (await frame.locator("#tierc-packs-list").textContent()) || "";
+  if (!subText.includes("Freenet P2P")) {
+    throw new Error(`Expected subscribed Freenet P2P Tier C pack, got: ${subText}`);
+  }
+  await frame.locator("#btn-tierc-close").click();
+  console.log("[e2e-basemap] Tier C Scenario A (subscribe by Freenet Manifest Contract ID) verified!");
+
   if (externalUrls.length > 0) {
     throw new Error(`Zero-CDN violated! External URLs: ${externalUrls.join(", ")}`);
   }

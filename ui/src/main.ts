@@ -37,6 +37,12 @@ import {
 import { computeCrossLayerJoin } from "./geo/spatialJoin";
 import { OfflinePlaceResult, searchOfflinePlaces, searchPointsAcrossLayers } from "./geo/placeSearch";
 import { BasemapTileManager } from "./map/basemapTileLoader";
+import { buildStandalonePackBuilderHtml } from "./map/tierCBuilderHtml";
+import {
+  parseTierCImportFile,
+  PersistedTierCPackRef,
+  TierCPackManager,
+} from "./map/tierCPacks";
 import {
   buildPointHistoryTimeline,
   computeLayerTemporalDiff,
@@ -181,6 +187,7 @@ async function bootstrap(): Promise<void> {
   let draftVertices: Coord[] = [];
   let draftDirected = false;
   let mapInstance: OfflineVectorMap | null = null;
+  let tierCPacksRef: TierCPackManager | null = null;
   let gpsState = createInitialGpsState();
   let wasm: GeoLatticeWasm | null = null;
   let freenetWs: FreenetWsClient | null = null;
@@ -489,6 +496,7 @@ async function bootstrap(): Promise<void> {
       gpsPrefs: currentGpsPrefs(),
       advancedMode,
       overlayLayerIds,
+      tierCPacks: tierCPacksRef ? tierCPacksRef.toWorkspaceRefs() : undefined,
     });
   }
 
@@ -512,7 +520,8 @@ async function bootstrap(): Promise<void> {
         Array.from(hiddenLayerIds),
         currentGpsPrefs(),
         advancedMode,
-        overlayLayerIds
+        overlayLayerIds,
+        tierCPacksRef ? tierCPacksRef.toWorkspaceRefs() : undefined
       );
     }
   }
@@ -964,6 +973,8 @@ async function bootstrap(): Promise<void> {
       const closeBtn = document.getElementById("btn-batch-import-close") as HTMLButtonElement | null;
       if (closeBtn && !closeBtn.disabled) batchEl.style.display = "none";
     }
+    const tierCEl = document.getElementById("tierc-modal");
+    if (tierCEl && tierCEl.style.display === "flex") tierCEl.style.display = "none";
   });
 
   document.getElementById("btn-reset-demo")?.addEventListener("click", () => {
@@ -1279,7 +1290,7 @@ async function bootstrap(): Promise<void> {
                     ? `<div style="margin:6px 0;"><a data-live-media-doc="${m.blobHash}" href="${cachedMedia.url}" download="geolattice-${m.blobHash.slice(0, 10)}${docExt}" style="color:var(--accent);text-decoration:underline;">Download ${m.mimeType ?? "Document"} (${(m.sizeBytes / 1024).toFixed(1)} KB)</a><div class="mono" style="color:var(--emerald);">Loaded live document from ${srcLabel}</div></div>`
                     : `<div style="margin:6px 0;"><img data-live-media-img="${m.blobHash}" src="${cachedMedia.url}" alt="Live Freenet media" style="max-width:100%;max-height:180px;border-radius:6px;border:1px solid var(--panel-border);" /><div class="mono" style="color:var(--emerald);">Loaded live from ${srcLabel}</div></div>`
               : cachedMedia?.error
-                ? `<div class="mono" style="color:var(--rose);" data-live-media-error="${m.blobHash}">Media fetch error: ${cachedMedia.error}</div>`
+                ? `<div class="mono" style="color:var(--rose);display:flex;align-items:center;gap:6px;flex-wrap:wrap;" data-live-media-error="${m.blobHash}"><span>Media fetch error: ${cachedMedia.error}</span><button type="button" data-retry-media-key="${cacheKey}" style="font-size:10px;padding:2px 6px;">↻ Retry</button></div>`
                 : cacheKey || (freenetWs?.connected && layer.freenetLayerContractId)
                   ? `<div class="mono" data-live-media-loading="${m.blobHash}">Deriving &amp; loading live bytes from Freenet ${isManifestMedia ? "MediaManifest + chunks" : "MediaChunkContract"}…</div>`
                   : "";
@@ -1922,6 +1933,17 @@ async function bootstrap(): Promise<void> {
       });
     });
 
+    inspector.querySelectorAll<HTMLButtonElement>("button[data-retry-media-key]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.retryMediaKey;
+        if (key) {
+          mediaPreviewCache.delete(key);
+          freenetWs?.clearNotFound(`pub:${key}`);
+          renderInspector(pt);
+        }
+      });
+    });
+
     // Block 3 + Multi-user + Heavy Multi-Chunk: Auto-derive & fetch ANY live MediaChunkContract or MediaManifestContract!
     if (freenetWs?.connected) {
       for (const m of pt.media) {
@@ -2519,6 +2541,36 @@ async function bootstrap(): Promise<void> {
     shareModal.style.display = "flex";
   }
 
+  function openSharePackModal(packName: string, manifestContractId: string): void {
+    activeShareContext = null;
+    shareCopyStatus.textContent = "";
+    shareUnpublishedWarn.style.display = "none";
+    const urls = buildShareUrls({
+      target: { layerId: "", packContractId: manifestContractId },
+      webappId: resolvedWebappId,
+    });
+    shareModalTitle.textContent = "Share City Street Pack (Tier C) & Offline QR";
+    shareTargetSummary.textContent = `🏙 ${packName} · Manifest ${manifestContractId.slice(0, 14)}…`;
+    if (urls.freenetUrl) {
+      shareFreenetRow.style.display = "block";
+      shareUrlFreenet.value = urls.freenetUrl;
+    } else {
+      shareFreenetRow.style.display = "none";
+      shareUrlFreenet.value = "";
+    }
+    shareUrlLocal.value = urls.localUrl;
+    const primaryUrl = urls.freenetUrl ?? urls.localUrl;
+    btnShareNative.style.display =
+      typeof navigator !== "undefined" && typeof navigator.share === "function" ? "inline-flex" : "none";
+    try {
+      const qr = renderQrToCanvas(shareQrCanvas, primaryUrl, 184);
+      shareQrCaption.textContent = `Offline QR v${qr.version} (${primaryUrl.length} chars · Zero-CDN)`;
+    } catch (err) {
+      shareQrCaption.textContent = `QR unavailable: ${(err as Error).message}`;
+    }
+    shareModal.style.display = "flex";
+  }
+
   shareOptView.addEventListener("change", refreshShareModalUrls);
   shareOptTm.addEventListener("change", refreshShareModalUrls);
   document.getElementById("btn-share-close")?.addEventListener("click", () => {
@@ -2590,6 +2642,273 @@ async function bootstrap(): Promise<void> {
     },
   });
   map.setBasemapTileManager(basemapTiles);
+
+  // Tier C Community Urban Street Packs (local IndexedDB + Freenet immutable MediaChunkContract)
+  const btnTierCOpen = document.getElementById("btn-tierc-open") as HTMLButtonElement | null;
+  const tierCModal = document.getElementById("tierc-modal") as HTMLElement | null;
+  const tierCStatusEl = document.getElementById("tierc-status") as HTMLElement | null;
+  const tierCPacksListEl = document.getElementById("tierc-packs-list") as HTMLElement | null;
+  const tierCFileInput = document.getElementById("tierc-file-input") as HTMLInputElement | null;
+  const tierCFreenetCidInput = document.getElementById("tierc-freenet-cid") as HTMLInputElement | null;
+
+  let renderTierCPacksList = (): void => {};
+  const tierCPacks = new TierCPackManager({
+    onUpdate: () => {
+      map.render();
+      const activeCount = tierCPacks.listPacks().filter((p) => p.enabled).length;
+      if (btnTierCOpen) {
+        btnTierCOpen.classList.toggle("hd-active", activeCount > 0);
+        btnTierCOpen.title =
+          activeCount > 0
+            ? `City Street Packs (Tier C): ${activeCount} pack(s) active at z >= 11`
+            : "City Street Packs (Tier C — urban streets, names & transit from local .glpack / OSM or Freenet)";
+      }
+      renderTierCPacksList();
+    },
+  });
+  map.setTierCManager(tierCPacks);
+  tierCPacksRef = tierCPacks;
+  void tierCPacks.initFromIndexedDb();
+
+  renderTierCPacksList = (): void => {
+    if (!tierCPacksListEl) return;
+    const list = tierCPacks.listPacks();
+    if (list.length === 0) {
+      tierCPacksListEl.innerHTML = `<div class="muted" style="font-size:11.5px;padding:6px;">No city street packs installed yet. Import a <code>.glpack</code> / OSM JSON file, load a Freenet Pack ID, or download the offline builder above.</div>`;
+      return;
+    }
+    tierCPacksListEl.innerHTML = list
+      .map((rec) => {
+        const m = rec.manifest;
+        const kb = (rec.totalBytes / 1024).toFixed(0);
+        const badge = rec.manifestContractId
+          ? `<span class="pill ok" style="font-size:10px;">Freenet P2P</span>`
+          : `<span class="pill" style="font-size:10px;">Local IndexedDB</span>`;
+        return `<div class="tierc-pack-card" data-pack-id="${m.id}">
+          <div class="tierc-pack-head">
+            <strong style="font-size:12px;">${m.name.replace(/</g, "&lt;")}</strong>
+            <div style="display:flex;align-items:center;gap:5px;">
+              ${badge}
+              <label style="display:flex;align-items:center;gap:4px;font-size:11px;cursor:pointer;">
+                <input type="checkbox" data-tierc-toggle="${m.id}" ${rec.enabled ? "checked" : ""} /> On
+              </label>
+            </div>
+          </div>
+          <div class="mono" style="font-size:10.5px;color:var(--muted);">
+            ${m.tiles.length} tile(s) · ${kb} KB · bbox ${m.minLat.toFixed(2)}..${m.maxLat.toFixed(2)}, ${m.minLon.toFixed(2)}..${m.maxLon.toFixed(2)}
+            ${rec.manifestContractId ? ` · id=${rec.manifestContractId.slice(0, 12)}…` : ""}
+          </div>
+          <div class="tierc-pack-actions">
+            <button type="button" data-tierc-zoom="${m.id}">Zoom</button>
+            <button type="button" data-tierc-export="${m.id}">Export .glpack</button>
+            ${
+              rec.manifestContractId
+                ? `<button type="button" class="primary" data-tierc-share="${m.id}">Share #pack &amp; QR</button>`
+                : `<button type="button" class="primary" data-tierc-publish="${m.id}">Publish to Freenet</button>`
+            }
+            <button type="button" data-tierc-delete="${m.id}" style="color:var(--rose);">Delete</button>
+          </div>
+        </div>`;
+      })
+      .join("");
+
+    tierCPacksListEl.querySelectorAll<HTMLInputElement>("input[data-tierc-toggle]").forEach((cb) => {
+      cb.addEventListener("change", async () => {
+        const pid = cb.dataset.tiercToggle;
+        if (!pid) return;
+        await tierCPacks.setPackEnabled(pid, cb.checked);
+        schedulePersistWorkspace();
+      });
+    });
+    tierCPacksListEl.querySelectorAll<HTMLButtonElement>("button[data-tierc-zoom]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const rec = b.dataset.tiercZoom ? tierCPacks.getPack(b.dataset.tiercZoom) : undefined;
+        if (!rec) return;
+        const m = rec.manifest;
+        map.fitBounds(
+          [
+            { lat: m.minLat, lon: m.minLon },
+            { lat: m.maxLat, lon: m.maxLon },
+          ],
+          { lat: (m.minLat + m.maxLat) / 2, lon: (m.minLon + m.maxLon) / 2 },
+          13.0
+        );
+        if (tierCModal) tierCModal.style.display = "none";
+      });
+    });
+    tierCPacksListEl.querySelectorAll<HTMLButtonElement>("button[data-tierc-export]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const pid = b.dataset.tiercExport;
+        if (!pid) return;
+        try {
+          const rec = tierCPacks.getPack(pid);
+          const bytes = await tierCPacks.exportPackBytes(pid);
+          const copy = new Uint8Array(bytes.byteLength);
+          copy.set(bytes);
+          const slug = (rec?.manifest.name ?? pid).toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 32) || "city";
+          const url = URL.createObjectURL(new Blob([copy], { type: "application/octet-stream" }));
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `${slug}.glpack`;
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(() => {
+            a.remove();
+            URL.revokeObjectURL(url);
+          }, 1200);
+          if (tierCStatusEl) tierCStatusEl.textContent = `✓ Exported ${slug}.glpack (${(bytes.length / 1024).toFixed(1)} KB).`;
+        } catch (err) {
+          if (tierCStatusEl) tierCStatusEl.textContent = `Export error: ${(err as Error).message}`;
+        }
+      });
+    });
+    tierCPacksListEl.querySelectorAll<HTMLButtonElement>("button[data-tierc-share]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const rec = b.dataset.tiercShare ? tierCPacks.getPack(b.dataset.tiercShare) : undefined;
+        if (rec?.manifestContractId) {
+          if (tierCModal) tierCModal.style.display = "none";
+          openSharePackModal(rec.manifest.name, rec.manifestContractId);
+        }
+      });
+    });
+    tierCPacksListEl.querySelectorAll<HTMLButtonElement>("button[data-tierc-publish]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const pid = b.dataset.tiercPublish;
+        if (!pid) return;
+        if (!freenetWs?.connected) {
+          if (tierCStatusEl) tierCStatusEl.textContent = "Connect to your Freenet node first to publish a City Pack.";
+          return;
+        }
+        b.disabled = true;
+        try {
+          const res = await tierCPacks.publishPackToFreenet(
+            pid,
+            (bytes) => freenetWs!.publishImmutablePublicChunk(bytes),
+            (msg) => {
+              if (tierCStatusEl) tierCStatusEl.textContent = msg;
+            }
+          );
+          await persistWorkspace();
+          const rec = tierCPacks.getPack(pid);
+          if (tierCStatusEl) {
+            tierCStatusEl.textContent = `✓ Published LIVE on Freenet! Manifest=${res.manifestContractId.slice(0, 14)}… (${res.tileCount} tile(s), ${(res.totalBytes / 1024).toFixed(0)} KB).`;
+          }
+          if (rec) {
+            if (tierCModal) tierCModal.style.display = "none";
+            openSharePackModal(rec.manifest.name, res.manifestContractId);
+          }
+        } catch (err) {
+          if (tierCStatusEl) tierCStatusEl.textContent = `Publish error: ${(err as Error).message}`;
+        } finally {
+          b.disabled = false;
+        }
+      });
+    });
+    tierCPacksListEl.querySelectorAll<HTMLButtonElement>("button[data-tierc-delete]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const pid = b.dataset.tiercDelete;
+        if (!pid) return;
+        await tierCPacks.deletePack(pid);
+        schedulePersistWorkspace();
+        if (tierCStatusEl) tierCStatusEl.textContent = "Removed pack from local IndexedDB.";
+      });
+    });
+  };
+
+  btnTierCOpen?.addEventListener("click", () => {
+    renderTierCPacksList();
+    if (tierCModal) tierCModal.style.display = "flex";
+  });
+  document.getElementById("btn-tierc-close")?.addEventListener("click", () => {
+    if (tierCModal) tierCModal.style.display = "none";
+  });
+  tierCModal?.addEventListener("click", (ev) => {
+    if (ev.target === tierCModal) tierCModal.style.display = "none";
+  });
+  document.getElementById("btn-tierc-import-file")?.addEventListener("click", () => {
+    tierCFileInput?.click();
+  });
+  tierCFileInput?.addEventListener("change", async () => {
+    const file = tierCFileInput.files?.[0];
+    if (!file) return;
+    if (tierCStatusEl) tierCStatusEl.textContent = `Compiling ${file.name} into GLT2 street tiles…`;
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const parsed = await parseTierCImportFile(buf, file.name);
+      const rec = await tierCPacks.addLocalPack(parsed.manifest, parsed.payloads);
+      await persistWorkspace();
+      const m = rec.manifest;
+      map.fitBounds(
+        [
+          { lat: m.minLat, lon: m.minLon },
+          { lat: m.maxLat, lon: m.maxLon },
+        ],
+        { lat: (m.minLat + m.maxLat) / 2, lon: (m.minLon + m.maxLon) / 2 },
+        13.2
+      );
+      if (tierCStatusEl) {
+        tierCStatusEl.textContent = `✓ Imported "${m.name}" (${parsed.inputKind} -> ${m.tiles.length} GLT2 tile(s), ${(rec.totalBytes / 1024).toFixed(1)} KB saved in IndexedDB)!`;
+      }
+    } catch (err) {
+      if (tierCStatusEl) tierCStatusEl.textContent = `Import error: ${(err as Error).message}`;
+    } finally {
+      tierCFileInput.value = "";
+    }
+  });
+  document.getElementById("btn-tierc-subscribe")?.addEventListener("click", async () => {
+    const cid = (tierCFreenetCidInput?.value ?? "").trim();
+    if (!cid) {
+      if (tierCStatusEl) tierCStatusEl.textContent = "Paste a Tier C Pack Manifest Contract ID first.";
+      return;
+    }
+    if (!freenetWs?.connected) {
+      if (tierCStatusEl) tierCStatusEl.textContent = "Connect to your Freenet node first to fetch a Freenet pack.";
+      return;
+    }
+    if (tierCStatusEl) tierCStatusEl.textContent = `Fetching Tier C pack manifest ${cid.slice(0, 12)}… from Freenet…`;
+    try {
+      const rec = await tierCPacks.subscribeFreenetPack(cid);
+      await persistWorkspace();
+      const m = rec.manifest;
+      map.fitBounds(
+        [
+          { lat: m.minLat, lon: m.minLon },
+          { lat: m.maxLat, lon: m.maxLon },
+        ],
+        { lat: (m.minLat + m.maxLat) / 2, lon: (m.minLon + m.maxLon) / 2 },
+        13.2
+      );
+      if (tierCFreenetCidInput) tierCFreenetCidInput.value = "";
+      if (tierCStatusEl) {
+        tierCStatusEl.textContent = `✓ Subscribed to "${m.name}" (${m.tiles.length} tile(s) streaming on-demand from Freenet)!`;
+      }
+    } catch (err) {
+      if (tierCStatusEl) tierCStatusEl.textContent = `Freenet pack error: ${(err as Error).message}`;
+    }
+  });
+  document.getElementById("btn-tierc-download-builder")?.addEventListener("click", () => {
+    const vp = map.getViewport();
+    const activeName = layers[activeLayerIdx]?.name?.split("—")[0]?.trim() || "My City";
+    const html = buildStandalonePackBuilderHtml({
+      lat: vp.centerLat,
+      lon: vp.centerLon,
+      cityName: activeName,
+    });
+    const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "geolattice-pack-builder.html";
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      a.remove();
+      URL.revokeObjectURL(url);
+    }, 1500);
+    if (tierCStatusEl) {
+      tierCStatusEl.textContent =
+        "✓ Downloaded geolattice-pack-builder.html (pre-filled with current map center). Open it in Chrome/Firefox outside Freenet!";
+    }
+  });
 
   btnToggleHdMap?.addEventListener("click", () => {
     basemapTiles.setEnabled(!basemapTiles.isEnabled());
@@ -3251,6 +3570,28 @@ async function bootstrap(): Promise<void> {
   });
 
   async function resolveDeepLinkTarget(target: ShareTarget, allowNetworkFetch: boolean): Promise<boolean> {
+    if (target.packContractId && allowNetworkFetch && freenetWs?.connected) {
+      try {
+        const rec = await tierCPacks.subscribeFreenetPack(target.packContractId);
+        await persistWorkspace();
+        const m = rec.manifest;
+        map.fitBounds(
+          [
+            { lat: m.minLat, lon: m.minLon },
+            { lat: m.maxLat, lon: m.maxLon },
+          ],
+          { lat: (m.minLat + m.maxLat) / 2, lon: (m.minLon + m.maxLon) / 2 },
+          target.zoom ?? 13.2
+        );
+        bootViewportInitialized = true;
+        const msg = `Subscribed to shared City Street Pack "${m.name}" (${m.tiles.length} tile(s) on Freenet).`;
+        vitalityStatus.textContent = msg;
+        freenetSyncStatus.textContent = msg;
+        if (!target.layerId && !target.cid) return true;
+      } catch (err) {
+        freenetSyncStatus.textContent = `Shared pack load error: ${(err as Error).message}`;
+      }
+    }
     if (!target.layerId && target.cid && allowNetworkFetch && freenetWs?.connected) {
       freenetContractIdInput.value = target.cid;
       document.getElementById("btn-freenet-get-contract")?.click();
@@ -3496,7 +3837,7 @@ async function bootstrap(): Promise<void> {
         vitalityStatus.textContent = msg;
         return { status: msg, discoveredCount: 0, ok: false };
       }
-      const res = await discoverFromFreenetLdi(false);
+      const res = await discoverFromFreenetLdi(false, true);
       const netTotal = layers.filter((l) => !DEFAULT_DEMO_LAYER_IDS.has(l.layerId) && !hiddenLayerIds.has(l.layerId)).length;
       const msg =
         res.discoveredCount > 0
@@ -3514,7 +3855,7 @@ async function bootstrap(): Promise<void> {
     btnSearchThisArea.disabled = true;
     btnSearchThisArea.textContent = "Searching LDI…";
     try {
-      const res = await discoverFromFreenetLdi(false);
+      const res = await discoverFromFreenetLdi(false, true);
       const vp = map.getViewport();
       lastLdiSearchCenter = { lat: vp.centerLat, lon: vp.centerLon };
       btnSearchThisArea.style.display = "none";
@@ -5544,7 +5885,10 @@ async function bootstrap(): Promise<void> {
   }
 
   /** Multi-user Freenet LDI discovery: fetches public LdiAnnounceContracts + ShardManifests + SpatialBuckets + PowSignals! */
-  async function discoverFromFreenetLdi(selectFirstDiscovered = false): Promise<{
+  async function discoverFromFreenetLdi(
+    selectFirstDiscovered = false,
+    forceRefresh = false
+  ): Promise<{
     discoveredCount: number;
     syncedPoints: number;
   }> {
@@ -5587,7 +5931,7 @@ async function bootstrap(): Promise<void> {
 
     for (const pr of probes) {
       try {
-        const res = await freenetWs.discoverLayersFromLdi(pr.tier, pr.lat, pr.lon);
+        const res = await freenetWs.discoverLayersFromLdi(pr.tier, pr.lat, pr.lon, undefined, { forceRefresh });
         if (seenLdiIds.has(res.ldiContractId)) continue;
         seenLdiIds.add(res.ldiContractId);
         for (const remoteLayer of res.layers) {
@@ -5730,6 +6074,7 @@ async function bootstrap(): Promise<void> {
       let restoredNote = "";
       let bootPreferredPt: CivicPoint | undefined;
       let restoredGpsPrefs: PersistedGpsPrefs | null = null;
+      let restoredTierCPacks: PersistedTierCPackRef[] = [];
       try {
         const saved = await freenetWs.loadWorkspaceFromDelegate<{
           version?: number;
@@ -5740,6 +6085,7 @@ async function bootstrap(): Promise<void> {
           gpsPrefs?: unknown;
           advancedMode?: unknown;
           overlayLayerIds?: unknown[];
+          tierCPacks?: PersistedTierCPackRef[];
           layers?: unknown[];
         }>();
         if (saved) {
@@ -5752,6 +6098,11 @@ async function bootstrap(): Promise<void> {
             overlayLayerIds = saved.overlayLayerIds
               .filter((x): x is string => typeof x === "string" && x.length > 0)
               .slice(0, 3);
+          }
+          if (Array.isArray(saved.tierCPacks)) {
+            restoredTierCPacks = saved.tierCPacks.filter(
+              (x): x is PersistedTierCPackRef => Boolean(x && typeof x.id === "string")
+            );
           }
         }
         if (saved && (saved.version === 1 || saved.version === 2) && Array.isArray(saved.layers)) {
@@ -5823,10 +6174,21 @@ async function bootstrap(): Promise<void> {
         restoredNote = ` · workspace restore skipped (${(loadErr as Error).message})`;
       }
 
-      // Activate on-demand Freenet Tier B HD basemap tiles & lazy 73k global search index immediately (dedicated read-only WS)
+      // Activate on-demand Freenet Tier B HD basemap tiles, Tier C City Street Packs & lazy 73k global search immediately
       basemapTiles.setFetcher((blake3Hex, contractId) =>
         freenetWs ? freenetWs.fetchImmutablePublicChunk(blake3Hex, contractId) : Promise.resolve(null)
       );
+      tierCPacks.setFetcher(async (blake3Hex, contractId) => {
+        if (!freenetWs) return null;
+        if (!blake3Hex) {
+          const res = await freenetWs.fetchMediaChunk(contractId, 15_000);
+          return res.retired ? null : res.bytes;
+        }
+        return freenetWs.fetchImmutablePublicChunk(blake3Hex, contractId, 12_000);
+      });
+      if (restoredTierCPacks.length > 0) {
+        void tierCPacks.restoreWorkspaceRefs(restoredTierCPacks);
+      }
       map.render();
 
       // Restore persisted GPS immediately after delegate workspace load (don't wait behind LDI discovery!)
@@ -6050,7 +6412,7 @@ async function bootstrap(): Promise<void> {
     freenetSyncStatus.textContent = startMsg;
     vitalityStatus.textContent = startMsg;
     try {
-      const res = await discoverFromFreenetLdi(true);
+      const res = await discoverFromFreenetLdi(true, true);
       const netTotal = layers.filter((l) => !DEFAULT_DEMO_LAYER_IDS.has(l.layerId) && !hiddenLayerIds.has(l.layerId)).length;
       freenetSyncStatus.textContent = `LDI Discovery OK! +${res.discoveredCount} new network layer(s), ${res.syncedPoints} live point(s) synced across ShardManifest buckets.`;
       vitalityStatus.textContent =
