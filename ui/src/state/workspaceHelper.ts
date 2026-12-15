@@ -8,6 +8,7 @@
  * - Unmodified built-in sample layers are re-hydrated from `createInitialLayers()` on boot.
  */
 
+import { PersistedGpsPrefs } from "../geo/gps";
 import { CivicLayer, CivicPoint, SuccessionProposalItem } from "../types/model";
 import { GeoLatticeWasm } from "../wasm/bridge";
 
@@ -85,12 +86,14 @@ export function buildCompactWorkspacePayload(opts: {
   defaultDemoIds: Set<string>;
   identityPk: string | null;
   compactForDelegate?: boolean;
+  gpsPrefs?: PersistedGpsPrefs;
 }): {
   version: 2;
   activeLayerIdx: number;
   activeLayerId: string | null;
   lastSelectedPointId: string | null;
   hiddenLayerIds: string[];
+  gpsPrefs?: PersistedGpsPrefs;
   layers: CivicLayer[];
 } {
   const compactForDelegate = opts.compactForDelegate ?? true;
@@ -144,6 +147,7 @@ export function buildCompactWorkspacePayload(opts: {
     activeLayerId: opts.layers[opts.activeLayerIdx]?.layerId ?? null,
     lastSelectedPointId: opts.lastSelectedPointId,
     hiddenLayerIds: Array.from(opts.hiddenLayerIds),
+    ...(opts.gpsPrefs ? { gpsPrefs: opts.gpsPrefs } : {}),
     layers: compactLayers,
   };
 }

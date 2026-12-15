@@ -14,9 +14,16 @@ import { probeFreenetNode, resolveConfiguredNodeUrl } from "./freenet/nodeClient
 import {
   createInitialGpsState,
   GPS_ROUNDING_SPECS,
+  GpsPermissionState,
   GpsRoundingMode,
+  GpsWatchHandle,
+  PersistedGpsPrefs,
+  queryGpsPermissionState,
   requestOptInBrowserGps,
   roundCoordinate,
+  RoundedGpsReading,
+  sanitizePersistedGpsPrefs,
+  watchOptInBrowserGps,
 } from "./geo/gps";
 import {
   exportLayerToGeoJson,
@@ -194,6 +201,8 @@ async function bootstrap(): Promise<void> {
   const btnGpsClose = document.getElementById("btn-gps-close") as HTMLButtonElement;
   const btnGpsConfirm = document.getElementById("btn-gps-confirm") as HTMLButtonElement;
   const btnGpsDisable = document.getElementById("btn-gps-disable") as HTMLButtonElement;
+  const gpsPermStatus = document.getElementById("gps-perm-status") as HTMLElement | null;
+  const gpsLiveWatch = document.getElementById("gps-live-watch") as HTMLInputElement | null;
   const shareModal = document.getElementById("share-modal") as HTMLElement;
   const shareModalTitle = document.getElementById("share-modal-title") as HTMLElement;
   const shareTargetSummary = document.getElementById("share-target-summary") as HTMLElement;
@@ -455,6 +464,14 @@ async function bootstrap(): Promise<void> {
 
   const DEFAULT_DEMO_LAYER_IDS = new Set(createInitialLayers().map((l) => l.layerId));
 
+  function currentGpsPrefs(): PersistedGpsPrefs {
+    return {
+      enabled: gpsState.enabled,
+      mode: gpsState.mode,
+      watching: gpsState.watching,
+    };
+  }
+
   function buildWorkspaceForStorage(compactForDelegate = true) {
     return buildCompactWorkspacePayload({
       layers,
@@ -464,6 +481,7 @@ async function bootstrap(): Promise<void> {
       defaultDemoIds: DEFAULT_DEMO_LAYER_IDS,
       identityPk: freenetWs?.identityPublicKeyHex ?? null,
       compactForDelegate,
+      gpsPrefs: currentGpsPrefs(),
     });
   }
 
@@ -481,7 +499,7 @@ async function bootstrap(): Promise<void> {
       return;
     }
     if (storageWritable) {
-      savePersistedWorkspace(layers, activeLayerIdx, Array.from(hiddenLayerIds));
+      savePersistedWorkspace(layers, activeLayerIdx, Array.from(hiddenLayerIds), currentGpsPrefs());
     }
   }
 
@@ -3058,60 +3076,231 @@ async function bootstrap(): Promise<void> {
   });
 
   // Opt-in GPS button directly on map + precision confirmation modal (disabled by default)
+  // Full support for Freenet v0.2.178+ shell geolocation bridge (per-app consent, watchPosition, /permission/apps).
+  let activeGpsWatch: GpsWatchHandle | null = null;
+  let gpsRequestInFlight = false;
+  let pendingGpsPersist = false;
+
+  function persistGpsPrefsNow(): void {
+    if (freenetWs?.delegateReady || storageWritable) {
+      pendingGpsPersist = false;
+      void persistWorkspace();
+    } else {
+      pendingGpsPersist = true;
+    }
+  }
+
+  function renderGpsPermBadge(state: GpsPermissionState): void {
+    gpsState.permission = state;
+    if (!gpsPermStatus) return;
+    if (state === "granted") {
+      gpsPermStatus.textContent = "Permission: granted";
+      gpsPermStatus.className = "pill ok";
+    } else if (state === "prompt") {
+      gpsPermStatus.textContent = "Permission: will prompt (Freenet shell)";
+      gpsPermStatus.className = "pill idle";
+    } else if (state === "denied") {
+      gpsPermStatus.textContent = "Permission: denied (reset in /permission/apps)";
+      gpsPermStatus.className = "pill warn";
+    } else {
+      gpsPermStatus.textContent = "Permission: opt-in ready";
+      gpsPermStatus.className = "pill idle";
+    }
+  }
+
   function syncGpsModalUi(): void {
     btnGpsOpen.classList.toggle("gps-active", gpsState.enabled);
     btnGpsOpen.title = gpsState.enabled
-      ? `GPS active (${GPS_ROUNDING_SPECS[gpsState.mode].label}) — tap to re-center, change precision, or turn off`
+      ? `GPS ${gpsState.watching ? "live watch" : "active"} (${GPS_ROUNDING_SPECS[gpsState.mode].label}) — tap to re-center, change precision, or turn off`
       : "Opt-in GPS Privacy (disabled by default)";
-    btnGpsDisable.style.display = gpsState.enabled ? "inline-flex" : "none";
-    btnGpsConfirm.textContent = gpsState.enabled ? "Re-center & Apply Precision" : "Enable GPS & Center Map";
+    btnGpsDisable.style.display = gpsState.enabled || gpsState.watching ? "inline-flex" : "none";
+    btnGpsConfirm.textContent = gpsState.enabled
+      ? gpsLiveWatch?.checked
+        ? "Apply Precision & Live Follow"
+        : "Re-center & Apply Precision"
+      : gpsLiveWatch?.checked
+        ? "Enable Live GPS Follow"
+        : "Enable GPS & Center Map";
   }
   syncGpsModalUi();
 
-  async function enableAndCenterGps(): Promise<void> {
-    gpsState.mode = gpsMode.value as GpsRoundingMode;
+  function applyGpsReading(reading: RoundedGpsReading, centerMap: boolean, persistChange = false): void {
+    const spec = GPS_ROUNDING_SPECS[reading.mode];
     gpsState.enabled = true;
-    btnGpsConfirm.disabled = true;
-    gpsOutput.textContent = "Acquiring opt-in GPS position…";
-    try {
-      const reading = await requestOptInBrowserGps(gpsState.mode);
-      const spec = GPS_ROUNDING_SPECS[gpsState.mode];
-      gpsState.reading = reading;
-      setDraftCoord(reading.rounded);
-      map.setGpsReading(reading);
+    gpsState.reading = reading;
+    gpsState.error = null;
+    setDraftCoord(reading.rounded);
+    map.setGpsReading(reading);
+    if (centerMap) {
       map.setViewport({
         centerLat: reading.rounded.lat,
         centerLon: reading.rounded.lon,
         zoom: spec.recommendedZoom,
       });
-      gpsOutput.textContent = `Centered @ ${reading.rounded.lat}, ${reading.rounded.lon} (${reading.coarseCellLabel}, r≈${reading.radiusMeters}m, z${spec.recommendedZoom})`;
-      syncGpsModalUi();
+    }
+    const accNote = reading.sensorAccuracyMeters ? `, sensor ±${reading.sensorAccuracyMeters}m` : "";
+    gpsOutput.textContent = `${gpsState.watching ? "Live follow" : "Centered"} @ ${reading.rounded.lat}, ${reading.rounded.lon} (${reading.coarseCellLabel}, r≈${reading.radiusMeters}m${accNote}, z${spec.recommendedZoom})`;
+    renderGpsPermBadge("granted");
+    syncGpsModalUi();
+    if (persistChange) {
+      persistGpsPrefsNow();
+    }
+  }
+
+  function stopGpsWatch(): void {
+    if (activeGpsWatch) {
+      activeGpsWatch.stop();
+      activeGpsWatch = null;
+    }
+    gpsState.watching = false;
+  }
+
+  async function enableAndCenterGps(opts?: {
+    centerMap?: boolean;
+    autoRestore?: boolean;
+    overrideMode?: GpsRoundingMode;
+    overrideWatch?: boolean;
+  }): Promise<void> {
+    if (gpsRequestInFlight) return;
+    const centerMap = opts?.centerMap ?? true;
+    const autoRestore = opts?.autoRestore ?? false;
+    gpsState.mode = opts?.overrideMode ?? (gpsMode.value as GpsRoundingMode);
+    gpsMode.value = gpsState.mode;
+    const wantWatch = opts?.overrideWatch ?? Boolean(gpsLiveWatch?.checked);
+    if (gpsLiveWatch) gpsLiveWatch.checked = wantWatch;
+
+    // Stop any previous watch before starting a fresh request (only when not waiting on an open consent bar)
+    stopGpsWatch();
+
+    gpsRequestInFlight = true;
+    btnGpsConfirm.disabled = true;
+    gpsOutput.textContent = autoRestore
+      ? "Restoring previously enabled GPS position…"
+      : "Waiting for Freenet consent bar (top of window) & browser GPS lock…";
+
+    if (wantWatch) {
+      let firstFixSettled = false;
+      gpsState.watching = true;
+      activeGpsWatch = watchOptInBrowserGps(
+        () => gpsState.mode,
+        {
+          onReading: (reading) => {
+            const isFirst = !firstFixSettled;
+            firstFixSettled = true;
+            gpsRequestInFlight = false;
+            btnGpsConfirm.disabled = false;
+            applyGpsReading(reading, centerMap, isFirst && !autoRestore);
+            if (isFirst) {
+              gpsModal.style.display = "none";
+            }
+          },
+          onError: (err, fatal) => {
+            if (fatal) {
+              firstFixSettled = true;
+              gpsRequestInFlight = false;
+              btnGpsConfirm.disabled = false;
+              stopGpsWatch();
+              gpsState.enabled = false;
+              gpsState.reading = null;
+              gpsState.error = err.message;
+              map.setGpsReading(null);
+              if (err.code === 1) renderGpsPermBadge("denied");
+              syncGpsModalUi();
+              gpsOutput.textContent = `GPS stopped: ${err.message}`;
+              vitalityStatus.textContent = `GPS stopped: ${err.message}`;
+              persistGpsPrefsNow();
+            } else {
+              // Non-fatal transient TIMEOUT / POSITION_UNAVAILABLE: watch stays alive per Freenet spec
+              gpsRequestInFlight = false;
+              btnGpsConfirm.disabled = false;
+              gpsOutput.textContent = `GPS watch waiting for signal: ${err.message}`;
+            }
+          },
+        }
+      );
+      return;
+    }
+
+    try {
+      const reading = await requestOptInBrowserGps(gpsState.mode);
+      applyGpsReading(reading, centerMap, !autoRestore);
       gpsModal.style.display = "none";
     } catch (err) {
+      const e = err as { code?: number; message?: string };
       gpsState.enabled = false;
       gpsState.reading = null;
+      gpsState.error = e.message || "GPS unavailable";
       map.setGpsReading(null);
+      if (e.code === 1) {
+        renderGpsPermBadge("denied");
+        persistGpsPrefsNow();
+      }
       syncGpsModalUi();
-      gpsOutput.textContent = `GPS unavailable: ${(err as Error).message}`;
+      gpsOutput.textContent = `GPS unavailable: ${gpsState.error}`;
     } finally {
+      gpsRequestInFlight = false;
       btnGpsConfirm.disabled = false;
     }
   }
 
+  /** Automatically re-enable GPS on page load ONLY if the user previously opted in and kept it ON. */
+  let gpsAutoRestoreAttempted = false;
+  async function maybeRestorePersistedGps(
+    prefs: PersistedGpsPrefs | null,
+    centerMap: boolean
+  ): Promise<void> {
+    if (gpsAutoRestoreAttempted || !prefs) return;
+    gpsState.mode = prefs.mode;
+    gpsMode.value = prefs.mode;
+    if (gpsLiveWatch) gpsLiveWatch.checked = prefs.watching;
+    if (!prefs.enabled) {
+      syncGpsModalUi();
+      return;
+    }
+    gpsAutoRestoreAttempted = true;
+    const perm = await queryGpsPermissionState();
+    renderGpsPermBadge(perm);
+    if (perm === "denied" || perm === "prompt") {
+      // Respect Freenet's per-app consent: auto-restore silently only when "Always allow" ('granted') is active;
+      // if the user chose "this tab only" ('prompt') or denied/revoked ('denied'), never pop an unsolicited shell bar on boot.
+      gpsState.enabled = false;
+      gpsState.watching = false;
+      syncGpsModalUi();
+      void persistWorkspace();
+      return;
+    }
+    await enableAndCenterGps({
+      centerMap,
+      autoRestore: true,
+      overrideMode: prefs.mode,
+      overrideWatch: prefs.watching,
+    });
+  }
+
   function disableGps(): void {
+    stopGpsWatch();
+    gpsRequestInFlight = false;
+    btnGpsConfirm.disabled = false;
     gpsState.enabled = false;
     gpsState.reading = null;
+    gpsState.error = null;
     map.setGpsReading(null);
     gpsOutput.textContent = "GPS disabled — no navigator.geolocation requests made.";
     syncGpsModalUi();
     gpsModal.style.display = "none";
+    persistGpsPrefsNow();
   }
+
+  window.addEventListener("pagehide", () => stopGpsWatch());
 
   btnGpsOpen.addEventListener("click", () => {
     gpsMode.value = gpsState.mode;
+    if (gpsLiveWatch) gpsLiveWatch.checked = gpsState.watching;
     syncGpsModalUi();
     gpsModal.style.display = "flex";
+    void queryGpsPermissionState().then((st) => renderGpsPermBadge(st));
   });
+  gpsLiveWatch?.addEventListener("change", () => syncGpsModalUi());
   btnGpsClose.addEventListener("click", () => {
     gpsModal.style.display = "none";
   });
@@ -3123,11 +3312,16 @@ async function bootstrap(): Promise<void> {
   gpsMode.addEventListener("change", () => {
     gpsState.mode = gpsMode.value as GpsRoundingMode;
     if (gpsState.enabled && gpsState.reading) {
-      const reRounded = roundCoordinate(gpsState.reading.rounded, gpsState.mode);
+      const reRounded = roundCoordinate(
+        gpsState.reading.rounded,
+        gpsState.mode,
+        gpsState.reading.sensorAccuracyMeters
+      );
       const spec = GPS_ROUNDING_SPECS[gpsState.mode];
       gpsState.reading = reRounded;
       map.setGpsReading(reRounded);
       gpsOutput.textContent = `Rounded: ${reRounded.rounded.lat}, ${reRounded.rounded.lon} (${reRounded.coarseCellLabel}, z${spec.recommendedZoom})`;
+      schedulePersistWorkspace();
     }
   });
 
@@ -5020,6 +5214,7 @@ async function bootstrap(): Promise<void> {
       // Restore durable workspace from user-delegate with strict schema validation (v1 & compact v2)
       let restoredNote = "";
       let bootPreferredPt: CivicPoint | undefined;
+      let restoredGpsPrefs: PersistedGpsPrefs | null = null;
       try {
         const saved = await freenetWs.loadWorkspaceFromDelegate<{
           version?: number;
@@ -5027,8 +5222,12 @@ async function bootstrap(): Promise<void> {
           activeLayerId?: string | null;
           lastSelectedPointId?: string | null;
           hiddenLayerIds?: unknown[];
+          gpsPrefs?: unknown;
           layers?: unknown[];
         }>();
+        if (saved) {
+          restoredGpsPrefs = sanitizePersistedGpsPrefs(saved.gpsPrefs);
+        }
         if (saved && (saved.version === 1 || saved.version === 2) && Array.isArray(saved.layers)) {
           hiddenLayerIds.clear();
           if (Array.isArray(saved.hiddenLayerIds)) {
@@ -5095,6 +5294,20 @@ async function bootstrap(): Promise<void> {
         restoredNote = ` · workspace restore skipped (${(loadErr as Error).message})`;
       }
 
+      // Activate on-demand Freenet Tier B HD basemap tiles & lazy 73k global search index immediately (dedicated read-only WS)
+      basemapTiles.setFetcher((blake3Hex, contractId) =>
+        freenetWs ? freenetWs.fetchImmutablePublicChunk(blake3Hex, contractId) : Promise.resolve(null)
+      );
+      map.render();
+
+      // Restore persisted GPS immediately after delegate workspace load (don't wait behind LDI discovery!)
+      if (pendingGpsPersist) {
+        pendingGpsPersist = false;
+        void persistWorkspace();
+      } else if (restoredGpsPrefs?.enabled) {
+        void maybeRestorePersistedGps(restoredGpsPrefs, !pendingDeepLink);
+      }
+
       // Auto-discover layers published by other users in the active viewport's LDI
       let ldiNote = "";
       try {
@@ -5108,22 +5321,19 @@ async function bootstrap(): Promise<void> {
 
       freenetSyncStatus.textContent = `Live WS + user-delegate v0.4 verified (pk:${init.publicKeyHex.slice(0, 12)}…) · BLAKE3 OK${restoredNote}${ldiNote}`;
 
-      // Activate on-demand Freenet Tier B HD basemap tiles & lazy 73k global search index
-      basemapTiles.setFetcher((blake3Hex, contractId) =>
-        freenetWs ? freenetWs.fetchImmutablePublicChunk(blake3Hex, contractId) : Promise.resolve(null)
-      );
-      map.render();
-
       // If opened via a shared deep link (?l=... or #l=...), resolve it from Freenet LDI / ShardManifest now!
+      let resolvedDeepLink = false;
       if (pendingDeepLink) {
         const dl = pendingDeepLink;
         pendingDeepLink = null;
         const resolved = await resolveDeepLinkTarget(dl, true);
         if (resolved) {
+          resolvedDeepLink = true;
           syncAddressBarToCurrentView();
-          return;
         }
       }
+
+      if (resolvedDeepLink) return;
 
       // Select & render preferred point AFTER boot status + LDI discovery complete so heavy media fetches never delay boot!
       if (bootPreferredPt) {
@@ -5281,11 +5491,15 @@ async function bootstrap(): Promise<void> {
     freenetIdentityStatus.textContent = storageWritable
       ? "Identity: offline localStorage preview"
       : "Identity: ephemeral session-only preview";
+    let resolvedOfflineLink = false;
     if (pendingDeepLink) {
       const dl = pendingDeepLink;
       pendingDeepLink = null;
-      await resolveDeepLinkTarget(dl, false);
+      resolvedOfflineLink = await resolveDeepLinkTarget(dl, false);
       syncAddressBarToCurrentView();
+    }
+    if (loaded.gpsPrefs?.enabled) {
+      void maybeRestorePersistedGps(loaded.gpsPrefs, !resolvedOfflineLink);
     }
   }
 

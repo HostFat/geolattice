@@ -36,8 +36,8 @@ export const HELP_TOPICS: Record<string, HelpTopic> = {
   "gps-privacy": {
     title: "Opt-in GPS Privacy",
     scope: "Local Only",
-    body: "Disabled by default — the browser never requests your location until you open the map ⌖ GPS button and confirm. Coordinates are rounded locally before centering the map or filling any form, and the zoom level adapts automatically to your chosen precision.",
-    tip: "Use 'Neighborhood (~1.1 km)' or 'Block (~110 m)' when reporting sensitive locations.",
+    body: "Disabled by default — GeoLattice never requests your location until you tap ⌖ and confirm. On Freenet v0.2.178+, the shell asks for per-app consent ('Allow while this tab is open' / 'Always allow' / 'Deny', manageable anytime at /permission/apps). Coordinates are rounded locally before centering the map or filling any form.",
+    tip: "Use 'Neighborhood (~1.1 km)' or 'Block (~110 m)' when reporting sensitive locations; toggle 'Live follow' only when walking/moving.",
   },
   "inspector": {
     title: "Feature Inspector & Signals",

@@ -58,8 +58,11 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <button type="button" id="btn-gps-close">Close ✕</button>
           </div>
           <p class="muted" style="margin:0 0 8px 0;">
-            GPS is <strong>disabled by default</strong>. Choose your privacy precision below before allowing the browser to read your location — coordinates are rounded locally before centering the map or filling any form.
+            GPS is <strong>disabled by default</strong>. Choose your privacy precision below before allowing Freenet &amp; your browser to read your location — coordinates are rounded locally before centering the map or filling any form.
           </p>
+          <div class="row" style="margin-bottom:6px;">
+            <span id="gps-perm-status" class="pill idle" style="font-size:11px;">Permission: checking…</span>
+          </div>
           <div class="row">
             <label for="gps-mode" class="mono" style="white-space:nowrap;">Precision:</label>
             <select id="gps-mode" style="flex:1;">
@@ -69,6 +72,10 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               <option value="exact">${GPS_ROUNDING_SPECS.exact.label}</option>
             </select>
           </div>
+          <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;margin-top:6px;">
+            <input type="checkbox" id="gps-live-watch" />
+            <span>Live follow (keep tracking movement with rounded precision)</span>
+          </label>
           <div class="row" style="margin-top:8px;">
             <button type="button" id="btn-gps-disable" style="display:none;">Turn Off GPS</button>
             <button type="button" id="btn-gps-confirm" class="primary" style="flex:1;">Enable GPS &amp; Center Map</button>

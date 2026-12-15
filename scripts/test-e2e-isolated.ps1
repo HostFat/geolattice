@@ -43,7 +43,13 @@ if (-not $FreenetBin) {
         $FreenetBin = (Get-Command freenet -ErrorAction Stop).Source
     }
 }
-Write-Host "[e2e-isolated] Using Freenet binary: $FreenetBin ($(& $FreenetBin --version | Select-Object -First 1))"
+$FreenetVerStr = (& $FreenetBin --version | Select-Object -First 1)
+Write-Host "[e2e-isolated] Using Freenet binary: $FreenetBin ($FreenetVerStr)"
+$supportsGeoBridge = $false
+if ($FreenetVerStr -match "(\d+)\.(\d+)\.(\d+)") {
+    $maj = [int]$Matches[1]; $min = [int]$Matches[2]; $pat = [int]$Matches[3]
+    if ($maj -gt 0 -or $min -gt 2 -or ($min -eq 2 -and $pat -ge 178)) { $supportsGeoBridge = $true }
+}
 
 $allSuites = @(
     @{ Name = "basemap"; Script = "ui\tests\e2e-basemap-freenet.mjs" },
@@ -52,14 +58,15 @@ $allSuites = @(
     @{ Name = "live";    Script = "ui\tests\e2e-live-freenet.mjs" },
     @{ Name = "heavy";   Script = "ui\tests\e2e-heavy-freenet.mjs" }
 )
+$gpsSuite = @{ Name = "gps"; Script = "ui\tests\e2e-gps-freenet.mjs" }
 $selected = if ($Suite -eq "all") {
-    $allSuites
+    if ($supportsGeoBridge) { @($gpsSuite) + $allSuites } else { $allSuites }
 } else {
     $wanted = $Suite.Split(",") | ForEach-Object { $_.Trim().ToLowerInvariant() }
-    $allSuites | Where-Object { $wanted -contains $_.Name }
+    (@($gpsSuite) + $allSuites) | Where-Object { $wanted -contains $_.Name }
 }
 if (-not $selected -or $selected.Count -eq 0) {
-    throw "No matching suites for -Suite '$Suite'. Valid names: mobile, stress, live, heavy, all."
+    throw "No matching suites for -Suite '$Suite'. Valid names: gps, basemap, mobile, stress, live, heavy, all."
 }
 
 $proc = $null
