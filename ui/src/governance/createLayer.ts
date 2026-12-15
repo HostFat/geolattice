@@ -3,12 +3,13 @@
  * `layerTargetQ8` curve (`max(curve(area), floor(tier))`) and BLAKE3 PoW solver.
  */
 
-import { CivicLayer, Coord } from "../types/model";
+import { CivicLayer, Coord, LayerTopic } from "../types/model";
 import { GeoLatticeWasm } from "../wasm/bridge";
 
 export interface CreateLayerInput {
   name: string;
   description: string;
+  topic?: LayerTopic;
   weightClass: "Light" | "Heavy";
   ldiTier: 0 | 1 | 2 | 3; // 0=Global, 1=Res0, 2=Res1, 3=Res2
   areaKm2: number;
@@ -84,6 +85,7 @@ export async function createNewLayer(
     description:
       input.description.trim() ||
       `${input.weightClass} layer created locally (${areaKm2.toLocaleString("en-US")} km²).`,
+    ...(input.topic ? { topic: input.topic } : {}),
     weightClass: input.weightClass,
     ldiTier: input.ldiTier,
     areaKm2,

@@ -179,10 +179,39 @@ export interface SuccessionProposalItem {
   snapshotCborHex?: string;
 }
 
+export type LayerTopic = "Civic" | "Environment" | "Transit" | "History" | "Emergency" | "Other";
+
+export const LAYER_TOPICS: readonly LayerTopic[] = [
+  "Civic",
+  "Environment",
+  "Transit",
+  "History",
+  "Emergency",
+  "Other",
+];
+
+/** Infer a sensible topic category from a layer's explicit `topic` or its title/description keywords. */
+export function inferLayerTopic(layer: Pick<CivicLayer, "topic" | "name" | "description">): LayerTopic {
+  if (layer.topic && (LAYER_TOPICS as readonly string[]).includes(layer.topic)) {
+    return layer.topic;
+  }
+  const classify = (text: string): LayerTopic | null => {
+    const hay = text.toLowerCase();
+    if (/\b(shelter|shelters|emergency|crisis|flood|wildfire|rescue|defib|medical|hospital|first aid)\b/.test(hay)) return "Emergency";
+    if (/\b(air quality|pollution|climate|environment|forest|parks?|eco|wildlife|watershed|recycling)\b/.test(hay)) return "Environment";
+    if (/\b(historic|historical|landmarks?|monuments?|heritage|museums?|archives?|ancient)\b/.test(hay)) return "History";
+    if (/\b(bike|cycle|cycleways?|transit|metro|rail|railways?|bus|ferry|step-free|transport|commut)\b/.test(hay)) return "Transit";
+    if (/\b(civic|fountains?|accessib|municipal|public|audit|budget|delibera|urban)\b/.test(hay)) return "Civic";
+    return null;
+  };
+  return classify(layer.name) ?? classify(layer.description) ?? "Other";
+}
+
 export interface CivicLayer {
   layerId: string;
   name: string;
   description: string;
+  topic?: LayerTopic;
   weightClass: "Light" | "Heavy";
   ldiTier: 0 | 1 | 2 | 3; // 0=Global, 1=Res0, 2=Res1, 3=Res2
   areaKm2: number;

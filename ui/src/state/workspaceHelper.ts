@@ -87,6 +87,8 @@ export function buildCompactWorkspacePayload(opts: {
   identityPk: string | null;
   compactForDelegate?: boolean;
   gpsPrefs?: PersistedGpsPrefs;
+  advancedMode?: boolean;
+  overlayLayerIds?: string[];
 }): {
   version: 2;
   activeLayerIdx: number;
@@ -94,6 +96,8 @@ export function buildCompactWorkspacePayload(opts: {
   lastSelectedPointId: string | null;
   hiddenLayerIds: string[];
   gpsPrefs?: PersistedGpsPrefs;
+  advancedMode?: boolean;
+  overlayLayerIds?: string[];
   layers: CivicLayer[];
 } {
   const compactForDelegate = opts.compactForDelegate ?? true;
@@ -148,6 +152,10 @@ export function buildCompactWorkspacePayload(opts: {
     lastSelectedPointId: opts.lastSelectedPointId,
     hiddenLayerIds: Array.from(opts.hiddenLayerIds),
     ...(opts.gpsPrefs ? { gpsPrefs: opts.gpsPrefs } : {}),
+    ...(opts.advancedMode !== undefined ? { advancedMode: opts.advancedMode } : {}),
+    ...(opts.overlayLayerIds && opts.overlayLayerIds.length > 0
+      ? { overlayLayerIds: opts.overlayLayerIds.slice(0, 3) }
+      : {}),
     layers: compactLayers,
   };
 }

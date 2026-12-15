@@ -163,7 +163,7 @@ try {
   }
   console.log(`[e2e-gps] Live watchPosition update verified (zoom preserved: z=${zoomAfterTick}): ${await frame.locator("#gps-output").textContent()}`);
 
-  // 6. Reload page -> verify persisted GPS preference automatically re-enables GPS with ZERO prompt!
+  // 6. Reload page -> verify persisted GPS preference automatically re-enables AND centers map on GPS (never stomped back to London!)
   await page.waitForTimeout(900);
   await page.reload({ waitUntil: "domcontentloaded", timeout: 30_000 });
   let frame2 = page;
@@ -185,6 +185,25 @@ try {
       null,
       { timeout: 15_000 }
     );
+    // Wait until full boot (including LDI discovery + end of bootstrap()) completes, then verify map viewport STAYED on Milan (~45.46°N, NOT London 51.5°N)!
+    await frame2.waitForFunction(
+      () => /LIVE \+ Delegate OK/i.test(document.getElementById("node-status")?.textContent || ""),
+      null,
+      { timeout: 25_000 }
+    );
+    await page.waitForTimeout(1000);
+    const vpAfterBoot = await frame2.evaluate(() => {
+      const c = document.getElementById("map-canvas");
+      return {
+        lat: Number(c?.dataset.vpLat ?? "NaN"),
+        lon: Number(c?.dataset.vpLon ?? "NaN"),
+        zoom: Number(c?.dataset.vpZoom ?? "NaN"),
+      };
+    });
+    if (!Number.isFinite(vpAfterBoot.lat) || Math.abs(vpAfterBoot.lat - 45.464) > 0.2 || Math.abs(vpAfterBoot.lon - 9.19) > 0.2) {
+      throw new Error(`Map viewport was stomped away from GPS after reload+boot! Expected ~45.464, 9.19, got ${JSON.stringify(vpAfterBoot)}`);
+    }
+    console.log(`[e2e-gps] Post-reload viewport stayed centered on GPS (${vpAfterBoot.lat}, ${vpAfterBoot.lon}, z${vpAfterBoot.zoom})!`);
   } catch (err) {
     const diag = await frame2.evaluate(() => ({
       nodeStatus: document.getElementById("node-status")?.textContent,

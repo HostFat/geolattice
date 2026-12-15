@@ -78,6 +78,11 @@ async function main() {
     const brandTxt = await root.locator("#brand-title").textContent();
     console.log(`[heavy-e2e] Brand: "${brandTxt}"`);
 
+    const advBtn = root.locator("#btn-toggle-advanced-ui");
+    if ((await advBtn.count()) > 0 && (await advBtn.getAttribute("aria-pressed")) !== "true") {
+      await advBtn.click();
+    }
+
     // Backup Owner seedA so we leave the delegate clean at the end
     await root.locator("#btn-freenet-export-seed").click();
     await root

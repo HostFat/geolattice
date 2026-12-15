@@ -245,6 +245,7 @@ export class FreenetWsClient {
   private publicChunkWs: WebSocket | null = null;
   private publicChunkChain: Promise<unknown> = Promise.resolve();
   private readonly wasmCache = new Map<string, string>();
+  private readonly subscribedContracts: string[] = [];
   private rpcChain: Promise<unknown> = Promise.resolve();
   private activeWaiter: ((msg: Record<string, unknown>) => boolean) | null = null;
   private activeWaiterAbort: ((reason: string) => void) | null = null;
@@ -670,25 +671,117 @@ export class FreenetWsClient {
     return pk;
   }
 
+  /**
+   * Persist workspace JSON in `user-delegate` with transparent multi-chunk sharding:
+   * - Payloads <= 96 KiB write directly to `slot` (fast path, 100% backward-compatible).
+   * - Payloads > 96 KiB split across `${slot}__c0..${slot}__cN` (up to 16 chunks = 1.5 MiB),
+   *   lifting the legacy 128 KiB single-slot cap cleanly with zero delegate WASM changes.
+   */
   async saveWorkspaceToDelegate(workspaceObj: unknown, slot = "workspace"): Promise<number> {
+    const CHUNK_LIMIT = 96 * 1024;
+    const MAX_CHUNKS = 16;
     const json = JSON.stringify(workspaceObj);
     const bytes = new TextEncoder().encode(json);
-    if (bytes.length > 128 * 1024) {
-      throw new Error(`Workspace (${bytes.length} B) exceeds 128 KiB delegate slot limit`);
+    if (bytes.length <= CHUNK_LIMIT) {
+      const rep = await this.sendDelegateCommand({
+        cmdOp: "put_app_state",
+        slot,
+        dataHex: bytesToHex(bytes),
+      });
+      return Number(rep.bytes ?? bytes.length);
     }
-    const rep = await this.sendDelegateCommand({
+    const chunkCount = Math.ceil(bytes.length / CHUNK_LIMIT);
+    if (chunkCount > MAX_CHUNKS) {
+      throw new Error(`Workspace (${bytes.length} B) exceeds ${MAX_CHUNKS * (CHUNK_LIMIT / 1024)} KiB chunked delegate limit`);
+    }
+    for (let i = 0; i < chunkCount; i++) {
+      const slice = bytes.subarray(i * CHUNK_LIMIT, Math.min(bytes.length, (i + 1) * CHUNK_LIMIT));
+      await this.sendDelegateCommand({
+        cmdOp: "put_app_state",
+        slot: `${slot}__c${i}`,
+        dataHex: bytesToHex(slice),
+      });
+    }
+    const metaBytes = new TextEncoder().encode(
+      JSON.stringify({ __gl_chunked_ws: 1, count: chunkCount, totalBytes: bytes.length })
+    );
+    await this.sendDelegateCommand({
       cmdOp: "put_app_state",
       slot,
-      dataHex: bytesToHex(bytes),
+      dataHex: bytesToHex(metaBytes),
     });
-    return Number(rep.bytes ?? bytes.length);
+    return bytes.length;
   }
 
   async loadWorkspaceFromDelegate<T>(slot = "workspace"): Promise<T | null> {
     const rep = await this.sendDelegateCommand({ cmdOp: "get_app_state", slot });
     const dataHex = rep.data_hex as string | null | undefined;
     if (!dataHex) return null;
-    return JSON.parse(hexToUtf8(dataHex)) as T;
+    const parsed = JSON.parse(hexToUtf8(dataHex)) as Record<string, unknown>;
+    if (parsed && parsed.__gl_chunked_ws === 1 && typeof parsed.count === "number" && parsed.count > 0) {
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      for (let i = 0; i < parsed.count; i++) {
+        const cRep = await this.sendDelegateCommand({ cmdOp: "get_app_state", slot: `${slot}__c${i}` });
+        const cHex = cRep.data_hex as string | null | undefined;
+        if (!cHex) return null;
+        const buf = hexToBytes(cHex);
+        chunks.push(buf);
+        total += buf.length;
+      }
+      const merged = new Uint8Array(total);
+      let off = 0;
+      for (const c of chunks) {
+        merged.set(c, off);
+        off += c.length;
+      }
+      return JSON.parse(new TextDecoder().decode(merged)) as T;
+    }
+    return parsed as T;
+  }
+
+  /** Record a contract subscription in LRU order so stale slots can be freed via `ContractRequest::Unsubscribe`. */
+  trackContractSubscription(contractId: string): void {
+    const cid = contractId.trim();
+    if (!cid) return;
+    const idx = this.subscribedContracts.indexOf(cid);
+    if (idx !== -1) this.subscribedContracts.splice(idx, 1);
+    this.subscribedContracts.push(cid);
+  }
+
+  /** Free a single Freenet subscription slot via `ContractRequest::Unsubscribe` (Freenet v0.2.178+). */
+  async unsubscribeContract(contractId: string, timeoutMs = 4_000): Promise<boolean> {
+    const cid = contractId.trim();
+    const idx = this.subscribedContracts.indexOf(cid);
+    if (idx !== -1) this.subscribedContracts.splice(idx, 1);
+    if (!cid || !this.connected || !this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      const req = this.wasm.freenetEncodeUnsubscribeContract(cid);
+      const resp = await this.sendFrameSerialized(
+        req.frame_hex,
+        (m) => (m.kind === "unsubscribe_response" && m.contract_id === cid) || m.kind === "ok",
+        `unsubscribe:${cid.slice(0, 8)}`,
+        timeoutMs
+      );
+      return resp.kind === "unsubscribe_response" || resp.kind === "ok";
+    } catch {
+      return false;
+    }
+  }
+
+  /** Unsubscribe from oldest contracts not in `keepIds` when active subscriptions exceed `maxActive`. */
+  async pruneOldSubscriptions(keepIds: Set<string>, maxActive = 20): Promise<number> {
+    if (!this.connected || this.subscribedContracts.length <= maxActive) return 0;
+    const toDrop: string[] = [];
+    for (const cid of this.subscribedContracts) {
+      if (this.subscribedContracts.length - toDrop.length <= maxActive) break;
+      if (!keepIds.has(cid)) toDrop.push(cid);
+    }
+    let freed = 0;
+    for (const cid of toDrop) {
+      if (await this.unsubscribeContract(cid)) freed++;
+    }
+    return freed;
   }
 
   /**
@@ -2464,6 +2557,7 @@ export class FreenetWsClient {
       (m) => m.kind === "get_response" && m.contract_id === cid,
       `get:${cid.slice(0, 8)}`
     );
+    if (subscribe) this.trackContractSubscription(cid);
     const stateHex = String(resp.state_hex ?? "");
     const stateBytes = Number(resp.state_bytes ?? 0);
 

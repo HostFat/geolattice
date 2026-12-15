@@ -38,8 +38,16 @@ export interface MapViewport {
   zoom: number; // 1.5 .. 16
 }
 
+export interface ExtraLayerOverlay {
+  layerId: string;
+  layerName: string;
+  color: string;
+  points: CivicPoint[];
+}
+
 export interface MapCallbacks {
   onSelectPoint: (pt: CivicPoint | null) => void;
+  onSelectOverlayPoint?: (layerId: string, pt: CivicPoint) => void;
   onViewportChange: (vp: MapViewport, renderedCount: number, clusterCount: number) => void;
   onMapClickCoord: (coord: Coord) => void;
   onSelectLayerHub?: (cluster: LayerHubCluster) => void;
@@ -135,6 +143,7 @@ export class OfflineVectorMap {
     points: CivicPoint[];
     matches: CrossLayerMatch[];
   } | null = null;
+  private extraLayerOverlays: ExtraLayerOverlay[] = [];
 
   private dragging = false;
   private dragMoved = false;
@@ -198,6 +207,11 @@ export class OfflineVectorMap {
     overlay: { layerName: string; points: CivicPoint[]; matches: CrossLayerMatch[] } | null
   ): void {
     this.crossLayerOverlay = overlay;
+    this.render();
+  }
+
+  setExtraLayerOverlays(overlays: ExtraLayerOverlay[]): void {
+    this.extraLayerOverlays = overlays;
     this.render();
   }
 
@@ -1148,6 +1162,56 @@ export class OfflineVectorMap {
       ctx.restore();
     }
 
+    // 6a-iii. Simultaneous Multi-Layer Overlays (up to 3 extra layers in distinct colors)
+    if (this.extraLayerOverlays.length > 0) {
+      ctx.save();
+      for (const ov of this.extraLayerOverlays) {
+        ctx.strokeStyle = ov.color;
+        ctx.fillStyle = ov.color;
+        for (const pt of ov.points) {
+          if (pt.geometry.kind === "Polygon" && pt.geometry.outer.length >= 3) {
+            ctx.beginPath();
+            pt.geometry.outer.forEach((v, idx) => {
+              const [sx, sy] = this.project(v.lon, v.lat, w, h);
+              if (idx === 0) ctx.moveTo(sx, sy);
+              else ctx.lineTo(sx, sy);
+            });
+            ctx.closePath();
+            ctx.globalAlpha = 0.16;
+            ctx.fill();
+            ctx.globalAlpha = 0.85;
+            ctx.lineWidth = 1.8;
+            ctx.setLineDash([5, 3]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          } else if (pt.geometry.kind === "LineString" && pt.geometry.vertices.length >= 2) {
+            ctx.beginPath();
+            pt.geometry.vertices.forEach((v, idx) => {
+              const [sx, sy] = this.project(v.lon, v.lat, w, h);
+              if (idx === 0) ctx.moveTo(sx, sy);
+              else ctx.lineTo(sx, sy);
+            });
+            ctx.globalAlpha = 0.88;
+            ctx.lineWidth = 2.4;
+            ctx.stroke();
+          } else if (pt.geometry.kind === "Point") {
+            const [ox, oy] = this.project(pt.geometry.coord.lon, pt.geometry.coord.lat, w, h);
+            if (ox < -20 || ox > w + 20 || oy < -20 || oy > h + 20) continue;
+            ctx.globalAlpha = 0.94;
+            ctx.fillStyle = ov.color;
+            ctx.strokeStyle = "#0b1526";
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.arc(ox, oy, 5.2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+            ctx.strokeStyle = ov.color;
+          }
+        }
+      }
+      ctx.restore();
+    }
+
     // 6b. Interactive Draft Geometry preview (Point crosshair / LineString / Polygon)
     if (this.draftGeometry) {
       this.drawDraftGeometry(w, h, this.draftGeometry);
@@ -1577,6 +1641,25 @@ export class OfflineVectorMap {
         }
       }
 
+      if (this.callbacks.onSelectOverlayPoint && this.extraLayerOverlays.length > 0) {
+        for (const ov of this.extraLayerOverlays) {
+          for (const pt of ov.points) {
+            const c =
+              pt.geometry.kind === "Point"
+                ? pt.geometry.coord
+                : pt.geometry.kind === "LineString"
+                  ? pt.geometry.vertices[0]
+                  : pt.geometry.outer[0];
+            if (!c) continue;
+            const [ox, oy] = this.project(c.lon, c.lat, rect.width, rect.height);
+            if (Math.hypot(x - ox, y - oy) <= 16) {
+              this.callbacks.onSelectOverlayPoint(ov.layerId, pt);
+              return;
+            }
+          }
+        }
+      }
+
       const coord = this.unproject(x, y, rect.width, rect.height);
       this.callbacks.onMapClickCoord(coord);
     });
@@ -1677,6 +1760,24 @@ export class OfflineVectorMap {
                 this.callbacks.onSelectPoint(item.point);
                 this.render();
                 return;
+              }
+            }
+            if (this.callbacks.onSelectOverlayPoint && this.extraLayerOverlays.length > 0) {
+              for (const ov of this.extraLayerOverlays) {
+                for (const pt of ov.points) {
+                  const c =
+                    pt.geometry.kind === "Point"
+                      ? pt.geometry.coord
+                      : pt.geometry.kind === "LineString"
+                        ? pt.geometry.vertices[0]
+                        : pt.geometry.outer[0];
+                  if (!c) continue;
+                  const [ox, oy] = this.project(c.lon, c.lat, rect.width, rect.height);
+                  if (Math.hypot(x - ox, y - oy) <= 24) {
+                    this.callbacks.onSelectOverlayPoint(ov.layerId, pt);
+                    return;
+                  }
+                }
               }
             }
             this.callbacks.onMapClickCoord(this.unproject(x, y, rect.width, rect.height));

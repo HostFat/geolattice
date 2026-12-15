@@ -280,6 +280,17 @@ export class GeoLatticeWasm {
     });
   }
 
+  /** Encode a native `ContractRequest::Unsubscribe` frame (Freenet v0.2.178+ / freenet-stdlib 0.12.4). */
+  freenetEncodeUnsubscribeContract(contractId: string): {
+    contract_id: string;
+    frame_hex: string;
+  } {
+    return this.rpc({
+      op: "freenet_encode_unsubscribe_contract",
+      contract_id: contractId,
+    });
+  }
+
   freenetEncodeUpdateContract(contractKeyHex: string, stateHex: string): {
     contract_id: string;
     frame_hex: string;

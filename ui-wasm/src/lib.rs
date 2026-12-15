@@ -146,6 +146,10 @@ pub enum RpcRequest {
     FreenetEncodeSubscribeContract {
         contract_id: String,
     },
+    /// Encode a native `ContractRequest::Unsubscribe` frame (Freenet v0.2.178+ / freenet-stdlib 0.12.4).
+    FreenetEncodeUnsubscribeContract {
+        contract_id: String,
+    },
     /// Derive deterministic `DelegateKey` & 32-byte params from `(wasm_hex, webapp_id)` without registering.
     FreenetDeriveDelegateKey {
         wasm_hex: String,
@@ -1667,6 +1671,15 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 "frame_hex": encode_hex(&frame),
             }))
         }
+        RpcRequest::FreenetEncodeUnsubscribeContract { contract_id } => {
+            let cid = ContractInstanceId::from_str(&contract_id).map_err(|e| e.to_string())?;
+            let req = ClientRequest::ContractOp(ContractRequest::Unsubscribe { key: cid });
+            let frame = bincode::serialize(&req).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({
+                "contract_id": contract_id,
+                "frame_hex": encode_hex(&frame),
+            }))
+        }
         RpcRequest::FreenetDeriveDelegateKey {
             wasm_hex,
             webapp_id,
@@ -1846,6 +1859,14 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                         "kind": "subscribe_response",
                         "contract_id": key.id().to_string(),
                         "subscribed": subscribed,
+                    })),
+                    ContractResponse::UnsubscribeResponse {
+                        instance_id,
+                        was_subscribed,
+                    } => Ok(serde_json::json!({
+                        "kind": "unsubscribe_response",
+                        "contract_id": instance_id.to_string(),
+                        "was_subscribed": was_subscribed,
                     })),
                     other => Ok(serde_json::json!({
                         "kind": "contract_other",

@@ -172,8 +172,36 @@ async function main() {
         .filter((x) => x.w > 0 && x.h > 44)
     );
     if (wrappedBtns.length > 0) {
-      throw new Error(`Sidebar buttons wrapped onto multiple lines on mobile: ${JSON.stringify(wrappedBtns)}`);
+      throw new Error(`Sidebar buttons wrapped onto multiple lines on mobile (Simple mode): ${JSON.stringify(wrappedBtns)}`);
     }
+
+    // 3a. Verify Simple UI by default (#1): Mod/Gov tabs hidden until ⚙ Advanced is toggled ON!
+    const modHiddenSimple = await root.locator("#tab-btn-mod").isHidden();
+    const govHiddenSimple = await root.locator("#tab-btn-gov").isHidden();
+    if (!modHiddenSimple || !govHiddenSimple) {
+      throw new Error(`Expected Simple mode to hide Mod/Gov tabs by default (modHidden=${modHiddenSimple}, govHidden=${govHiddenSimple})`);
+    }
+    await root.locator("#btn-toggle-advanced-ui").click();
+    await page.waitForTimeout(200);
+    const modVisibleAdv = await root.locator("#tab-btn-mod").isVisible();
+    const govVisibleAdv = await root.locator("#tab-btn-gov").isVisible();
+    if (!modVisibleAdv || !govVisibleAdv) {
+      throw new Error(`Expected Advanced toggle to reveal Mod/Gov tabs (modVisible=${modVisibleAdv}, govVisible=${govVisibleAdv})`);
+    }
+    const wrappedAdvBtns = await root.locator("#sidebar button").evaluateAll((els) =>
+      els
+        .map((el) => {
+          const r = el.getBoundingClientRect();
+          return { id: el.id, text: (el.textContent || "").trim(), h: Math.round(r.height), w: Math.round(r.width) };
+        })
+        .filter((x) => x.w > 0 && x.h > 44)
+    );
+    if (wrappedAdvBtns.length > 0) {
+      throw new Error(`Sidebar buttons wrapped onto multiple lines on mobile (Advanced mode): ${JSON.stringify(wrappedAdvBtns)}`);
+    }
+    await root.locator("#btn-toggle-advanced-ui").click();
+    await page.waitForTimeout(150);
+    console.log(`[mobile-audit] Simple/Advanced UI toggle (#1) & zero multi-line buttons in both modes verified!`);
     console.log(`[mobile-audit] Mobile bottom sheet opened cleanly (${Math.round(sheetBox.width)}x${Math.round(sheetBox.height)}), zero multi-line buttons!`);
 
     // 3b. Verify Time Machine ⇄ Diff toggle & 2-click Cross-Layer Join selector work cleanly
@@ -188,9 +216,37 @@ async function main() {
       }
       await root.locator("#cross-layer-select").selectOption(crossOptVal);
       await root.locator("#cross-join-results").filter({ hasText: /Cross:/ }).waitFor({ timeout: 5_000 });
+      // Verify shareable Cross-Join link (&x=...&xr=...) (#4)
+      await root.locator("#btn-cross-share").click();
+      await page.waitForTimeout(200);
+      const crossShareUrl = await root.locator("#share-url-local").inputValue();
+      if (!crossShareUrl.includes("&x=") || !crossShareUrl.includes("&xr=")) {
+        throw new Error(`Expected Cross-Join share URL to include &x= and &xr=, got: ${crossShareUrl}`);
+      }
+      await root.locator("#btn-share-close").click();
       await root.locator("#btn-cross-clear").click();
     }
-    console.log(`[mobile-audit] Time Machine ⇄ Diff & 2-click Cross-Layer Join OK!`);
+    // Verify Multi-Layer Overlay add/clear (#4)
+    const ovOptVal = await root.locator("#overlay-layer-add-select option").nth(1).getAttribute("value");
+    if (ovOptVal) {
+      await root.locator("#overlay-layer-add-select").selectOption(ovOptVal);
+      await page.waitForTimeout(200);
+      const chipCount = await root.locator("#overlay-layers-chips .overlay-chip").count();
+      if (chipCount < 1) {
+        throw new Error("Expected Multi-Layer Overlay chip to render after selecting overlay layer!");
+      }
+      await root.locator("#btn-overlay-clear-all").click();
+      await page.waitForTimeout(150);
+    }
+    // Verify unified Full-Text Point Content search (#5a)
+    await root.locator("#place-search-input").fill("fountain");
+    await root.locator("#place-search-results .place-search-item").first().waitFor({ timeout: 5_000 });
+    const firstHitTxt = (await root.locator("#place-search-results .place-search-item").first().textContent()) || "";
+    if (!firstHitTxt.includes("📌") || !/fountain/i.test(firstHitTxt)) {
+      throw new Error(`Expected full-text point search hit with 📌, got: "${firstHitTxt}"`);
+    }
+    await root.locator("#place-search-input").fill("");
+    console.log(`[mobile-audit] Time Machine ⇄ Diff, Shareable Cross-Join (#4), Multi-Layer Overlay (#4) & Full-Text Search (#5a) OK!`);
 
     // 4. Local Hidden Layers & Layer Explorer test on 390x844: hide active layer (London) -> Hidden (1), then Hide Samples -> Hidden (7)
     await root.locator("#btn-hide-active-layer").click();
@@ -241,6 +297,15 @@ async function main() {
     }
     await root.locator("#btn-le-restore-all").click();
     await page.waitForTimeout(400);
+    // Verify Layer Explorer Topic category filter (#5b)
+    await root.locator('#le-tabs button[data-le-tab="samples"]').click();
+    await root.locator("#le-topic-filter").selectOption("Transit");
+    await page.waitForTimeout(200);
+    const transitCards = await root.locator("#le-list .le-card").count();
+    if (transitCards < 1) {
+      throw new Error(`Expected >=1 Transit sample card after topic filter, got ${transitCards}`);
+    }
+    await root.locator("#le-topic-filter").selectOption("all");
     await root.locator("#btn-le-close").click();
     const hiddenAfterRestoreAll = await root.locator("#btn-hidden-layers-open").textContent();
     if (hiddenAfterRestoreAll !== "Hidden (0)") {

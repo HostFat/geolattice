@@ -153,6 +153,12 @@ async function main() {
     const hasIframe = (await page.locator("iframe").count()) > 0;
     return { hasIframe, root: hasIframe ? page.frameLocator("iframe").first() : page };
   };
+  const ensureAdvancedMode = async (r) => {
+    const btn = r.locator("#btn-toggle-advanced-ui");
+    if ((await btn.count()) > 0 && (await btn.getAttribute("aria-pressed")) !== "true") {
+      await btn.click();
+    }
+  };
 
   try {
     console.log(`[live-freenet-e2e] Opening ${LIVE_URL}`);
@@ -185,6 +191,8 @@ async function main() {
     const pkA = idTxtA?.match(/pk:([0-9a-f]{16})/i)?.[1];
     if (!pkA) throw new Error(`Missing real pk_A: ${idTxtA}`);
     console.log(`[live-freenet-e2e] Identity A (Owner): pk:${pkA}…`);
+
+    await ensureAdvancedMode(root);
 
     // Export Identity A's seed immediately so we can restore it after testing Identity B
     await root.locator("#btn-freenet-export-seed").click();
@@ -814,6 +822,7 @@ async function main() {
       .locator("#freenet-sync-status")
       .filter({ hasText: /user-delegate v0\.4 verified/i })
       .waitFor({ timeout: 35_000 });
+    await ensureAdvancedMode(root);
 
     await root.locator("#btn-layer-explorer").click();
     await root.locator('#le-tabs button[data-le-tab="subscribed"]').click();

@@ -6,6 +6,7 @@
 
 import { REFERENCE_CITIES } from "../map/basemapData";
 import { GlSearchIndexEntry, GltPoiKind, GlVectorTile, GlWorldMap } from "../map/glmapLoader";
+import { CivicLayer, geometryCentroid } from "../types/model";
 
 export interface OfflinePlaceResult {
   label: string;
@@ -13,7 +14,10 @@ export interface OfflinePlaceResult {
   lat: number;
   lon: number;
   zoom: number;
-  kind: "coord" | "city" | "country" | "airport" | "port";
+  kind: "coord" | "city" | "country" | "airport" | "port" | "point";
+  /** Present when `kind === "point"` (full-text match across open/visible layers). */
+  layerId?: string;
+  pointId?: string;
 }
 
 const CITY_ALIASES: Record<string, string> = {
@@ -313,5 +317,54 @@ export function searchOfflinePlaces(
   }
 
   scored.sort((a, b) => b.score - a.score || a.item.label.localeCompare(b.item.label));
+  return scored.slice(0, limit).map((s) => s.item);
+}
+
+/**
+ * Full-text search across point bodies, `#tags`, and category labels across all non-hidden layers.
+ * Returns `OfflinePlaceResult` items (`kind: "point"`) that jump straight to the matching feature.
+ */
+export function searchPointsAcrossLayers(
+  query: string,
+  layers: readonly CivicLayer[],
+  hiddenLayerIds: Set<string>,
+  activeLayerId?: string | null,
+  limit = 6
+): OfflinePlaceResult[] {
+  const qRaw = normText(query).replace(/^#/, "");
+  if (qRaw.length < 2) return [];
+  const scored: Array<{ score: number; item: OfflinePlaceResult }> = [];
+  for (const layer of layers) {
+    if (hiddenLayerIds.has(layer.layerId)) continue;
+    const activeBonus = activeLayerId && layer.layerId === activeLayerId ? 15 : 0;
+    for (const pt of layer.points) {
+      const bodyNorm = normText(pt.bodyText);
+      const catNorm = normText(pt.categoryLabel);
+      const tagsNorm = pt.tags.map((t) => normText(t.replace(/^#/, "")));
+      let sc = 0;
+      if (tagsNorm.some((t) => t === qRaw)) sc = 110;
+      else if (tagsNorm.some((t) => t.includes(qRaw))) sc = 85;
+      else if (bodyNorm.includes(` ${qRaw}`) || bodyNorm.startsWith(qRaw)) sc = 78;
+      else if (bodyNorm.includes(qRaw)) sc = 62;
+      else if (catNorm.includes(qRaw)) sc = 50;
+      if (sc <= 0) continue;
+      const c = geometryCentroid(pt.geometry);
+      const snippet = pt.bodyText.length > 56 ? `${pt.bodyText.slice(0, 56)}…` : pt.bodyText;
+      scored.push({
+        score: sc + activeBonus,
+        item: {
+          label: `📌 ${snippet}`,
+          subtitle: `${layer.name} · ${pt.categoryLabel}${pt.tags.length ? ` · #${pt.tags.slice(0, 2).join(" #")}` : ""}`,
+          lat: c.lat,
+          lon: c.lon,
+          zoom: 13.0,
+          kind: "point",
+          layerId: layer.layerId,
+          pointId: pt.pointId,
+        },
+      });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score);
   return scored.slice(0, limit).map((s) => s.item);
 }

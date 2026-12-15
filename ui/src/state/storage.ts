@@ -13,6 +13,8 @@ interface PersistedWorkspace {
   activeLayerIdx: number;
   hiddenLayerIds?: string[];
   gpsPrefs?: PersistedGpsPrefs;
+  advancedMode?: boolean;
+  overlayLayerIds?: string[];
   layers: CivicLayer[];
 }
 
@@ -23,19 +25,45 @@ export function loadPersistedWorkspace(
   activeLayerIdx: number;
   hiddenLayerIds: string[];
   gpsPrefs: PersistedGpsPrefs | null;
+  advancedMode: boolean;
+  overlayLayerIds: string[];
   fromStorage: boolean;
 } {
   try {
     if (typeof window === "undefined" || !window.localStorage) {
-      return { layers: fallbackLayers(), activeLayerIdx: 0, hiddenLayerIds: [], gpsPrefs: null, fromStorage: false };
+      return {
+        layers: fallbackLayers(),
+        activeLayerIdx: 0,
+        hiddenLayerIds: [],
+        gpsPrefs: null,
+        advancedMode: false,
+        overlayLayerIds: [],
+        fromStorage: false,
+      };
     }
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) {
-      return { layers: fallbackLayers(), activeLayerIdx: 0, hiddenLayerIds: [], gpsPrefs: null, fromStorage: false };
+      return {
+        layers: fallbackLayers(),
+        activeLayerIdx: 0,
+        hiddenLayerIds: [],
+        gpsPrefs: null,
+        advancedMode: false,
+        overlayLayerIds: [],
+        fromStorage: false,
+      };
     }
     const parsed = JSON.parse(raw) as Partial<PersistedWorkspace>;
     if (parsed.version !== 1 || !Array.isArray(parsed.layers) || parsed.layers.length === 0) {
-      return { layers: fallbackLayers(), activeLayerIdx: 0, hiddenLayerIds: [], gpsPrefs: null, fromStorage: false };
+      return {
+        layers: fallbackLayers(),
+        activeLayerIdx: 0,
+        hiddenLayerIds: [],
+        gpsPrefs: null,
+        advancedMode: false,
+        overlayLayerIds: [],
+        fromStorage: false,
+      };
     }
     const idx =
       typeof parsed.activeLayerIdx === "number" &&
@@ -47,9 +75,29 @@ export function loadPersistedWorkspace(
       ? parsed.hiddenLayerIds.filter((x): x is string => typeof x === "string" && x.length > 0)
       : [];
     const gpsPrefs = sanitizePersistedGpsPrefs(parsed.gpsPrefs);
-    return { layers: parsed.layers, activeLayerIdx: idx, hiddenLayerIds, gpsPrefs, fromStorage: true };
+    const advancedMode = parsed.advancedMode === true;
+    const overlayLayerIds = Array.isArray(parsed.overlayLayerIds)
+      ? parsed.overlayLayerIds.filter((x): x is string => typeof x === "string" && x.length > 0).slice(0, 3)
+      : [];
+    return {
+      layers: parsed.layers,
+      activeLayerIdx: idx,
+      hiddenLayerIds,
+      gpsPrefs,
+      advancedMode,
+      overlayLayerIds,
+      fromStorage: true,
+    };
   } catch {
-    return { layers: fallbackLayers(), activeLayerIdx: 0, hiddenLayerIds: [], gpsPrefs: null, fromStorage: false };
+    return {
+      layers: fallbackLayers(),
+      activeLayerIdx: 0,
+      hiddenLayerIds: [],
+      gpsPrefs: null,
+      advancedMode: false,
+      overlayLayerIds: [],
+      fromStorage: false,
+    };
   }
 }
 
@@ -57,7 +105,9 @@ export function savePersistedWorkspace(
   layers: CivicLayer[],
   activeLayerIdx: number,
   hiddenLayerIds: string[] = [],
-  gpsPrefs?: PersistedGpsPrefs
+  gpsPrefs?: PersistedGpsPrefs,
+  advancedMode?: boolean,
+  overlayLayerIds?: string[]
 ): boolean {
   try {
     if (typeof window === "undefined" || !window.localStorage) return false;
@@ -66,6 +116,8 @@ export function savePersistedWorkspace(
       activeLayerIdx: Math.max(-1, Math.min(layers.length - 1, activeLayerIdx)),
       hiddenLayerIds,
       ...(gpsPrefs ? { gpsPrefs } : {}),
+      ...(advancedMode !== undefined ? { advancedMode } : {}),
+      ...(overlayLayerIds && overlayLayerIds.length > 0 ? { overlayLayerIds: overlayLayerIds.slice(0, 3) } : {}),
       layers,
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));

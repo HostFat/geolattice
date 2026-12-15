@@ -21,6 +21,9 @@ export interface ShareTarget {
   zoom?: number;
   ts?: number;
   cid?: string;
+  /** Optional crossed 2nd layer ID for shareable 2-click Cross-Layer Spatial Join links (`&x=...&xr=...`). */
+  crossLayerId?: string;
+  crossRadiusMeters?: number;
 }
 
 function fmtCoord(c: Coord): string {
@@ -53,6 +56,15 @@ export function encodeShareParams(target: ShareTarget): string {
     params.set("ts", String(Math.floor(target.ts)));
   }
   if (target.cid) params.set("cid", target.cid);
+  if (target.crossLayerId) params.set("x", target.crossLayerId);
+  if (
+    target.crossLayerId &&
+    target.crossRadiusMeters !== undefined &&
+    Number.isFinite(target.crossRadiusMeters) &&
+    target.crossRadiusMeters > 0
+  ) {
+    params.set("xr", String(Math.round(target.crossRadiusMeters)));
+  }
   return params.toString();
 }
 
@@ -88,6 +100,11 @@ function parseParamsObject(raw: string): ShareTarget | null {
   const tsRaw = sp.get("ts");
   const tsNum = tsRaw !== null ? Number(tsRaw) : NaN;
   const ts = Number.isFinite(tsNum) && tsNum > 1_000_000_000 ? Math.floor(tsNum) : undefined;
+  const crossLayerId = (sp.get("x") ?? "").trim() || undefined;
+  const xrRaw = sp.get("xr");
+  const xrNum = xrRaw !== null ? Number(xrRaw) : NaN;
+  const crossRadiusMeters =
+    crossLayerId && Number.isFinite(xrNum) && xrNum >= 50 && xrNum <= 50_000 ? Math.round(xrNum) : undefined;
 
   return {
     layerId,
@@ -98,6 +115,8 @@ function parseParamsObject(raw: string): ShareTarget | null {
     zoom,
     ts,
     cid,
+    crossLayerId,
+    crossRadiusMeters,
   };
 }
 

@@ -12,7 +12,7 @@ import {
   evaluatePowSignalStatus,
 } from "../governance/zeroCreator";
 import { isLayerFavorite } from "../state/workspaceHelper";
-import { CivicLayer, Coord } from "../types/model";
+import { CivicLayer, Coord, inferLayerTopic, LayerTopic } from "../types/model";
 
 export type ExplorerTab = "area" | "subscribed" | "global" | "network" | "samples" | "hidden";
 export type ExplorerFilter = "all" | "Light" | "Heavy" | "Evergreen" | "Mine";
@@ -100,6 +100,7 @@ export function queryExplorerLayers(opts: {
   tab: ExplorerTab;
   filter: ExplorerFilter;
   sort: ExplorerSort;
+  topicFilter?: LayerTopic | "all";
   searchQuery: string;
   limit: number;
   hideEmpty?: boolean;
@@ -194,9 +195,13 @@ export function queryExplorerLayers(opts: {
     filtered = filtered.filter((r) => r.isMine);
   }
 
+  if (opts.topicFilter && opts.topicFilter !== "all") {
+    filtered = filtered.filter((r) => inferLayerTopic(r.layer) === opts.topicFilter);
+  }
+
   if (q.length > 0) {
     filtered = filtered.filter((r) => {
-      const hay = `${r.layer.name} ${r.layer.description} ${r.layer.layerId} ${r.layer.ownerPk}`.toLowerCase();
+      const hay = `${r.layer.name} ${r.layer.description} ${inferLayerTopic(r.layer)} ${r.layer.layerId} ${r.layer.ownerPk}`.toLowerCase();
       return hay.includes(q);
     });
   }
@@ -265,6 +270,8 @@ export function createLayerExplorer(opts: {
   onSelectLayer: (index: number) => void;
   onCrossLayer?: (layerId: string) => void;
   getCrossedLayerId?: () => string | null;
+  onToggleOverlayLayer?: (layerId: string) => void;
+  getOverlayLayerIds?: () => string[];
   onToggleSubscribe: (layerId: string) => void;
   onShareLayer?: (layerId: string) => void;
   onHideLayer: (layerId: string) => void;
@@ -282,6 +289,7 @@ export function createLayerExplorer(opts: {
   const tabsEl = document.getElementById("le-tabs") as HTMLElement;
   const filterChipsEl = document.getElementById("le-filter-chips") as HTMLElement;
   const btnHideEmpty = document.getElementById("btn-le-hide-empty") as HTMLButtonElement | null;
+  const topicSelect = document.getElementById("le-topic-filter") as HTMLSelectElement | null;
   const sortSelect = document.getElementById("le-sort") as HTMLSelectElement;
   const listEl = document.getElementById("le-list") as HTMLElement;
   const summaryEl = document.getElementById("le-summary") as HTMLElement;
@@ -293,6 +301,7 @@ export function createLayerExplorer(opts: {
 
   let activeTab: ExplorerTab = "area";
   let activeFilter: ExplorerFilter = "all";
+  let activeTopic: LayerTopic | "all" = "all";
   let activeSort: ExplorerSort = "score";
   let hideEmptyLayers = true;
   let searchQuery = "";
@@ -322,6 +331,7 @@ export function createLayerExplorer(opts: {
       cutoffTs: opts.getCutoffTs(),
       tab: activeTab,
       filter: activeFilter,
+      topicFilter: activeTopic,
       sort: activeSort,
       searchQuery,
       limit: pageLimit,
@@ -428,6 +438,7 @@ export function createLayerExplorer(opts: {
               : row.layer.freenetLayerContractId
                 ? `<span class="pill le-pill">Live</span>`
                 : `<span class="pill le-pill">Local</span>`;
+          const topicBadge = `<span class="pill le-pill" title="Layer topic category">${escHtml(inferLayerTopic(row.layer))}</span>`;
           const sigBadge =
             row.signalStatus === "Deboosted"
               ? `<span class="pill danger le-pill">Deboosted</span>`
@@ -450,6 +461,12 @@ export function createLayerExplorer(opts: {
               : `<button type="button" class="le-act-btn primary" data-le-open="${row.index}">Open</button>`;
           const crossedId = opts.getCrossedLayerId?.() ?? null;
           const isCrossed = crossedId === row.layer.layerId;
+          const overlayIds = opts.getOverlayLayerIds?.() ?? [];
+          const isOverlaid = overlayIds.includes(row.layer.layerId);
+          const overlayBtn =
+            row.isHidden || isActive || !opts.onToggleOverlayLayer
+              ? ""
+              : `<button type="button" class="le-act-btn ${isOverlaid ? "fav-active" : ""}" data-le-overlay="${escHtml(row.layer.layerId)}" title="${isOverlaid ? "Remove from multi-layer map overlay" : "Overlay simultaneously on map (up to 3 extra layers)"}">${isOverlaid ? "✕ Layer" : "+ Layer"}</button>`;
           const crossBtn =
             row.isHidden || isActive || !opts.onCrossLayer
               ? ""
@@ -460,11 +477,11 @@ export function createLayerExplorer(opts: {
               <div class="le-card-title" data-le-open="${row.index}" title="${escHtml(row.layer.description || row.layer.name)}">
                 <strong>${escHtml(row.layer.name)}</strong>
               </div>
-              <div class="le-card-badges">${weightBadge}${sourceBadge}${sigBadge}</div>
+              <div class="le-card-badges">${topicBadge}${weightBadge}${sourceBadge}${sigBadge}</div>
             </div>
             <div class="le-card-bottom">
               <span class="mono">${escHtml(distText)} · S:${row.rankScore.toFixed(1)} · Ev:${row.evergreenScore} · ${row.layer.points.length} pts</span>
-              <div class="le-card-actions">${openBtn}${crossBtn}${shareBtn}${subBtn}${hideBtn}</div>
+              <div class="le-card-actions">${openBtn}${overlayBtn}${crossBtn}${shareBtn}${subBtn}${hideBtn}</div>
             </div>
           </div>`;
         })
@@ -486,6 +503,16 @@ export function createLayerExplorer(opts: {
           const id = btn.dataset.leSub;
           if (id) {
             opts.onToggleSubscribe(id);
+            render();
+          }
+        });
+      });
+      listEl.querySelectorAll<HTMLButtonElement>("button[data-le-overlay]").forEach((btn) => {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const id = btn.dataset.leOverlay;
+          if (id && opts.onToggleOverlayLayer) {
+            opts.onToggleOverlayLayer(id);
             render();
           }
         });
@@ -589,6 +616,12 @@ export function createLayerExplorer(opts: {
 
   btnHideEmpty?.addEventListener("click", () => {
     hideEmptyLayers = !hideEmptyLayers;
+    pageLimit = 25;
+    render();
+  });
+
+  topicSelect?.addEventListener("change", () => {
+    activeTopic = (topicSelect.value as LayerTopic | "all") ?? "all";
     pageLimit = 25;
     render();
   });

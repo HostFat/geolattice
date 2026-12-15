@@ -160,6 +160,11 @@ async function main() {
       .filter({ hasText: /user-delegate v0\.4 verified/i })
       .waitFor({ timeout: 35_000 });
 
+    const advBtn = root.locator("#btn-toggle-advanced-ui");
+    if ((await advBtn.count()) > 0 && (await advBtn.getAttribute("aria-pressed")) !== "true") {
+      await advBtn.click();
+    }
+
     // Clean start
     await root.locator("#btn-new-layer-open").click();
     await root.locator("#btn-reset-demo").click();

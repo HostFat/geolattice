@@ -29,12 +29,13 @@ import {
   exportLayerToGeoJson,
   exportLayerToGpx,
   exportLayerToKml,
+  ImportedGeoFeature,
   parseGeoJsonToFeatures,
   parseGpxToFeatures,
   parseKmlToFeatures,
 } from "./geo/geoExchange";
 import { computeCrossLayerJoin } from "./geo/spatialJoin";
-import { OfflinePlaceResult, searchOfflinePlaces } from "./geo/placeSearch";
+import { OfflinePlaceResult, searchOfflinePlaces, searchPointsAcrossLayers } from "./geo/placeSearch";
 import { BasemapTileManager } from "./map/basemapTileLoader";
 import {
   buildPointHistoryTimeline,
@@ -91,6 +92,7 @@ import {
   CivicPoint,
   Coord,
   geometryCentroid,
+  LayerTopic,
   ModAction,
   PointGeometry,
   pointGeometryToRpc,
@@ -168,6 +170,9 @@ async function bootstrap(): Promise<void> {
   let compareBaseTs: number | null = null;
   let crossedLayerId: string | null = null;
   let crossRadiusMeters = 500;
+  let overlayLayerIds: string[] = [...loaded.overlayLayerIds];
+  let advancedMode: boolean = loaded.advancedMode;
+  const OVERLAY_PALETTE = ["#e879f9", "#fbbf24", "#34d399"] as const;
   let applyModFilter = true;
   let selectedPoint: CivicPoint | null = null;
   const initialCenter = layers[activeLayerIdx]?.center ?? { lat: 51.5074, lon: -0.1278 };
@@ -482,6 +487,8 @@ async function bootstrap(): Promise<void> {
       identityPk: freenetWs?.identityPublicKeyHex ?? null,
       compactForDelegate,
       gpsPrefs: currentGpsPrefs(),
+      advancedMode,
+      overlayLayerIds,
     });
   }
 
@@ -499,7 +506,14 @@ async function bootstrap(): Promise<void> {
       return;
     }
     if (storageWritable) {
-      savePersistedWorkspace(layers, activeLayerIdx, Array.from(hiddenLayerIds), currentGpsPrefs());
+      savePersistedWorkspace(
+        layers,
+        activeLayerIdx,
+        Array.from(hiddenLayerIds),
+        currentGpsPrefs(),
+        advancedMode,
+        overlayLayerIds
+      );
     }
   }
 
@@ -945,6 +959,11 @@ async function bootstrap(): Promise<void> {
     if (aboutModal.style.display === "flex") aboutModal.style.display = "none";
     if (shareModal.style.display === "flex") shareModal.style.display = "none";
     if (gpsModal.style.display === "flex") gpsModal.style.display = "none";
+    const batchEl = document.getElementById("batch-import-modal");
+    if (batchEl && batchEl.style.display === "flex") {
+      const closeBtn = document.getElementById("btn-batch-import-close") as HTMLButtonElement | null;
+      if (closeBtn && !closeBtn.disabled) batchEl.style.display = "none";
+    }
   });
 
   document.getElementById("btn-reset-demo")?.addEventListener("click", () => {
@@ -974,10 +993,12 @@ async function bootstrap(): Promise<void> {
     };
     nlStatus.textContent = "Solving BLAKE3 genesis PoW…";
     try {
+      const nlTopicEl = document.getElementById("nl-topic") as HTMLSelectElement | null;
       const res = await createNewLayer(
         {
           name: nlName.value,
           description: nlDesc.value,
+          topic: (nlTopicEl?.value as LayerTopic) || "Civic",
           weightClass: nlWeight.value as "Light" | "Heavy",
           ldiTier: Number(nlTier.value) as 0 | 1 | 2 | 3,
           areaKm2: Number(nlArea.value) || 25,
@@ -1006,12 +1027,38 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  // Sidebar tab switching
-  const tabBtns = Array.from(document.querySelectorAll<HTMLButtonElement>(".tabs button"));
+  // Sidebar tab switching + Simple vs Advanced UI toggle (#1)
+  const tabBtns = Array.from(document.querySelectorAll<HTMLButtonElement>(".tabs button[data-tab]"));
   const tabPanels = Array.from(document.querySelectorAll<HTMLElement>(".tab-panel"));
+  const btnToggleAdvancedUi = document.getElementById("btn-toggle-advanced-ui") as HTMLButtonElement | null;
+
+  function applyAdvancedModeUi(persist = false): void {
+    sidebar.classList.toggle("simple-mode", !advancedMode);
+    if (btnToggleAdvancedUi) {
+      btnToggleAdvancedUi.classList.toggle("active", advancedMode);
+      btnToggleAdvancedUi.setAttribute("aria-pressed", advancedMode ? "true" : "false");
+      btnToggleAdvancedUi.textContent = advancedMode ? "✓ Advanced" : "⚙ Advanced";
+    }
+    if (!advancedMode) {
+      // Return cleanly to Explore tab when leaving Advanced mode
+      tabBtns.forEach((b) => b.classList.toggle("active", b.dataset.tab === "explore"));
+      tabPanels.forEach((p) => p.classList.toggle("hidden", p.id !== "tab-explore"));
+    }
+    if (persist) schedulePersistWorkspace();
+  }
+  applyAdvancedModeUi(false);
+  btnToggleAdvancedUi?.addEventListener("click", () => {
+    advancedMode = !advancedMode;
+    applyAdvancedModeUi(true);
+  });
+
   for (const btn of tabBtns) {
     btn.addEventListener("click", () => {
       const target = btn.dataset.tab;
+      if (target && target !== "explore" && !advancedMode) {
+        advancedMode = true;
+        applyAdvancedModeUi(true);
+      }
       tabBtns.forEach((b) => b.classList.toggle("active", b === btn));
       tabPanels.forEach((p) => p.classList.toggle("hidden", p.id !== `tab-${target}`));
     });
@@ -1994,7 +2041,20 @@ async function bootstrap(): Promise<void> {
           setSheetOpen(true);
         }
       },
+      onSelectOverlayPoint: (ovLayerId, pt) => {
+        const idx = layers.findIndex((l) => l.layerId === ovLayerId);
+        if (idx >= 0) {
+          switchToLayer(idx);
+          map.setSelectedPoint(pt.pointId);
+          renderInspector(pt);
+          if (window.innerWidth <= 860) setSheetOpen(true);
+          vitalityStatus.textContent = `Switched to overlay layer "${layers[idx].name}" & opened feature.`;
+        }
+      },
       onViewportChange: (vp, rendered, clusters) => {
+        canvas.dataset.vpLat = vp.centerLat.toFixed(4);
+        canvas.dataset.vpLon = vp.centerLon.toFixed(4);
+        canvas.dataset.vpZoom = vp.zoom.toFixed(2);
         clusterPill.textContent =
           clusters > 0 ? `Clusters: ${clusters} (${rendered} items)` : `Items: ${rendered}`;
 
@@ -2165,9 +2225,74 @@ async function bootstrap(): Promise<void> {
         : `${dateStr} · ${snap.visiblePoints.length}/${snap.totalExistingAtCutoff} visible (${snap.hiddenPointIds.size} hidden)`;
     }
 
+    // Simultaneous Multi-Layer Overlays (up to 3 extra layers in distinct colors)
+    const ovAddSel = document.getElementById("overlay-layer-add-select") as HTMLSelectElement | null;
+    const ovClearBtn = document.getElementById("btn-overlay-clear-all") as HTMLButtonElement | null;
+    const ovChipsEl = document.getElementById("overlay-layers-chips") as HTMLElement | null;
+    overlayLayerIds = overlayLayerIds
+      .filter((id) => id !== layer.layerId && !hiddenLayerIds.has(id) && layers.some((l) => l.layerId === id))
+      .slice(0, 3);
+    if (ovAddSel) {
+      const ovCandidates = layers.filter(
+        (l) => l.layerId !== layer.layerId && !hiddenLayerIds.has(l.layerId) && !overlayLayerIds.includes(l.layerId)
+      );
+      ovAddSel.innerHTML =
+        `<option value="">+ Overlay extra layer (${overlayLayerIds.length}/3)…</option>` +
+        ovCandidates
+          .map(
+            (l) =>
+              `<option value="${l.layerId.replace(/"/g, "&quot;")}">${l.name.replace(/</g, "&lt;")} (${l.points.length} pts)</option>`
+          )
+          .join("");
+      ovAddSel.disabled = overlayLayerIds.length >= 3;
+    }
+    const extraOverlays = overlayLayerIds
+      .map((id, idx) => {
+        const ovL = layers.find((l) => l.layerId === id);
+        if (!ovL) return null;
+        const ovSnap = evaluateTimeMachine(ovL, cutoffTs, applyModFilter);
+        return {
+          layerId: ovL.layerId,
+          layerName: ovL.name,
+          color: OVERLAY_PALETTE[idx % OVERLAY_PALETTE.length],
+          points: ovSnap.visiblePoints,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+    map.setExtraLayerOverlays(extraOverlays);
+    if (ovClearBtn) ovClearBtn.style.display = extraOverlays.length > 0 ? "inline-flex" : "none";
+    if (ovChipsEl) {
+      if (extraOverlays.length === 0) {
+        ovChipsEl.style.display = "none";
+        ovChipsEl.innerHTML = "";
+      } else {
+        const escO = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        ovChipsEl.style.display = "flex";
+        ovChipsEl.innerHTML = extraOverlays
+          .map(
+            (ov) => `<span class="overlay-chip" title="${escO(ov.layerName)} (${ov.points.length} pts)">
+              <span class="overlay-chip-dot" style="background:${ov.color};"></span>
+              <span class="overlay-chip-label">${escO(ov.layerName)} (${ov.points.length})</span>
+              <button type="button" data-remove-overlay="${escO(ov.layerId)}" title="Remove overlay">✕</button>
+            </span>`
+          )
+          .join("");
+        ovChipsEl.querySelectorAll<HTMLButtonElement>("button[data-remove-overlay]").forEach((b) => {
+          b.addEventListener("click", () => {
+            const rid = b.dataset.removeOverlay;
+            if (!rid) return;
+            overlayLayerIds = overlayLayerIds.filter((x) => x !== rid);
+            schedulePersistWorkspace();
+            refreshLayerView();
+          });
+        });
+      }
+    }
+
     // 2-Click Cross-Layer Spatial Join Overlay & Overlap Detection
     const crossSel = document.getElementById("cross-layer-select") as HTMLSelectElement | null;
     const crossClearBtn = document.getElementById("btn-cross-clear") as HTMLButtonElement | null;
+    const crossShareBtn = document.getElementById("btn-cross-share") as HTMLButtonElement | null;
     const crossResultsEl = document.getElementById("cross-join-results") as HTMLElement | null;
     if (crossedLayerId === layer.layerId) crossedLayerId = null;
     if (crossSel) {
@@ -2196,6 +2321,7 @@ async function bootstrap(): Promise<void> {
           matches: joinRes.matches,
         });
         if (crossClearBtn) crossClearBtn.style.display = "inline-flex";
+        if (crossShareBtn) crossShareBtn.style.display = "inline-flex";
         if (crossResultsEl) {
           crossResultsEl.style.display = "block";
           const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -2229,6 +2355,7 @@ async function bootstrap(): Promise<void> {
     } else {
       map.setCrossLayerOverlay(null);
       if (crossClearBtn) crossClearBtn.style.display = "none";
+      if (crossShareBtn) crossShareBtn.style.display = "none";
       if (crossResultsEl) crossResultsEl.style.display = "none";
     }
     const filterSummaryEl = document.getElementById("map-filters-summary");
@@ -2319,6 +2446,9 @@ async function bootstrap(): Promise<void> {
       at: ptCoord ?? (opts?.includeView && vp ? { lat: vp.centerLat, lon: vp.centerLon } : undefined),
       zoom: opts?.includeView && vp ? vp.zoom : point ? 14 : undefined,
       ts: opts?.includeTimeMachine ? cutoffTs : undefined,
+      crossLayerId: crossedLayerId && crossedLayerId !== layer.layerId ? crossedLayerId : undefined,
+      crossRadiusMeters:
+        crossedLayerId && crossedLayerId !== layer.layerId ? crossRadiusMeters : undefined,
     };
     return target;
   }
@@ -2470,6 +2600,23 @@ async function bootstrap(): Promise<void> {
   });
 
   function jumpToOfflinePlace(place: OfflinePlaceResult): void {
+    if (place.kind === "point" && place.layerId && place.pointId) {
+      const idx = layers.findIndex((l) => l.layerId === place.layerId);
+      if (idx >= 0) {
+        if (idx !== activeLayerIdx) switchToLayer(idx);
+        const pt = layers[idx].points.find((p) => p.pointId === place.pointId);
+        if (pt) {
+          map.setViewport({ centerLat: place.lat, centerLon: place.lon, zoom: place.zoom });
+          map.setSelectedPoint(pt.pointId);
+          renderInspector(pt);
+          if (placeSearchInput) placeSearchInput.value = place.label.replace(/^📌\s*/, "");
+          if (placeSearchResultsEl) placeSearchResultsEl.style.display = "none";
+          vitalityStatus.textContent = `Found point in "${layers[idx].name}".`;
+          if (window.innerWidth <= 860) setSheetOpen(true);
+          return;
+        }
+      }
+    }
     map.setViewport({ centerLat: place.lat, centerLon: place.lon, zoom: place.zoom });
     setDraftCoord({ lat: place.lat, lon: place.lon });
     if (placeSearchInput) placeSearchInput.value = place.label;
@@ -2478,18 +2625,31 @@ async function bootstrap(): Promise<void> {
     if (window.innerWidth <= 860) setSheetOpen(false);
   }
 
+  function runUnifiedSearch(raw: string, limit = 10): OfflinePlaceResult[] {
+    const pointHits = searchPointsAcrossLayers(
+      raw,
+      layers,
+      hiddenLayerIds,
+      layers[activeLayerIdx]?.layerId ?? null,
+      Math.min(5, limit)
+    );
+    const placeHits = searchOfflinePlaces(
+      raw,
+      map.getWorldMap(),
+      limit,
+      basemapTiles.getGlobalSearchEntries(),
+      basemapTiles.getLoadedTiles()
+    );
+    if (placeHits[0]?.kind === "coord") return placeHits.slice(0, limit);
+    return [...pointHits, ...placeHits].slice(0, limit);
+  }
+
   function renderPlaceSearchSuggestions(raw: string): void {
     if (!placeSearchResultsEl) return;
     if (raw.trim().length >= 2 && basemapTiles.getGlobalSearchState() === "idle") {
       void basemapTiles.ensureGlobalSearchIndexLoaded();
     }
-    lastPlaceResults = searchOfflinePlaces(
-      raw,
-      map.getWorldMap(),
-      8,
-      basemapTiles.getGlobalSearchEntries(),
-      basemapTiles.getLoadedTiles()
-    );
+    lastPlaceResults = runUnifiedSearch(raw, 10);
     if (lastPlaceResults.length === 0) {
       if (raw.trim().length >= 2 && basemapTiles.getGlobalSearchState() === "loading") {
         placeSearchResultsEl.innerHTML = `<div class="place-search-item"><span class="mono">Loading 73k global towns index from Freenet…</span></div>`;
@@ -2527,13 +2687,7 @@ async function bootstrap(): Promise<void> {
   placeSearchInput?.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter") {
       ev.preventDefault();
-      const results = searchOfflinePlaces(
-        placeSearchInput.value,
-        map.getWorldMap(),
-        1,
-        basemapTiles.getGlobalSearchEntries(),
-        basemapTiles.getLoadedTiles()
-      );
+      const results = runUnifiedSearch(placeSearchInput.value, 1);
       if (results[0]) jumpToOfflinePlace(results[0]);
     } else if (ev.key === "Escape" && placeSearchResultsEl) {
       placeSearchResultsEl.style.display = "none";
@@ -2541,17 +2695,11 @@ async function bootstrap(): Promise<void> {
   });
   document.getElementById("btn-place-search-go")?.addEventListener("click", () => {
     if (!placeSearchInput) return;
-    const results = searchOfflinePlaces(
-      placeSearchInput.value,
-      map.getWorldMap(),
-      1,
-      basemapTiles.getGlobalSearchEntries(),
-      basemapTiles.getLoadedTiles()
-    );
+    const results = runUnifiedSearch(placeSearchInput.value, 1);
     if (results[0]) {
       jumpToOfflinePlace(results[0]);
     } else {
-      vitalityStatus.textContent = `No offline place or coordinate matched "${placeSearchInput.value.trim()}".`;
+      vitalityStatus.textContent = `No place, point, or coordinate matched "${placeSearchInput.value.trim()}".`;
     }
   });
   document.addEventListener("click", (ev) => {
@@ -2661,9 +2809,29 @@ async function bootstrap(): Promise<void> {
     crossRadiusMeters = Number((ev.currentTarget as HTMLSelectElement).value) || 500;
     refreshLayerView();
   });
+  document.getElementById("overlay-layer-add-select")?.addEventListener("change", (ev) => {
+    const sel = ev.currentTarget as HTMLSelectElement;
+    const lid = sel.value;
+    if (lid && !overlayLayerIds.includes(lid) && overlayLayerIds.length < 3) {
+      overlayLayerIds = [...overlayLayerIds, lid];
+      schedulePersistWorkspace();
+      refreshLayerView();
+    }
+    sel.value = "";
+  });
+  document.getElementById("btn-overlay-clear-all")?.addEventListener("click", () => {
+    overlayLayerIds = [];
+    schedulePersistWorkspace();
+    refreshLayerView();
+  });
+  document.getElementById("btn-cross-share")?.addEventListener("click", () => {
+    const layer = layers[activeLayerIdx];
+    if (layer) openShareModal(layer);
+  });
   document.getElementById("btn-cross-clear")?.addEventListener("click", () => {
     crossedLayerId = null;
     refreshLayerView();
+    syncAddressBarToCurrentView();
   });
   document.getElementById("btn-tm-compare")?.addEventListener("click", () => {
     if (compareBaseTs === null) {
@@ -2675,6 +2843,312 @@ async function bootstrap(): Promise<void> {
     }
     refreshLayerView();
   });
+  // Multi-Feature Batch Import Wizard (#3 — KML / GeoJSON / GPX with progressive PoW & Freenet publish)
+  const batchModal = document.getElementById("batch-import-modal") as HTMLElement | null;
+  const batchSummaryEl = document.getElementById("batch-import-summary") as HTMLElement | null;
+  const batchListEl = document.getElementById("batch-import-list") as HTMLElement | null;
+  const batchVocabEl = document.getElementById("batch-import-vocab") as HTMLSelectElement | null;
+  const batchProvEl = document.getElementById("batch-import-provenance") as HTMLSelectElement | null;
+  const batchCountEl = document.getElementById("batch-selected-count") as HTMLElement | null;
+  const batchProgWrap = document.getElementById("batch-import-progress-wrap") as HTMLElement | null;
+  const batchProgBar = document.getElementById("batch-import-progress-bar") as HTMLElement | null;
+  const batchProgText = document.getElementById("batch-import-progress-text") as HTMLElement | null;
+  const btnBatchStart = document.getElementById("btn-batch-import-start") as HTMLButtonElement | null;
+  const btnBatchCancel = document.getElementById("btn-batch-import-cancel") as HTMLButtonElement | null;
+  let pendingBatchFeatures: ImportedGeoFeature[] = [];
+  let pendingBatchFmt = "GeoJSON";
+  let batchImportRunning = false;
+  let batchImportAborted = false;
+
+  function updateBatchSelectedCount(): void {
+    if (!batchListEl || !batchCountEl) return;
+    const boxes = Array.from(batchListEl.querySelectorAll<HTMLInputElement>("input[data-batch-idx]"));
+    const checked = boxes.filter((b) => b.checked).length;
+    batchCountEl.textContent = `${checked}/${boxes.length} selected`;
+    if (btnBatchStart && !batchImportRunning) {
+      btnBatchStart.disabled = checked === 0;
+      const layer = layers[activeLayerIdx];
+      const liveMode = Boolean(freenetWs?.delegateReady && layer?.freenetLayerContractId);
+      btnBatchStart.textContent = liveMode
+        ? `Publish Selected (${checked}) LIVE on Freenet`
+        : `Import Selected (${checked}) to Layer`;
+    }
+  }
+
+  function openBatchImportWizard(features: ImportedGeoFeature[], fileName: string, fmt: string): void {
+    if (!batchModal || !batchListEl || !batchSummaryEl) return;
+    const capped = features.slice(0, 200);
+    pendingBatchFeatures = capped;
+    pendingBatchFmt = fmt;
+    batchImportRunning = false;
+    batchImportAborted = false;
+    if (batchProgWrap) batchProgWrap.style.display = "none";
+    if (btnBatchCancel) btnBatchCancel.style.display = "none";
+    const layer = layers[activeLayerIdx];
+    const liveMode = Boolean(freenetWs?.delegateReady && layer?.freenetLayerContractId);
+    batchSummaryEl.textContent = `${fileName} (${fmt}) · ${capped.length}${features.length > 200 ? ` of ${features.length}` : ""} feature(s) → "${layer?.name ?? "Active Layer"}" (${liveMode ? "LIVE Freenet PoW publish" : "Local layer import"})`;
+    const escB = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    batchListEl.innerHTML = capped
+      .map((f, i) => {
+        const c = geometryCentroid(f.geometry);
+        const kindTag =
+          f.geometry.kind === "Point"
+            ? "Point"
+            : f.geometry.kind === "LineString"
+              ? `Line (${f.geometry.vertices.length}v)`
+              : `Polygon (${f.geometry.outer.length}v)`;
+        const title = f.name || f.description || `Feature #${i + 1}`;
+        return `<label class="batch-import-row">
+          <input type="checkbox" data-batch-idx="${i}" checked style="margin-top:2px;" />
+          <div style="min-width:0;flex:1;">
+            <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escB(title)}</div>
+            <div class="mono">${escB(kindTag)} · ${c.lat.toFixed(4)}, ${c.lon.toFixed(4)}${f.tags.length ? ` · #${escB(f.tags.slice(0, 2).join(" #"))}` : ""}</div>
+          </div>
+        </label>`;
+      })
+      .join("");
+    batchListEl.querySelectorAll<HTMLInputElement>("input[data-batch-idx]").forEach((cb) => {
+      cb.addEventListener("change", updateBatchSelectedCount);
+    });
+    updateBatchSelectedCount();
+    batchModal.style.display = "flex";
+  }
+
+  document.getElementById("btn-batch-import-close")?.addEventListener("click", () => {
+    if (batchImportRunning) batchImportAborted = true;
+    if (batchModal) batchModal.style.display = "none";
+  });
+  batchModal?.addEventListener("click", (ev) => {
+    if (ev.target === batchModal && !batchImportRunning) batchModal.style.display = "none";
+  });
+  document.getElementById("btn-batch-select-all")?.addEventListener("click", () => {
+    batchListEl?.querySelectorAll<HTMLInputElement>("input[data-batch-idx]").forEach((cb) => {
+      cb.checked = true;
+    });
+    updateBatchSelectedCount();
+  });
+  document.getElementById("btn-batch-select-none")?.addEventListener("click", () => {
+    batchListEl?.querySelectorAll<HTMLInputElement>("input[data-batch-idx]").forEach((cb) => {
+      cb.checked = false;
+    });
+    updateBatchSelectedCount();
+  });
+  btnBatchCancel?.addEventListener("click", () => {
+    batchImportAborted = true;
+    if (batchProgText) batchProgText.textContent = "Stopping after current feature…";
+  });
+  btnBatchStart?.addEventListener("click", async () => {
+    if (batchImportRunning || !batchListEl) return;
+    const layer = layers[activeLayerIdx];
+    if (!layer) return;
+    const selectedIndices = Array.from(batchListEl.querySelectorAll<HTMLInputElement>("input[data-batch-idx]"))
+      .filter((cb) => cb.checked)
+      .map((cb) => Number(cb.dataset.batchIdx));
+    if (selectedIndices.length === 0) return;
+
+    batchImportRunning = true;
+    batchImportAborted = false;
+    btnBatchStart.disabled = true;
+    if (btnBatchCancel) btnBatchCancel.style.display = "inline-flex";
+    if (batchProgWrap) batchProgWrap.style.display = "block";
+
+    const defaultVocab = Number(batchVocabEl?.value ?? "1") || 1;
+    const defaultProv = Number(batchProvEl?.value ?? "1") as ProvenanceTier;
+    const livePublish = Boolean(freenetWs?.delegateReady && layer.freenetLayerContractId);
+    const fmtTag = `${pendingBatchFmt.toLowerCase()}-import`;
+    const importedCoords: Coord[] = [];
+    let okCount = 0;
+    let errCount = 0;
+
+    for (let step = 0; step < selectedIndices.length; step++) {
+      if (batchImportAborted) break;
+      const feat = pendingBatchFeatures[selectedIndices[step]];
+      if (!feat) continue;
+      const pct = Math.round(((step + 1) / selectedIndices.length) * 100);
+      if (batchProgBar) batchProgBar.style.width = `${pct}%`;
+      if (batchProgText) {
+        batchProgText.textContent = `${livePublish ? "Solving PoW & publishing LIVE" : "Importing"} ${step + 1}/${selectedIndices.length}: ${feat.name.slice(0, 36)}…`;
+      }
+
+      const c = geometryCentroid(feat.geometry);
+      importedCoords.push(c);
+      const bodyText = (feat.description || feat.name || `Imported feature #${step + 1}`).slice(0, 3200);
+      const vocabCode = feat.vocabCode ?? defaultVocab;
+      const tags = Array.from(new Set([...feat.tags, fmtTag])).slice(0, 12);
+
+      try {
+        if (livePublish && freenetWs) {
+          const ts = liveNowTs();
+          if (layer.weightClass === "Heavy") {
+            const res = await freenetWs.publishHeavyPointAndTile(layer, {
+              lat: c.lat,
+              lon: c.lon,
+              geometry: feat.geometry,
+              createdTs: ts,
+              vocabCode,
+              provenance: defaultProv,
+              bodyText,
+              tags,
+              dagParentsHex: [],
+              isEvent: false,
+            });
+            const isNewShard = !layer.freenetBuckets?.[res.shardKey];
+            layer.freenetBuckets = layer.freenetBuckets ?? {};
+            layer.freenetBuckets[res.shardKey] = {
+              contractId: res.tileContractId,
+              keyHex: res.tileKeyHex,
+              cell: res.pointCellU64,
+              epoch: res.epoch,
+              floorQ8: layer.pointPowFloorQ8,
+              ownerPk: layer.ownerPk,
+            };
+            if (isNewShard || !layer.freenetShardManifestContractId) {
+              try {
+                const reg = await freenetWs.registerActiveShardInManifest(
+                  layer,
+                  res.pointCellU64,
+                  res.epoch,
+                  layer.pointPowFloorQ8,
+                  layer.ownerPk
+                );
+                layer.freenetShardManifestContractId = reg.manifestContractId;
+                layer.freenetShardManifestKeyHex = reg.manifestKeyHex;
+              } catch {
+                // non-fatal
+              }
+            }
+            layer.points.push({
+              pointId: res.pointIdHex,
+              layerId: layer.layerId,
+              authorPk: res.authorPkHex,
+              authorLabel: `pk:${res.authorPkHex.slice(0, 8)}`,
+              createdTs: ts,
+              vocabCode,
+              categoryLabel: VOCAB_LABELS[vocabCode] ?? "Imported Feature",
+              provenance: defaultProv,
+              isEvent: false,
+              geometry: feat.geometry,
+              bodyText,
+              tags: Array.from(new Set([...tags, "freenet-p2p", "heavy"])),
+              dagParents: [],
+              countersigns: 0,
+              disputes: 0,
+              media: [],
+              freenetBucketContractId: res.tileContractId,
+              freenetPointHeavyContractId: res.pointHeavyContractId,
+              freenetPointHeavyKeyHex: res.pointHeavyKeyHex,
+              headerCborHex: res.headerCborHex,
+              heavyBodyLoaded: true,
+              revisions: [],
+            });
+          } else {
+            const res = await freenetWs.publishPointToBucket(layer, {
+              lat: c.lat,
+              lon: c.lon,
+              geometry: feat.geometry,
+              createdTs: ts,
+              vocabCode,
+              provenance: defaultProv,
+              bodyText,
+              tags,
+              dagParentsHex: [],
+            });
+            const isNewShard = !layer.freenetBuckets?.[res.shardKey];
+            layer.freenetBuckets = layer.freenetBuckets ?? {};
+            layer.freenetBuckets[res.shardKey] = {
+              contractId: res.bucketContractId,
+              keyHex: res.bucketKeyHex,
+              cell: res.pointCellU64,
+              epoch: res.epoch,
+              floorQ8: layer.pointPowFloorQ8,
+              ownerPk: layer.ownerPk,
+            };
+            layer.freenetBucketContractId = res.bucketContractId;
+            layer.freenetBucketKeyHex = res.bucketKeyHex;
+            if (isNewShard || !layer.freenetShardManifestContractId) {
+              try {
+                const reg = await freenetWs.registerActiveShardInManifest(
+                  layer,
+                  res.pointCellU64,
+                  res.epoch,
+                  layer.pointPowFloorQ8,
+                  layer.ownerPk
+                );
+                layer.freenetShardManifestContractId = reg.manifestContractId;
+                layer.freenetShardManifestKeyHex = reg.manifestKeyHex;
+              } catch {
+                // non-fatal
+              }
+            }
+            layer.points.push({
+              pointId: res.pointIdHex,
+              layerId: layer.layerId,
+              authorPk: res.authorPkHex,
+              authorLabel: `pk:${res.authorPkHex.slice(0, 8)}`,
+              createdTs: ts,
+              vocabCode,
+              categoryLabel: VOCAB_LABELS[vocabCode] ?? "Imported Feature",
+              provenance: defaultProv,
+              isEvent: false,
+              geometry: feat.geometry,
+              bodyText,
+              tags: Array.from(new Set([...tags, "freenet-p2p"])),
+              dagParents: [],
+              countersigns: 0,
+              disputes: 0,
+              media: [],
+              freenetBucketContractId: res.bucketContractId,
+            });
+          }
+        } else {
+          const ts = liveNowTs();
+          const pid = wasm
+            ? wasm.blake3Hex(bytesToHex(new TextEncoder().encode(`batch:${layer.layerId}:${ts}:${step}:${feat.name}`)))
+            : `batch-${ts}-${step}`;
+          layer.points.push({
+            pointId: pid,
+            layerId: layer.layerId,
+            authorPk: freenetWs?.identityPublicKeyHex ?? layer.ownerPk,
+            authorLabel: "imported",
+            createdTs: ts,
+            vocabCode,
+            categoryLabel: VOCAB_LABELS[vocabCode] ?? "Imported Feature",
+            provenance: defaultProv,
+            isEvent: false,
+            geometry: feat.geometry,
+            bodyText,
+            tags,
+            dagParents: [],
+            countersigns: 0,
+            disputes: 0,
+            media: [],
+          });
+        }
+        okCount++;
+      } catch {
+        errCount++;
+      }
+      await new Promise((r) => setTimeout(r, 0));
+    }
+
+    batchImportRunning = false;
+    if (btnBatchCancel) btnBatchCancel.style.display = "none";
+    btnBatchStart.disabled = false;
+    syncTimeMachineRangeForLayer(layer);
+    void persistWorkspace();
+    rebuildLayerDropdown();
+    refreshLayerView();
+    if (importedCoords.length > 0) map.fitBounds(importedCoords, importedCoords[0], 12.0);
+    const doneMsg = `Batch import finished: ${okCount} ${livePublish ? "published LIVE" : "imported"}${errCount > 0 ? `, ${errCount} skipped` : ""}${batchImportAborted ? " (stopped early)" : ""}.`;
+    if (batchProgText) batchProgText.textContent = doneMsg;
+    vitalityStatus.textContent = doneMsg;
+    if (!batchImportAborted && errCount === 0 && batchModal) {
+      window.setTimeout(() => {
+        if (batchModal) batchModal.style.display = "none";
+      }, 650);
+    }
+  });
+
   const importGeoFileInput = document.getElementById("import-geo-file") as HTMLInputElement | null;
   document.getElementById("btn-import-geo")?.addEventListener("click", () => {
     importGeoFileInput?.click();
@@ -2698,7 +3172,12 @@ async function bootstrap(): Promise<void> {
         vitalityStatus.textContent = `No valid Point, LineString, or Polygon features found in ${file.name}.`;
         return;
       }
-      // Load first feature straight into Composer draft so the user can review & Sign/Publish on Freenet in 1 click!
+      const fmt = isKml ? "KML" : isGpx ? "GPX" : "GeoJSON";
+      if (imported.length >= 2) {
+        openBatchImportWizard(imported, file.name, fmt);
+        vitalityStatus.textContent = `Opened Batch Import Wizard for ${imported.length} ${fmt} feature(s) from ${file.name}.`;
+        return;
+      }
       const first = imported[0];
       const firstCenter = geometryCentroid(first.geometry);
       setDraftCoord(firstCenter);
@@ -2716,49 +3195,14 @@ async function bootstrap(): Promise<void> {
         draftVertices = [...first.geometry.outer];
       }
       updateDraftGeometryUi();
-
-      // If multiple features, also add them into local preview on the active layer & fit map bounds
-      const allCoords: Coord[] = [];
-      for (const feat of imported) {
-        if (feat.geometry.kind === "Point") allCoords.push(feat.geometry.coord);
-        else if (feat.geometry.kind === "LineString") allCoords.push(...feat.geometry.vertices);
-        else allCoords.push(...feat.geometry.outer);
-      }
-      if (imported.length > 1) {
-        const nowTs = liveNowTs();
-        for (let i = 0; i < imported.length; i++) {
-          const f = imported[i];
-          const pid = wasm
-            ? wasm.blake3Hex(bytesToHex(new TextEncoder().encode(`import:${layer.layerId}:${nowTs}:${i}:${f.name}`)))
-            : `import-${nowTs}-${i}`;
-          layer.points.push({
-            pointId: pid,
-            layerId: layer.layerId,
-            authorPk: freenetWs?.identityPublicKeyHex ?? layer.ownerPk,
-            authorLabel: "imported",
-            createdTs: nowTs,
-            vocabCode: f.vocabCode ?? 1,
-            categoryLabel: VOCAB_LABELS[f.vocabCode ?? 1] ?? "Imported Feature",
-            provenance: 1,
-            isEvent: false,
-            geometry: f.geometry,
-            bodyText: f.description || f.name,
-            tags: Array.from(new Set([...f.tags, isGpx ? "gpx-import" : "geojson-import"])),
-            dagParents: [],
-            countersigns: 0,
-            disputes: 0,
-            media: [],
-          });
-        }
-        schedulePersistWorkspace();
-        refreshLayerView();
-      }
+      const allCoords: Coord[] =
+        first.geometry.kind === "Point"
+          ? [first.geometry.coord]
+          : first.geometry.kind === "LineString"
+            ? first.geometry.vertices
+            : first.geometry.outer;
       map.fitBounds(allCoords, firstCenter, 12.0);
-      const fmt = isGpx ? "GPX" : "GeoJSON";
-      const summaryMsg =
-        imported.length === 1
-          ? `Loaded ${fmt} ${first.geometry.kind} ("${first.name}") into Composer — review on map & click Sign & Add to publish LIVE!`
-          : `Imported ${imported.length} ${fmt} feature(s) (first loaded in Composer for 1-click LIVE publish).`;
+      const summaryMsg = `Loaded ${fmt} ${first.geometry.kind} ("${first.name}") into Composer — review on map & click Sign & Add to publish LIVE!`;
       vitalityStatus.textContent = summaryMsg;
       powStatusEl.textContent = summaryMsg;
     } catch (err) {
@@ -2849,20 +3293,34 @@ async function bootstrap(): Promise<void> {
       cutoffTs = Math.max(minTs, Math.min(maxTs, target.ts));
       tmSlider.value = String(cutoffTs);
     }
-    const focusCoord = target.at ?? layer.center;
-    if (focusCoord) {
-      map.setViewport({
-        centerLat: focusCoord.lat,
-        centerLon: focusCoord.lon,
-        zoom: target.zoom ?? (target.pointId ? 14 : layer.defaultZoom ?? 11),
-      });
-      setDraftCoord(focusCoord);
-    } else {
-      centerOnActiveLayer();
+    const explicitLocation = Boolean(target.at || target.pointId);
+    const preserveActiveGps = !explicitLocation && Boolean(gpsState.reading || gpsAutoRestoreAttempted);
+    if (!preserveActiveGps) {
+      const focusCoord = target.at ?? layer.center;
+      if (focusCoord) {
+        map.setViewport({
+          centerLat: focusCoord.lat,
+          centerLon: focusCoord.lon,
+          zoom: target.zoom ?? (target.pointId ? 14 : layer.defaultZoom ?? 11),
+        });
+        setDraftCoord(focusCoord);
+      } else {
+        centerOnActiveLayer();
+      }
+      bootViewportInitialized = true;
     }
 
     if (allowNetworkFetch && freenetWs?.connected && layer.freenetLayerContractId) {
       await syncAllLayerContractsFromNode(layer, true, true);
+    }
+
+    if (target.crossLayerId && target.crossLayerId !== layer.layerId) {
+      crossedLayerId = target.crossLayerId;
+      if (target.crossRadiusMeters) {
+        crossRadiusMeters = target.crossRadiusMeters;
+        const crSel = document.getElementById("cross-radius-select") as HTMLSelectElement | null;
+        if (crSel) crSel.value = String(crossRadiusMeters);
+      }
     }
 
     rebuildLayerDropdown();
@@ -2930,6 +3388,22 @@ async function bootstrap(): Promise<void> {
     rebuildLayerDropdown();
     refreshLayerView();
     syncAddressBarToCurrentView();
+    if (freenetWs?.connected) {
+      // Free stale Freenet subscription slots via ContractRequest::Unsubscribe (v0.2.178+ / freenet-stdlib 0.12.4)
+      const keepIds = new Set<string>();
+      const activeAndOverlays = [
+        active,
+        ...overlayLayerIds.map((id) => layers.find((l) => l.layerId === id)).filter(Boolean),
+        crossedLayerId ? layers.find((l) => l.layerId === crossedLayerId) : undefined,
+      ].filter((l): l is CivicLayer => Boolean(l));
+      for (const l of activeAndOverlays) {
+        if (l.freenetLayerContractId) keepIds.add(l.freenetLayerContractId);
+        if (l.freenetModFilterContractId) keepIds.add(l.freenetModFilterContractId);
+        if (l.freenetShardManifestContractId) keepIds.add(l.freenetShardManifestContractId);
+        for (const cid of getLayerBucketIds(l)) keepIds.add(cid);
+      }
+      void freenetWs.pruneOldSubscriptions(keepIds, 20);
+    }
     if (freenetWs?.connected && active?.freenetLayerContractId) {
       void syncAllLayerContractsFromNode(active, true).then((pts) => {
         if (layers[activeLayerIdx]?.layerId === active.layerId) {
@@ -2992,6 +3466,19 @@ async function bootstrap(): Promise<void> {
       }
     },
     getCrossedLayerId: () => crossedLayerId,
+    onToggleOverlayLayer: (lid) => {
+      if (overlayLayerIds.includes(lid)) {
+        overlayLayerIds = overlayLayerIds.filter((x) => x !== lid);
+      } else if (overlayLayerIds.length < 3) {
+        overlayLayerIds = [...overlayLayerIds, lid];
+      } else {
+        vitalityStatus.textContent = "Maximum 3 simultaneous overlay layers reached — remove one first.";
+        return;
+      }
+      schedulePersistWorkspace();
+      refreshLayerView();
+    },
+    getOverlayLayerIds: () => overlayLayerIds,
     onToggleSubscribe: (lid) => toggleLayerSubscription(lid),
     onShareLayer: (lid) => {
       const target = layers.find((l) => l.layerId === lid);
@@ -3272,6 +3759,7 @@ async function bootstrap(): Promise<void> {
 
   /** Automatically re-enable GPS on page load ONLY if the user previously opted in and kept it ON. */
   let gpsAutoRestoreAttempted = false;
+  let bootViewportInitialized = false;
   async function maybeRestorePersistedGps(
     prefs: PersistedGpsPrefs | null,
     centerMap: boolean
@@ -5250,10 +5738,21 @@ async function bootstrap(): Promise<void> {
           lastSelectedPointId?: string | null;
           hiddenLayerIds?: unknown[];
           gpsPrefs?: unknown;
+          advancedMode?: unknown;
+          overlayLayerIds?: unknown[];
           layers?: unknown[];
         }>();
         if (saved) {
           restoredGpsPrefs = sanitizePersistedGpsPrefs(saved.gpsPrefs);
+          if (typeof saved.advancedMode === "boolean") {
+            advancedMode = saved.advancedMode;
+            applyAdvancedModeUi(false);
+          }
+          if (Array.isArray(saved.overlayLayerIds)) {
+            overlayLayerIds = saved.overlayLayerIds
+              .filter((x): x is string => typeof x === "string" && x.length > 0)
+              .slice(0, 3);
+          }
         }
         if (saved && (saved.version === 1 || saved.version === 2) && Array.isArray(saved.layers)) {
           hiddenLayerIds.clear();
@@ -5295,7 +5794,10 @@ async function bootstrap(): Promise<void> {
             deduplicateLayersInPlace();
             syncTimeMachineRangeForLayer(layers[activeLayerIdx]);
             rebuildLayerDropdown();
-            centerOnActiveLayer();
+            if (!gpsState.reading && !gpsAutoRestoreAttempted) {
+              centerOnActiveLayer();
+              bootViewportInitialized = true;
+            }
             // Scalability: lazy-sync ONLY the active visible layer on boot (O(1) startup regardless of workspace size!)
             const active = layers[activeLayerIdx];
             const syncedPts = active ? await syncAllLayerContractsFromNode(active, true) : 0;
@@ -5328,11 +5830,14 @@ async function bootstrap(): Promise<void> {
       map.render();
 
       // Restore persisted GPS immediately after delegate workspace load (don't wait behind LDI discovery!)
+      // Only defer GPS centering when the URL carries an EXPLICIT shared point/coordinate (`p=` or `at=`),
+      // NOT when the address bar merely holds the auto-synced active layer (`#l=layer-london-001`).
+      const hasExplicitDeepLinkLocation = Boolean(pendingDeepLink?.pointId || pendingDeepLink?.at);
       if (pendingGpsPersist) {
         pendingGpsPersist = false;
         void persistWorkspace();
       } else if (restoredGpsPrefs?.enabled) {
-        void maybeRestorePersistedGps(restoredGpsPrefs, !pendingDeepLink);
+        void maybeRestorePersistedGps(restoredGpsPrefs, !hasExplicitDeepLinkLocation);
       }
 
       // Auto-discover layers published by other users in the active viewport's LDI
@@ -5998,7 +6503,9 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  centerOnActiveLayer();
+  if (!gpsState.reading && !gpsAutoRestoreAttempted && !bootViewportInitialized) {
+    centerOnActiveLayer();
+  }
   refreshLayerView();
 }
 

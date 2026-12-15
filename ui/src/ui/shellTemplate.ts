@@ -5,7 +5,7 @@
  */
 
 import { GPS_ROUNDING_SPECS } from "../geo/gps";
-import { PROVENANCE_LABELS, VOCAB_LABELS } from "../types/model";
+import { LAYER_TOPICS, PROVENANCE_LABELS, VOCAB_LABELS } from "../types/model";
 import { helpIconHtml } from "./helpPopovers";
 
 const DAY = 86_400;
@@ -168,6 +168,10 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               <button type="button" data-le-filter="Mine">Mine</button>
             </div>
             <button type="button" id="btn-le-hide-empty" class="pill ok" aria-pressed="true" style="cursor:pointer;font-size:11px;padding:3px 8px;" title="Ignore empty layers (0 pts) by default — click to include empty layers">Hide empty: ON</button>
+            <select id="le-topic-filter" title="Filter by layer topic" style="width:auto;min-width:105px;font-size:11px;padding:3px 6px;">
+              <option value="all" selected>Topic: All</option>
+              ${LAYER_TOPICS.map((t) => `<option value="${t}">${t}</option>`).join("")}
+            </select>
             <select id="le-sort" style="width:auto;min-width:130px;font-size:11px;padding:3px 6px;">
               <option value="score" selected>Sort: Score S</option>
               <option value="nearest">Sort: Nearest</option>
@@ -197,6 +201,12 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
           </div>
           <div class="row">
             <input type="text" id="nl-desc" placeholder="Short description (optional)" />
+          </div>
+          <div class="row">
+            <label for="nl-topic" class="mono" style="white-space:nowrap;">Topic:</label>
+            <select id="nl-topic" style="flex:1;">
+              ${LAYER_TOPICS.map((t) => `<option value="${t}" ${t === "Civic" ? "selected" : ""}>${t}</option>`).join("")}
+            </select>
           </div>
           <div class="row">
             <select id="nl-weight" style="flex:1;">
@@ -262,7 +272,48 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
         </div>
       </div>
 
-      <aside id="sidebar" class="sidebar">
+      <!-- MULTI-FEATURE BATCH IMPORT WIZARD (KML / GeoJSON / GPX) -->
+      <div id="batch-import-modal" class="modal-backdrop">
+        <div class="card modal-card" style="max-width:540px;">
+          <div class="row" style="margin-bottom:6px;">
+            <h3 style="margin:0;">Batch Import Wizard (KML / GeoJSON / GPX)</h3>
+            <button type="button" id="btn-batch-import-close">Close ✕</button>
+          </div>
+          <div id="batch-import-summary" class="mono" style="margin-bottom:6px;color:#bae6fd;"></div>
+          <div class="row" style="margin-bottom:6px;">
+            <select id="batch-import-vocab" title="Default category for imported features" style="flex:1;font-size:11px;">
+              <option value="1" selected>${VOCAB_LABELS[1]}</option>
+              <option value="2">${VOCAB_LABELS[2]}</option>
+              <option value="3">${VOCAB_LABELS[3]}</option>
+              <option value="4">${VOCAB_LABELS[4]}</option>
+              <option value="5">${VOCAB_LABELS[5]}</option>
+              <option value="6">${VOCAB_LABELS[6]}</option>
+            </select>
+            <select id="batch-import-provenance" title="Default provenance tier" style="flex:1;font-size:11px;">
+              <option value="0">0 · ${PROVENANCE_LABELS[0]}</option>
+              <option value="1" selected>1 · ${PROVENANCE_LABELS[1]}</option>
+              <option value="2">2 · ${PROVENANCE_LABELS[2]}</option>
+              <option value="3">3 · ${PROVENANCE_LABELS[3]}</option>
+            </select>
+          </div>
+          <div class="row" style="margin-bottom:6px;">
+            <button type="button" id="btn-batch-select-all">Select all</button>
+            <button type="button" id="btn-batch-select-none">Select none</button>
+            <span id="batch-selected-count" class="mono" style="margin-left:auto;"></span>
+          </div>
+          <div id="batch-import-list" class="batch-import-list"></div>
+          <div id="batch-import-progress-wrap" style="display:none;margin-top:8px;">
+            <div class="batch-progress-track"><div id="batch-import-progress-bar" class="batch-progress-bar"></div></div>
+            <div id="batch-import-progress-text" class="mono" style="margin-top:4px;"></div>
+          </div>
+          <div class="row" style="margin-top:8px;margin-bottom:0;">
+            <button type="button" id="btn-batch-import-cancel" style="display:none;">Stop</button>
+            <button type="button" id="btn-batch-import-start" class="primary" style="flex:1;">Import &amp; Sign Selected</button>
+          </div>
+        </div>
+      </div>
+
+      <aside id="sidebar" class="sidebar simple-mode">
         <div class="sheet-header">
           <div>
             <div class="sheet-handle"></div>
@@ -275,8 +326,9 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
         </div>
         <div class="tabs">
           <button id="tab-btn-explore" class="active" data-tab="explore">Explore</button>
-          <button id="tab-btn-mod" data-tab="mod">Mod / Safety</button>
-          <button id="tab-btn-gov" data-tab="gov">Fork / Gov</button>
+          <button id="tab-btn-mod" class="advanced-only" data-tab="mod">Mod / Safety</button>
+          <button id="tab-btn-gov" class="advanced-only" data-tab="gov">Fork / Gov</button>
+          <button type="button" id="btn-toggle-advanced-ui" class="adv-toggle-btn" aria-pressed="false" title="Show Governance, ModFilter, Fork, Succession, PQ-EXIF & Node Custody tools">⚙ Advanced</button>
         </div>
 
         <!-- TAB 1: EXPLORE & DRAW -->
@@ -288,7 +340,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             </div>
             <div class="place-search-wrap">
               <div class="row" style="margin-bottom:4px;">
-                <input type="text" id="place-search-input" placeholder="Search city, country, lat,lon or OSM URL (offline)…" autocomplete="off" style="font-size:11px;" />
+                <input type="text" id="place-search-input" placeholder="Search places, towns, points, #tags, or lat,lon…" autocomplete="off" style="font-size:11px;" />
                 <button type="button" id="btn-place-search-go" title="Jump to place or coordinates">Go</button>
               </div>
               <div id="place-search-results" class="place-search-results" style="display:none;"></div>
@@ -305,7 +357,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               <button id="btn-hide-all-demos" title="Hide all 7 built-in sample layers in one click">Hide Samples</button>
               <button id="btn-hidden-layers-open" title="Manage locally hidden layers">Hidden (0)</button>
             </div>
-            <div class="tech-strip">
+            <div class="tech-strip advanced-only">
               <span id="wasm-status" class="pill warn">WASM: loading…</span>
               <span id="score-pill" class="pill">S: —</span>
               <span id="pow-pill" class="pill">PoW: —</span>
@@ -339,19 +391,26 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               </div>
             </details>
             <details class="collapsible-section" id="layer-signals-details" open>
-              <summary>Signals, Cross-Join &amp; Map Export (KML / GPX / GeoJSON)</summary>
-              <div class="row">
+              <summary>Multi-Layer Overlay, Cross-Join &amp; Map Export</summary>
+              <div class="row advanced-only">
                 <button id="btn-signal-deboost" title="72h PoW community deboost signal">Deboost (72h)</button>
                 <button id="btn-signal-defend" title="72h PoW community defend signal">Defend (72h)</button>
                 <button id="btn-export-snapshot" title="Download portable GeoLattice JSON snapshot">JSON ↓</button>
               </div>
+              <div class="row" style="margin-bottom:4px;">
+                <select id="overlay-layer-add-select" title="Pin up to 3 extra layers simultaneously on the map with distinct colors" style="font-size:11px;">
+                  <option value="">+ Overlay extra layer (max 3)…</option>
+                </select>
+                <button type="button" id="btn-overlay-clear-all" style="display:none;" title="Clear all simultaneous overlay layers">Clear</button>
+              </div>
+              <div id="overlay-layers-chips" class="badge-list" style="margin-top:0;margin-bottom:5px;display:none;"></div>
               <div class="row" style="margin-bottom:4px;">
                 <button type="button" id="btn-export-geojson" title="Export active layer as RFC 7946 GeoJSON (QGIS / uMap)">GeoJSON ↓</button>
                 <button type="button" id="btn-export-kml" title="Export active layer as KML 2.2 (Google My Maps / Google Earth / Organic Maps)">KML ↓</button>
                 <button type="button" id="btn-export-gpx" title="Export active layer as GPX 1.1 (OsmAnd / Organic Maps / Garmin)">GPX ↓</button>
               </div>
               <div class="row" style="margin-bottom:4px;">
-                <button type="button" id="btn-import-geo" title="Import GeoJSON, KML (Google My Maps/Earth), or GPX tracks/waypoints">Import GeoJSON / KML / GPX ↑</button>
+                <button type="button" id="btn-import-geo" title="Import GeoJSON, KML (Google My Maps/Earth), or GPX (single or multi-point batch wizard)">Import GeoJSON / KML / GPX ↑</button>
                 <input type="file" id="import-geo-file" accept=".geojson,.json,.kml,.gpx,application/geo+json,application/vnd.google-earth.kml+xml,application/gpx+xml" style="display:none;" />
               </div>
               <div id="cross-join-box" class="cross-join-box" style="margin-top:4px;">
@@ -365,6 +424,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
                     <option value="2000">2 km</option>
                     <option value="10000">10 km</option>
                   </select>
+                  <button type="button" id="btn-cross-share" style="display:none;" title="Share Freenet link with both layers already crossed">🔗</button>
                   <button type="button" id="btn-cross-clear" style="display:none;" title="Clear crossed layer overlay">✕</button>
                 </div>
                 <div id="cross-join-results" class="mono" style="display:none;"></div>
@@ -443,13 +503,13 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
                   Event record (enables Heavy video ≤ 60 s / 24 MiB + CoverFrame)
                 </label>
               </div>
-              <div class="row" style="margin-top:2px;">
+              <div class="row advanced-only" style="margin-top:2px;">
                 <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
                   <input type="checkbox" id="new-point-pq-exif" />
                   Attach PQ-encrypted EXIF envelope (ML-KEM-768 + X25519, photos)
                 </label>
               </div>
-              <div class="row" id="new-point-pq-recipient-row" style="display:none;margin-top:2px;">
+              <div class="row advanced-only" id="new-point-pq-recipient-row" style="display:none;margin-top:2px;">
                 <input type="text" id="new-point-pq-recipient" placeholder="Optional recipient PQ bundle hex (blank = seal to self)" style="font-size:11px;" />
               </div>
             </details>
@@ -476,9 +536,9 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <div id="freenet-identity-status" class="mono" style="margin-bottom:6px;">Identity: offline preview</div>
             <div class="row">
               <button id="btn-freenet-put-layer" class="primary">Publish Layer</button>
-              <button id="btn-freenet-register-del">Sync Delegate</button>
+              <button id="btn-freenet-register-del" class="advanced-only">Sync Delegate</button>
             </div>
-            <details class="collapsible-section" id="freenet-advanced-details" open>
+            <details class="collapsible-section advanced-only" id="freenet-advanced-details" open>
               <summary>Direct Contract GET, Identity Seed, PQ Bundle &amp; Backup</summary>
               <div class="row">
                 <input type="text" id="freenet-contract-id" placeholder="Freenet ContractInstanceId to GET / Subscribe…" />
