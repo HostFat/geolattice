@@ -222,7 +222,7 @@ async function bootstrap(): Promise<void> {
   let freenetWs: FreenetWsClient | null = null;
   let ldiDiscoveryInFlight: Promise<{ discoveredCount: number; syncedPoints: number }> | null = null;
   const storageWritable = isLocalStorageWritable();
-  const offlineSeedHex = getOrCreateOfflineSeedHex();
+  let offlineSeedHex = getOrCreateOfflineSeedHex();
   const MAX_MEDIA_PREVIEW_CACHE = 24;
   const mediaPreviewCache = new Map<string, { url?: string; retired?: boolean; reason?: string; error?: string }>();
   function setMediaPreviewCache(
@@ -3784,6 +3784,7 @@ async function bootstrap(): Promise<void> {
   const btnLocalDraftRename = document.getElementById("btn-local-draft-rename") as HTMLButtonElement | null;
   const btnLocalDraftDelete = document.getElementById("btn-local-draft-delete") as HTMLButtonElement | null;
   const btnDeleteActiveDraft = document.getElementById("btn-delete-active-draft") as HTMLButtonElement | null;
+  const btnForgetActiveLayer = document.getElementById("btn-forget-active-layer") as HTMLButtonElement | null;
   const composerTargetBannerEl = document.getElementById("composer-target-banner") as HTMLElement | null;
   let mapContextHintAutoTimer: number | null = null;
   let mapContextHintShownThisBoot = false;
@@ -3974,6 +3975,57 @@ async function bootstrap(): Promise<void> {
     });
   }
 
+  async function forgetLayerByIdLocally(layerId: string): Promise<void> {
+    const idx = layers.findIndex((l) => l.layerId === layerId);
+    if (idx < 0) return;
+    const target = layers[idx];
+    if (DEFAULT_DEMO_LAYER_IDS.has(target.layerId) && !target.freenetLayerContractId) {
+      vitalityStatus.textContent = `Built-in sample "${target.name}" cannot be forgotten — use Hide Layer instead.`;
+      return;
+    }
+    if (isUnpublishedUserDraft(target)) {
+      await deleteLocalDraftLayerById(layerId);
+      return;
+    }
+    const isOwned = Boolean(freenetWs?.identityPublicKeyHex && target.ownerPk === freenetWs.identityPublicKeyHex);
+    const ok = await openAppConfirm({
+      title: "🧹 Forget Layer from This Device?",
+      message: "Remove this layer completely from your local workspace (Favorites, Overlays, Cross-Join & Hidden list).",
+      details: [
+        { label: "Layer", value: `${target.name} (${target.weightClass})` },
+        { label: "Ownership", value: isOwned ? `Yours (${shortSignerPk()})` : "Third-party layer" },
+        { label: "Freenet P2P", value: "Layer stays on the Freenet network; can be rediscovered via LDI or link" },
+      ],
+      note: isOwned
+        ? "Note: Your Ed25519 key still owns this layer on Freenet. To cryptographically sever all ownership from this device, use '🔄 New Identity' or '🔥 Wipe Identity & Data' in Identity Backup."
+        : "This only clears your local workspace reference in user-delegate.",
+      confirmLabel: "Forget Locally",
+      danger: true,
+    });
+    if (!ok) return;
+    const forgottenName = target.name;
+    layers.splice(idx, 1);
+    hiddenLayerIds.delete(layerId);
+    overlayLayerIds = overlayLayerIds.filter((x) => x !== layerId);
+    if (crossedLayerId === layerId) crossedLayerId = null;
+    if (idx < activeLayerIdx) {
+      activeLayerIdx -= 1;
+    } else if (activeLayerIdx >= layers.length) {
+      activeLayerIdx = Math.max(0, layers.length - 1);
+    }
+    ensureActiveLayerVisible();
+    selectedPoint = null;
+    await persistWorkspace();
+    rebuildLayerDropdown();
+    refreshLayerView();
+    map.setSelectedPoint(null);
+    renderInspector(null);
+    showMapActionToast({
+      live: false,
+      text: `🧹 Forgot "${forgottenName}" from this device`,
+    });
+  }
+
   async function renameLocalDraftLayerById(layerId: string): Promise<void> {
     const target = layers.find((l) => l.layerId === layerId);
     if (!target || !isUnpublishedUserDraft(target)) return;
@@ -3992,8 +4044,12 @@ async function bootstrap(): Promise<void> {
 
   function renderComposerTargetBanner(layer: CivicLayer | undefined): void {
     const isDraft = isUnpublishedUserDraft(layer);
+    const isForgettableLive = Boolean(layer && layer.freenetLayerContractId);
     if (btnDeleteActiveDraft) {
       btnDeleteActiveDraft.style.display = isDraft ? "inline-flex" : "none";
+    }
+    if (btnForgetActiveLayer) {
+      btnForgetActiveLayer.style.display = isForgettableLive ? "inline-flex" : "none";
     }
     if (localDraftBannerEl && localDraftBannerTextEl) {
       if (!layer || layer.freenetLayerContractId) {
@@ -4063,6 +4119,10 @@ async function bootstrap(): Promise<void> {
   btnDeleteActiveDraft?.addEventListener("click", () => {
     const layer = layers[activeLayerIdx];
     if (layer) void deleteLocalDraftLayerById(layer.layerId);
+  });
+  btnForgetActiveLayer?.addEventListener("click", () => {
+    const layer = layers[activeLayerIdx];
+    if (layer) void forgetLayerByIdLocally(layer.layerId);
   });
 
   btnLocalDraftPublish?.addEventListener("click", async () => {
@@ -6070,6 +6130,7 @@ async function bootstrap(): Promise<void> {
     onDeleteLocalDraft: (lid) => {
       void deleteLocalDraftLayerById(lid);
     },
+    onForgetLayer: (lid) => forgetLayerByIdLocally(lid),
     onHideAllSamples: () => hideAllDemoLayersLocally(),
     onRestoreAllHidden: () => restoreAllHiddenLayersLocally(),
     getGovPrefs: () => explorerGovPrefs,
@@ -9130,6 +9191,124 @@ async function bootstrap(): Promise<void> {
   document.getElementById("btn-freenet-restore-mnemonic")?.addEventListener("click", async () => {
     await importSeedMaterial(freenetMnemonicBox?.value ?? "", freenetMnemonicBox);
     if (mnemonicRevealed) hideRevealedMnemonic(true);
+  });
+
+  async function rotateIdentityToFreshKey(): Promise<string> {
+    const freshSeedHex = random32BytesHex();
+    if (freenetWs?.delegateReady) {
+      const newPk = await freenetWs.importBackupSeedHex(freshSeedHex);
+      pqSeedCache = null;
+      freenetIdentityStatus.textContent = `Identity: pk:${newPk.slice(0, 16)}… (fresh Ed25519 key in user-delegate v0.4)`;
+      return newPk;
+    }
+    offlineSeedHex = freshSeedHex;
+    pqSeedCache = null;
+    if (storageWritable) {
+      try {
+        window.localStorage.setItem("geolattice_offline_ed25519_seed_v1", freshSeedHex);
+      } catch {
+        // ignore
+      }
+    }
+    const pseudoPk = wasm ? wasm.blake3Hex(freshSeedHex) : freshSeedHex;
+    freenetIdentityStatus.textContent = `Identity: pk:${pseudoPk.slice(0, 16)}… (fresh offline key)`;
+    return pseudoPk;
+  }
+
+  document.getElementById("btn-freenet-burn-identity")?.addEventListener("click", async () => {
+    const curPk = freenetWs?.identityPublicKeyHex ?? null;
+    const ownedCount = curPk ? layers.filter((l) => l.ownerPk === curPk).length : 0;
+    const okBurn = await openAppConfirm({
+      title: "🔄 Burn Current Identity & Generate New Key?",
+      message: "Overwrite your local Ed25519 private key with a brand new random identity.",
+      details: [
+        { label: "Current key", value: curPk ? `pk:${curPk.slice(0, 14)}… (will be destroyed)` : "Offline preview key" },
+        {
+          label: "Owned layers",
+          value:
+            ownedCount > 0
+              ? `${ownedCount} layer(s) in workspace will become third-party / non-owned`
+              : "No owned layers in current workspace",
+        },
+        { label: "Workspace", value: "Saved layers & favorites remain on this device (read-only / forkable)" },
+      ],
+      note: "IRREVERSIBLE without your 24 BIP39 backup words! Export & save your 24 words first if you ever want owner control (ModFilter, Canary, SafetyMod, media retirement) over layers published with this key. Published layers stay on Freenet P2P.",
+      confirmLabel: "Burn & Generate New Key",
+      danger: true,
+    });
+    if (!okBurn) return;
+    try {
+      hideRevealedMnemonic(true);
+      freenetSeedBox.value = "";
+      const newPk = await rotateIdentityToFreshKey();
+      rebuildLayerDropdown();
+      refreshLayerView();
+      if (selectedPoint) renderInspector(selectedPoint);
+      freenetSyncStatus.textContent = `✓ Previous identity burned. Active new identity: pk:${newPk.slice(0, 16)}… (old layers are now non-owned).`;
+    } catch (err) {
+      freenetSyncStatus.textContent = `New identity error: ${(err as Error).message}`;
+    }
+  });
+
+  document.getElementById("btn-freenet-wipe-all")?.addEventListener("click", async () => {
+    const curPk = freenetWs?.identityPublicKeyHex ?? null;
+    const customLayerCount = layers.filter((l) => !DEFAULT_DEMO_LAYER_IDS.has(l.layerId) || Boolean(l.freenetLayerContractId)).length;
+    const packCount = tierCPacks.listPacks().length;
+    const okStep1 = await openAppConfirm({
+      title: "🔥 Wipe Identity & All Local Data?",
+      message: "Permanently destroy your current identity AND erase all local GeoLattice workspace data on this device.",
+      details: [
+        { label: "Identity", value: curPk ? `pk:${curPk.slice(0, 14)}… → replaced with a fresh random key` : "Replaced with a fresh random key" },
+        {
+          label: "Local data",
+          value: `${customLayerCount} custom/live layer(s), ${hiddenLayerIds.size} hidden, ${packCount} street pack(s), favorites & GPS prefs will be erased`,
+        },
+        { label: "Freenet P2P", value: "Already-published layers remain on the network, unlinked from your new identity" },
+      ],
+      note: "IRREVERSIBLE without your 24 BIP39 backup words & Workspace JSON export! GeoLattice and user-delegate will keep zero history of your previous identity.",
+      confirmLabel: "Continue to Final Confirm",
+      danger: true,
+    });
+    if (!okStep1) return;
+    const okStep2 = await openAppConfirm({
+      title: "⚠ Final Confirmation — Erase Everything?",
+      message: `Confirm to permanently destroy ${curPk ? `pk:${curPk.slice(0, 14)}…` : "your current identity"} and reset GeoLattice to a clean initial state.`,
+      confirmLabel: "🔥 Wipe Now",
+      danger: true,
+    });
+    if (!okStep2) return;
+    try {
+      hideRevealedMnemonic(true);
+      freenetSeedBox.value = "";
+      stopTimeMachinePlay();
+      disableGps();
+      clearMediaPreviewCache();
+      clearPersistedWorkspace();
+      await tierCPacks.clearAllPacks();
+      const newPk = await rotateIdentityToFreshKey();
+      reports.length = 0;
+      hiddenLayerIds.clear();
+      overlayLayerIds = [];
+      crossedLayerId = null;
+      compareBaseTs = null;
+      selectedPoint = null;
+      const fresh = createInitialLayers();
+      layers.splice(0, layers.length, ...fresh);
+      activeLayerIdx = 0;
+      await persistWorkspace();
+      rebuildLayerDropdown();
+      renderInspector(null);
+      map.setSelectedPoint(null);
+      centerOnActiveLayer();
+      refreshLayerView();
+      freenetSyncStatus.textContent = `✓ Full wipe complete! Fresh identity pk:${newPk.slice(0, 16)}… & clean workspace saved.`;
+      showMapActionToast({
+        live: false,
+        text: `🔥 Identity burned & local workspace wiped (new pk:${newPk.slice(0, 10)}…)`,
+      });
+    } catch (err) {
+      freenetSyncStatus.textContent = `Wipe error: ${(err as Error).message}`;
+    }
   });
 
   document.getElementById("btn-freenet-export-seed")?.addEventListener("click", async () => {

@@ -605,7 +605,8 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             </div>
             <div class="row">
               <button id="btn-hide-active-layer" title="Hide the active layer locally (samples or Freenet layers)">Hide Layer</button>
-              <button type="button" id="btn-delete-active-draft" style="display:none;border-color:rgba(251,113,133,0.55);color:#fda4af;" title="Permanently delete this unpublished local draft layer">🗑 Delete Draft</button>
+              <button type="button" id="btn-delete-active-draft" class="danger-btn" style="display:none;" title="Permanently delete this unpublished local draft layer">🗑 Delete Draft</button>
+              <button type="button" id="btn-forget-active-layer" class="danger-btn" style="display:none;" title="Remove this layer from your local workspace (stays on Freenet P2P)">Forget</button>
               <button id="btn-hide-all-demos" title="Hide all 7 built-in sample layers in one click">Hide Samples</button>
               <button id="btn-hidden-layers-open" title="Manage locally hidden layers">Hidden (0)</button>
             </div>
@@ -837,10 +838,14 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               <div class="row" style="margin-bottom:5px;">
                 <textarea id="freenet-mnemonic-box" rows="2" placeholder="Paste 24 BIP39 English words (or 64-hex seed) to restore identity…" autocomplete="off" spellcheck="false" style="font-size:11px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;"></textarea>
               </div>
-              <div class="row" style="margin-bottom:0;">
+              <div class="row" style="margin-bottom:5px;">
                 <button id="btn-freenet-export-ws" title="Export workspace index JSON for backup or device migration">Export Workspace</button>
                 <button id="btn-freenet-import-ws" title="Import workspace JSON (restores subscribed layers & pointers)">Import Workspace</button>
                 <input type="file" id="freenet-import-ws-file" accept=".json,application/json" style="display:none;" />
+              </div>
+              <div class="row" style="margin-bottom:0;">
+                <button type="button" id="btn-freenet-burn-identity" class="danger-btn" title="Destroy current Ed25519 key & generate a new random identity (old layers become non-owned)">🔄 New Identity</button>
+                <button type="button" id="btn-freenet-wipe-all" class="danger-btn" title="Burn current identity AND erase all local workspace data (layers, drafts, favorites, hidden, GPS & packs)">🔥 Wipe Identity &amp; Data</button>
               </div>
             </details>
             <details class="collapsible-section advanced-only" id="freenet-advanced-details" open>

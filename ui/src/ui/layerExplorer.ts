@@ -402,6 +402,7 @@ export function createLayerExplorer(opts: {
   onHideLayer: (layerId: string) => void;
   onUnhideLayer: (layerId: string) => void;
   onDeleteLocalDraft?: (layerId: string) => void;
+  onForgetLayer?: (layerId: string) => void | Promise<void>;
   onHideAllSamples: () => void;
   onRestoreAllHidden: () => void;
   onDiscoverHere: () => Promise<{ status: string; discoveredCount: number; ok: boolean }>;
@@ -705,7 +706,11 @@ export function createLayerExplorer(opts: {
           const isLocalDraft = !row.layer.freenetLayerContractId && !row.isSample;
           const deleteBtn =
             isLocalDraft && opts.onDeleteLocalDraft
-              ? `<button type="button" class="le-act-btn" style="border-color:rgba(251,113,133,0.55);color:#fda4af;" data-le-delete="${escHtml(row.layer.layerId)}" title="Permanently delete this unpublished local draft">🗑 Delete</button>`
+              ? `<button type="button" class="le-act-btn danger-btn" data-le-delete="${escHtml(row.layer.layerId)}" title="Permanently delete this unpublished local draft">🗑 Delete</button>`
+              : "";
+          const forgetBtn =
+            !row.isSample && !isLocalDraft && opts.onForgetLayer
+              ? `<button type="button" class="le-act-btn danger-btn" data-le-forget="${escHtml(row.layer.layerId)}" title="Remove this layer from your local workspace (stays on Freenet P2P)">Forget</button>`
               : "";
           const hideBtn = row.isHidden
             ? `<button type="button" class="le-act-btn primary" data-le-unhide="${escHtml(row.layer.layerId)}">Restore</button>`
@@ -743,7 +748,7 @@ export function createLayerExplorer(opts: {
             ${descHtml}
             <div class="le-card-bottom">
               <span class="mono">${escHtml(distText)} · S:${row.rankScore.toFixed(1)} · Ev:${row.evergreenScore} · ${row.layer.points.length} pts</span>
-              <div class="le-card-actions">${openBtn}${defendBtn}${endorseBtn}${overlayBtn}${crossBtn}${shareBtn}${subBtn}${deleteBtn}${hideBtn}</div>
+              <div class="le-card-actions">${openBtn}${defendBtn}${endorseBtn}${overlayBtn}${crossBtn}${shareBtn}${subBtn}${deleteBtn}${forgetBtn}${hideBtn}</div>
             </div>
           </div>`;
         })
@@ -763,7 +768,7 @@ export function createLayerExplorer(opts: {
     const target = ev.target as HTMLElement | null;
     if (!target) return;
     const actionEl = target.closest<HTMLElement>(
-      "[data-le-open],button[data-le-sub],button[data-le-overlay],button[data-le-cross],button[data-le-share],button[data-le-delete],button[data-le-endorse],button[data-le-defend],button[data-le-hide],button[data-le-unhide]"
+      "[data-le-open],button[data-le-sub],button[data-le-overlay],button[data-le-cross],button[data-le-share],button[data-le-delete],button[data-le-forget],button[data-le-endorse],button[data-le-defend],button[data-le-hide],button[data-le-unhide]"
     );
     if (!actionEl) return;
     ev.stopPropagation();
@@ -798,6 +803,11 @@ export function createLayerExplorer(opts: {
     }
     if (actionEl.dataset.leDelete && opts.onDeleteLocalDraft) {
       opts.onDeleteLocalDraft(actionEl.dataset.leDelete);
+      render();
+      return;
+    }
+    if (actionEl.dataset.leForget && opts.onForgetLayer) {
+      await opts.onForgetLayer(actionEl.dataset.leForget);
       render();
       return;
     }

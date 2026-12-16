@@ -335,6 +335,17 @@ button.fav-active {
   color: var(--amber);
 }
 
+button.danger-btn {
+  border-color: rgba(251, 113, 133, 0.55);
+  color: #fda4af;
+}
+
+button.danger-btn:hover {
+  border-color: var(--rose);
+  background: rgba(190, 18, 60, 0.25);
+  color: #ffe4e6;
+}
+
 .mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;

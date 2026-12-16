@@ -1477,6 +1477,15 @@ export class TierCPackManager {
     }
   }
 
+  async clearAllPacks(): Promise<void> {
+    const ids = Array.from(this.packs.keys());
+    for (const id of ids) {
+      await this.deletePack(id);
+    }
+    this.pendingRefs.clear();
+    this.onUpdate();
+  }
+
   async deletePack(packId: string): Promise<void> {
     const rec = this.packs.get(packId);
     if (rec) {

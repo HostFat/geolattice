@@ -331,9 +331,9 @@ async function main() {
     console.log(`[live-freenet-e2e] Point A Share Link + Offline QR OK (${sharedPointFreenetUrl.length} chars, single #).`);
 
     // Export User A's workspace quickly to grab the exact MediaChunkContract ID and verify exif=none on Freenet!
-    const backupDet = root.locator("#freenet-backup-details");
-    if ((await backupDet.getAttribute("open")) === null) {
-      await backupDet.locator("summary").click();
+    const backupDetEnd = root.locator("#freenet-backup-details");
+    if ((await backupDetEnd.getAttribute("open")) === null) {
+      await backupDetEnd.locator("summary").click();
     }
     const [dlA] = await Promise.all([
       page.waitForEvent("download"),
@@ -927,6 +927,56 @@ async function main() {
       .filter({ hasText: "Imported workspace OK" })
       .waitFor({ timeout: 30_000 });
     console.log(`[live-freenet-e2e] Confirmed Workspace Import OK.`);
+
+    // 9. Forget Layer (locally) + Burn/Rotate Identity + Full Local Wipe (2-step confirm)
+    await root.locator("#btn-layer-explorer").click();
+    await root.locator('#le-tabs button[data-le-tab="network"]').click();
+    await root.locator("#le-search").fill(uniqueLayerName);
+    await page.waitForTimeout(200);
+    await root.locator("#le-list .le-card [data-le-open]").first().click();
+    await root.locator("#btn-forget-active-layer").waitFor({ state: "visible", timeout: 5_000 });
+    await root.locator("#btn-forget-active-layer").click();
+    await root.locator("#app-dialog-details").filter({ hasText: uniqueLayerName }).waitFor({ timeout: 5_000 });
+    await root.locator("#btn-app-dialog-ok").click();
+    await page.waitForTimeout(300);
+    const pickerAfterForget = (await root.locator("#layer-picker-label").textContent()) ?? "";
+    if (pickerAfterForget.includes(uniqueLayerName)) {
+      throw new Error(`Expected forgotten layer to be removed from workspace, still active: ${pickerAfterForget}`);
+    }
+    console.log(`[live-freenet-e2e] Forget Layer removed "${uniqueLayerName}" cleanly from local workspace!`);
+
+    const backupDetWipe = root.locator("#freenet-backup-details");
+    if ((await backupDetWipe.getAttribute("open")) === null) {
+      await backupDetWipe.locator("summary").click();
+    }
+    await root.locator("#btn-freenet-burn-identity").click();
+    await root.locator("#app-dialog-note").filter({ hasText: /24 BIP39/i }).waitFor({ timeout: 5_000 });
+    await root.locator("#btn-app-dialog-ok").click();
+    await root
+      .locator("#freenet-sync-status")
+      .filter({ hasText: /Previous identity burned\. Active new identity: pk:/ })
+      .waitFor({ timeout: 15_000 });
+    const burnedIdTxt = (await root.locator("#freenet-identity-status").textContent()) ?? "";
+    const pkC = burnedIdTxt.match(/pk:([0-9a-f]{12,})/i)?.[1];
+    if (!pkC || pkC === pkA || pkC === pkB) {
+      throw new Error(`Expected fresh rotated identity pk_C != pk_A/pk_B, got: ${burnedIdTxt}`);
+    }
+    console.log(`[live-freenet-e2e] Burn/Rotate Identity OK: pk:${pkC}… (!= pk_A, != pk_B)`);
+
+    await root.locator("#btn-freenet-wipe-all").click();
+    await root.locator("#btn-app-dialog-ok").click(); // Step 1 confirm
+    await root.locator("#app-dialog-title").filter({ hasText: /Final Confirmation/i }).waitFor({ timeout: 5_000 });
+    await root.locator("#btn-app-dialog-ok").click(); // Step 2 final confirm
+    await root
+      .locator("#freenet-sync-status")
+      .filter({ hasText: /Full wipe complete! Fresh identity pk:/ })
+      .waitFor({ timeout: 20_000 });
+    const wipedIdTxt = (await root.locator("#freenet-identity-status").textContent()) ?? "";
+    const pkD = wipedIdTxt.match(/pk:([0-9a-f]{12,})/i)?.[1];
+    if (!pkD || pkD === pkC || pkD === pkA) {
+      throw new Error(`Expected fresh wiped identity pk_D != pk_C/pk_A, got: ${wipedIdTxt}`);
+    }
+    console.log(`[live-freenet-e2e] Full Wipe Identity & Local Data OK: pk:${pkD}… (clean initial workspace)!`);
 
     if (consoleErrors.length > 0) throw new Error(`Console errors: ${consoleErrors.join(" | ")}`);
     if (pageErrors.length > 0) throw new Error(`Page errors: ${pageErrors.join(" | ")}`);
