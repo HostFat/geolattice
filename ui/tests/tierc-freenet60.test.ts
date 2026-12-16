@@ -289,7 +289,10 @@ describe("Build #60 — Tier C City Street Packs (Scenario A + B) & Freenet v0.2
     expect(turbo.url).toContain("&R");
     const decodedTurbo = decodeURIComponent(turbo.url);
     expect(decodedTurbo).toContain("[out:json][timeout:60];");
-    expect(decodedTurbo).toContain("-25.2867;-57.6470;14");
+    // Snaps deterministically onto the canonical z14 Slippy cell containing (-25.2867, -57.6470)
+    expect(turbo.cellCount).toBe(1);
+    expect(turbo.gridLabel).toContain("z14");
+    expect(decodedTurbo).toMatch(/&C=-25\.29\d+;-57\.64\d+;14&R/);
     expect(decodedTurbo).toContain('["leisure"="park"]');
     expect(decodedTurbo).not.toContain("garden");
     expect(decodedTurbo).toContain("residential");

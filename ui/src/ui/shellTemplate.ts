@@ -458,30 +458,42 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <button type="button" id="btn-tierc-close">Close ✕</button>
           </div>
           <p class="muted" style="margin:0 0 8px 0;font-size:12px;">
-            Add urban street names, parks, and transit stops (<code>z &gt;= 11</code>) for any city worldwide. You can keep <strong>multiple packs active at once</strong> (e.g. two cities, or a wide ±8 km arteries pack + ±1.5 km neighborhood packs); inside Freenet they auto-save so they survive reloads.
+            Urban street names, parks, and transit stops (<code>z &gt;= 11</code>) for any city worldwide. Community street tiles load <strong>automatically from Freenet P2P</strong> when available, and you can also import &amp; contribute canonical grid tiles for any uncovered area.
           </p>
 
+          <div class="tierc-section" style="background:rgba(52,211,153,0.08);border-color:rgba(52,211,153,0.34);">
+            <div class="row" style="margin-bottom:5px;align-items:center;gap:6px;">
+              <span class="mono" style="color:#6ee7b7;font-weight:600;">🌐 Community Street Lattice (P2P Auto-Load)</span>
+              <button type="button" id="btn-tierc-community-refresh" style="font-size:11px;padding:3px 8px;">↻ Refresh Here</button>
+            </div>
+            <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;margin-bottom:5px;cursor:pointer;">
+              <input type="checkbox" id="tierc-community-auto" checked />
+              <span>Auto-load community street tiles on zoom (<code>z &gt;= 11</code>, synced with <code>HD</code>)</span>
+            </label>
+            <div id="tierc-community-list" class="tierc-packs-list" style="max-height:175px;"></div>
+          </div>
+
           <div class="tierc-section" style="background:rgba(56,189,248,0.08);border-color:rgba(56,189,248,0.32);">
-            <div class="mono" style="margin-bottom:4px;color:#7dd3fc;font-weight:600;">How to add a city street pack (3 quick steps)</div>
+            <div class="mono" style="margin-bottom:4px;color:#7dd3fc;font-weight:600;">How to add &amp; contribute a city street pack (3 quick steps)</div>
             <ol class="muted" style="margin:0;padding-left:18px;font-size:11px;line-height:1.45;">
-              <li>Center the map on your target city (or wait for GPS) and choose a radius below.</li>
+              <li>Center the map on your target city (or wait for GPS) and choose a canonical grid preset below.</li>
               <li>Tap <strong>Open Overpass Turbo (Auto-Run)</strong>, wait ~3–5s for results, then tap <strong>Export → download as GeoJSON</strong> <em>(not "Save")</em>.</li>
-              <li>Return here and tap <strong>Import Street File</strong> — GeoLattice compiles it into <code>GLT2</code> tiles and persists it on Freenet automatically.</li>
+              <li>Return here and tap <strong>Import Street File</strong> — it works immediately for you, and you can optionally click <strong>🌐 Contribute P2P</strong> to share canonical cells with everyone on Freenet.</li>
             </ol>
           </div>
 
           <div class="tierc-section">
-            <div class="mono" style="margin-bottom:5px;color:#bae6fd;font-weight:600;">1. Download Streets Here (Global — Overpass Turbo)</div>
+            <div class="mono" style="margin-bottom:5px;color:#bae6fd;font-weight:600;">1. Download Streets Here (Grid-Aligned — Overpass Turbo)</div>
             <div class="row" style="margin-bottom:5px;flex-wrap:wrap;gap:6px;">
-              <select id="tierc-direct-radius" title="Download radius and street detail level around current map center" style="flex:1 1 175px;min-width:0;font-size:11.5px;">
-                <option value="1.5" selected>±1.5 km — All streets</option>
-                <option value="4">±4 km — Main &amp; local arteries</option>
-                <option value="8">±8 km — Major arteries only</option>
+              <select id="tierc-direct-radius" title="Canonical grid cell size and street detail level around current map center" style="flex:1 1 175px;min-width:0;font-size:11.5px;">
+                <option value="1.5" selected>~2 km (1× z14 cell) — All streets</option>
+                <option value="4">~4 km (2×2 z14 = z13) — All streets</option>
+                <option value="8">~9 km (1× z12 cell) — Major arteries</option>
               </select>
               <a id="btn-tierc-turbo-open" class="tierc-download-link" href="#" target="_blank" rel="noopener noreferrer" style="flex:1 1 190px;min-width:0;">🗺 Open Overpass Turbo (Auto-Run)</a>
             </div>
             <div id="tierc-direct-hint" class="mono" style="font-size:10.5px;color:#e2e8f0;margin-bottom:3px;">Centering on current map viewport…</div>
-            <div id="tierc-radius-info" class="mono" style="font-size:10.5px;color:var(--muted);line-height:1.4;">Includes ALL streets (motorways down to residential), parks, water, rail/metro &amp; stations (~0.5–3 MB even in dense megacities).</div>
+            <div id="tierc-radius-info" class="mono" style="font-size:10.5px;color:var(--muted);line-height:1.4;">Grid-aligned 1× z14 cell (~2 km) — ALL streets (motorways down to residential), parks, water, rail/metro &amp; stations. Ideal for megacities &amp; 100% clean P2P sharing.</div>
           </div>
 
           <div class="tierc-section">

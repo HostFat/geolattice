@@ -13,6 +13,7 @@ export const EXPECTED_CONTRACT_HASHES: Record<string, string> = {
   "shard-manifest": "5dc13bb53a3e6be3bfd7e633168607cfa367921dbce5a53ed2453a6cabce92c8",
   "signal": "d25f17f13f51d4069a6a08443b44e7deac4e40dc881d8a2f14072c7f237c266a",
   "spatial-bucket": "8f85e62ab8ef06eedcac8c01aea28db5bc8f8e3d47386e6c8551e98e8ec906f5",
+  "street-index": "cdb24693087a9600524711c0806594cac7967d7b61f6540d805b9cec8eef16fb",
   "tile-index": "57e7e21926d514a7ae72ff2053f39c3a53b8c85eef6fc132e5f1e88b51d0315d",
   "user-delegate": "0ba7d4aa556d7499cfecee51986a72641619fb58f19cfefe774c566b575134da"
 };

@@ -317,6 +317,128 @@ try {
   await frame.locator("#btn-tierc-close").click();
   console.log("[e2e-basemap] Tier C Scenario A (subscribe by Freenet Manifest Contract ID) verified!");
 
+  // Build #91: Community Street Lattice P2P Auto-Discovery (Contribute canonical z14 -> clear local packs & reload -> auto-load without #pack= -> Endorse vote!)
+  await frame.locator("#btn-tierc-open").click();
+  await frame.locator("#tierc-modal").waitFor({ state: "visible", timeout: 5_000 });
+  // Remove previous subscribed pack first so we start with a clean canonical Asuncion z14 cell
+  await frame.locator("button[data-tierc-delete]").first().click();
+  await frame.waitForFunction(
+    () => document.querySelectorAll("#tierc-packs-list .tierc-pack-card").length === 0,
+    null,
+    { timeout: 5_000 }
+  );
+  // Canonical z14 cell containing Asuncion (-25.2944, -57.6453): south=-25.3045, west=-57.65645, north=-25.28424, east=-57.63408
+  const canonicalAsuncionOsm = JSON.stringify({
+    elements: [
+      {
+        type: "way",
+        id: 9101,
+        tags: { highway: "primary", name: "Av. Espana Canonical" },
+        geometry: [
+          { lat: -25.3044, lon: -57.6563 },
+          { lat: -25.2944, lon: -57.6453 },
+          { lat: -25.2843, lon: -57.6342 },
+        ],
+      },
+      {
+        type: "way",
+        id: 9102,
+        tags: { highway: "residential", name: "Calle Palma Canonical" },
+        geometry: [
+          { lat: -25.3042, lon: -57.6343 },
+          { lat: -25.2844, lon: -57.6562 },
+        ],
+      },
+    ],
+  });
+  await frame.locator("#tierc-file-input").setInputFiles({
+    name: "asuncion-z14-canonical.osm.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(canonicalAsuncionOsm, "utf8"),
+  });
+  await frame.waitForFunction(
+    () => document.querySelectorAll("#tierc-packs-list .tierc-pack-card").length === 1,
+    null,
+    { timeout: 30_000 }
+  );
+  // Click Contribute P2P -> confirm rich dialog -> wait for StreetIndexContract PUT + 18-bit PoW!
+  await frame.locator("button[data-tierc-contribute]").first().click();
+  await frame.locator("#app-dialog-modal").waitFor({ state: "visible", timeout: 10_000 });
+  await frame.locator("#btn-app-dialog-ok").click();
+  try {
+    await frame.waitForFunction(
+      () => (document.getElementById("tierc-status")?.textContent || "").includes("Contributed 1 canonical"),
+      null,
+      { timeout: 60_000 }
+    );
+  } catch (contribErr) {
+    const diag = await frame.evaluate(() => ({
+      tierCStatus: document.getElementById("tierc-status")?.textContent?.trim(),
+      commList: document.getElementById("tierc-community-list")?.textContent?.trim(),
+      dialogVisible: document.getElementById("app-dialog-modal")?.style.display,
+      dialogTitle: document.getElementById("app-dialog-title")?.textContent?.trim(),
+      syncStatus: document.getElementById("freenet-sync-status")?.textContent?.trim(),
+    }));
+    throw new Error(`Build #91 contribute check failed: ${JSON.stringify(diag)} — ${contribErr.message}`);
+  }
+  console.log("[e2e-basemap] Build #91: Contributed canonical z14 street cell to live Freenet StreetIndexContract!");
+
+  // Delete the local pack so ZERO local Tier C packs remain, then reload with NO #pack= link!
+  await frame.locator("button[data-tierc-delete]").first().click();
+  await frame.waitForFunction(
+    () => document.querySelectorAll("#tierc-packs-list .tierc-pack-card").length === 0,
+    null,
+    { timeout: 10_000 }
+  );
+  await page.reload({ waitUntil: "domcontentloaded", timeout: 30_000 });
+  frame = page;
+  for (let i = 0; i < 40; i++) {
+    const f = page.frames().find((fr) => fr.url().includes("__sandbox=1"));
+    if (f) {
+      frame = f;
+      break;
+    }
+    const direct = await page.locator("#node-status").count().catch(() => 0);
+    if (direct > 0) break;
+    await page.waitForTimeout(250);
+  }
+  await frame.waitForFunction(
+    () => (document.getElementById("node-status")?.textContent || "").includes("LIVE + Delegate OK"),
+    null,
+    { timeout: 45_000 }
+  );
+
+  // Jump viewport directly into the Asuncion z14 cell (simulate Peer B zooming into that city!)
+  await frame.locator("#place-search-input").fill("-25.2944, -57.6453");
+  await frame.locator("#btn-place-search-go").click();
+  await page.waitForTimeout(800);
+
+  // Open Tier C modal -> verify ZERO local packs, yet the Community Street tile auto-loaded from Freenet!
+  await frame.locator("#btn-tierc-open").click();
+  await frame.locator("#tierc-modal").waitFor({ state: "visible", timeout: 5_000 });
+  await frame.waitForFunction(
+    () => {
+      const localCount = document.querySelectorAll("#tierc-packs-list .tierc-pack-card").length;
+      const commText = document.getElementById("tierc-community-list")?.textContent || "";
+      return localCount === 0 && commText.includes("z14") && commText.includes("Loaded");
+    },
+    null,
+    { timeout: 30_000 }
+  );
+  console.log("[e2e-basemap] Build #91: Community Street tile auto-discovered & loaded from Freenet with 0 local packs and NO #pack= link!");
+
+  // Endorse the community tile (16-bit anonymous 72h PoW vote) -> verify ▲ 1 appears from live StreetIndexContract!
+  await frame.locator("button[data-comm-endorse]").first().click();
+  await frame.locator("#app-dialog-modal").waitFor({ state: "visible", timeout: 10_000 });
+  await frame.locator("#btn-app-dialog-ok").click();
+  await frame.waitForFunction(
+    () => (document.getElementById("tierc-community-list")?.textContent || "").includes("▲ 1"),
+    null,
+    { timeout: 45_000 }
+  );
+  await frame.locator("#btn-tierc-close").click();
+  console.log("[e2e-basemap] Build #91: Anonymous 72h PoW Endorse vote (▲ 1) merged on live Freenet StreetIndexContract!");
+
   if (externalUrls.length > 0) {
     throw new Error(`Zero-CDN violated! External URLs: ${externalUrls.join(", ")}`);
   }

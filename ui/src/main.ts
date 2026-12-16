@@ -54,6 +54,11 @@ import {
 } from "./geo/placeSearch";
 import { renderMapShareCardPng } from "./ui/mapCardExport";
 import { BasemapTileManager } from "./map/basemapTileLoader";
+import {
+  CommunityStreetManager,
+  sliceFeaturesToCanonicalStreetTiles,
+  slippyTilesInBounds,
+} from "./map/communityStreets";
 import { buildStandalonePackBuilderHtml } from "./map/tierCBuilderHtml";
 import {
   buildOverpassTurboUrl,
@@ -3327,25 +3332,350 @@ async function bootstrap(): Promise<void> {
   const tierCPacksListEl = document.getElementById("tierc-packs-list") as HTMLElement | null;
   const tierCFileInput = document.getElementById("tierc-file-input") as HTMLInputElement | null;
   const tierCFreenetCidInput = document.getElementById("tierc-freenet-cid") as HTMLInputElement | null;
+  const tierCCommunityAutoEl = document.getElementById("tierc-community-auto") as HTMLInputElement | null;
+  const tierCCommunityListEl = document.getElementById("tierc-community-list") as HTMLElement | null;
+  const btnTierCCommunityRefresh = document.getElementById("btn-tierc-community-refresh") as HTMLButtonElement | null;
+
+  const COMMUNITY_STREETS_PREFS_KEY = "geolattice:communityStreets:v1";
+  let renderCommunityStreetsList = (): void => {};
+  const communityStreets = new CommunityStreetManager(() => {
+    map.render();
+    updateTierCOpenButtonState();
+    renderCommunityStreetsList();
+  });
+  map.setCommunityStreetManager(communityStreets);
+
+  function loadCommunityStreetPrefs(): void {
+    try {
+      if (!isLocalStorageWritable()) return;
+      const raw = window.localStorage.getItem(COMMUNITY_STREETS_PREFS_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as { enabled?: boolean; blockedPublishers?: string[] };
+      if (typeof parsed.enabled === "boolean") {
+        communityStreets.setEnabled(parsed.enabled);
+      }
+      if (Array.isArray(parsed.blockedPublishers)) {
+        communityStreets.setBlockedPublishers(parsed.blockedPublishers.filter((x) => typeof x === "string"));
+      }
+    } catch {
+      // ignore corrupted local preferences
+    }
+  }
+  function saveCommunityStreetPrefs(): void {
+    try {
+      if (!isLocalStorageWritable()) return;
+      window.localStorage.setItem(
+        COMMUNITY_STREETS_PREFS_KEY,
+        JSON.stringify({
+          enabled: communityStreets.isEnabled(),
+          blockedPublishers: communityStreets.getBlockedPublishers(),
+        })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+  loadCommunityStreetPrefs();
+  if (tierCCommunityAutoEl) {
+    tierCCommunityAutoEl.checked = communityStreets.isEnabled();
+  }
 
   let renderTierCPacksList = (): void => {};
+  function updateTierCOpenButtonState(): void {
+    if (!btnTierCOpen) return;
+    const activeCount = tierCPacks.activeEnabledCount();
+    const commCount = communityStreets.loadedTileCount();
+    btnTierCOpen.classList.toggle("hd-active", activeCount > 0 || commCount > 0);
+    if (activeCount > 0 || commCount > 0) {
+      btnTierCOpen.title = `City Street Packs (Tier C): ${activeCount} local pack(s), ${commCount} community P2P tile(s) cached`;
+    } else {
+      btnTierCOpen.title =
+        "City Street Packs (Tier C — Community P2P Street Lattice & local .glpack / OSM packs)";
+    }
+  }
   const tierCPacks = new TierCPackManager({
     onUpdate: () => {
       map.render();
-      const activeCount = tierCPacks.activeEnabledCount();
-      if (btnTierCOpen) {
-        btnTierCOpen.classList.toggle("hd-active", activeCount > 0);
-        btnTierCOpen.title =
-          activeCount > 0
-            ? `City Street Packs (Tier C): ${activeCount} pack(s) active at z >= 11`
-            : "City Street Packs (Tier C — urban streets, names & transit from local .glpack / OSM or Freenet)";
-      }
+      updateTierCOpenButtonState();
       renderTierCPacksList();
+      renderCommunityStreetsList();
     },
   });
   map.setTierCManager(tierCPacks);
   tierCPacksRef = tierCPacks;
   void tierCPacks.initFromIndexedDb();
+
+  async function refreshCommunityStreetsForViewport(forceBypassCache = false): Promise<void> {
+    if (!freenetWs?.connected || !communityStreets.isEnabled()) {
+      renderCommunityStreetsList();
+      return;
+    }
+    const vp = map.getViewport();
+    const b = map.getVisibleBounds(0.02);
+    if (forceBypassCache) {
+      freenetWs.clearPublicChunkNegativeCache();
+      communityStreets.clearNegativeCaches();
+      const z10Cells = slippyTilesInBounds(b.minLon, b.minLat, b.maxLon, b.maxLat, 10, 4);
+      await Promise.all(
+        z10Cells.map(async (z10) => {
+          const idx = await freenetWs!.fetchStreetIndex(z10.x, z10.y, liveNowTs(), 7_000, true);
+          if (idx) communityStreets.ingestIndex(idx);
+        })
+      );
+    }
+    await communityStreets.refreshViewportNow(
+      b.minLon,
+      b.minLat,
+      b.maxLon,
+      b.maxLat,
+      Math.max(vp.zoom, 13),
+      tierCPacks.getEnabledPackBounds()
+    );
+    renderCommunityStreetsList();
+  }
+
+  renderCommunityStreetsList = (): void => {
+    if (!tierCCommunityListEl) return;
+    const vp = map.getViewport();
+    const b = map.getVisibleBounds(0.02);
+    const localBounds = tierCPacks.getEnabledPackBounds();
+    const summary = communityStreets.getTilesInViewportSummary(
+      b.minLon,
+      b.minLat,
+      b.maxLon,
+      b.maxLat,
+      localBounds
+    );
+    const blocked = communityStreets.getBlockedPublishers();
+    const blockedHtml =
+      blocked.length > 0
+        ? `<div class="muted" style="font-size:10.5px;padding:4px 6px;display:flex;flex-wrap:wrap;align-items:center;gap:5px;">
+            <span>Blocked publishers (${blocked.length}):</span>
+            ${blocked
+              .map(
+                (pk) =>
+                  `<button type="button" data-comm-unblock="${pk}" style="font-size:10px;padding:2px 6px;">Unblock pk:${pk.slice(0, 8)}…</button>`
+              )
+              .join("")}
+          </div>`
+        : "";
+
+    if (summary.length === 0) {
+      const hint = !communityStreets.isEnabled()
+        ? "Community auto-load is OFF. Enable Auto-load above to discover shared streets from Freenet."
+        : !freenetWs?.connected
+          ? "Connect to your Freenet node to discover Community Street tiles in this area."
+          : vp.zoom < 11
+            ? `Current zoom z${vp.zoom.toFixed(1)} is below z11. Zoom into a city or click ↻ Refresh Here to check z10 community street indices.`
+            : "No Community Street tiles found in this viewport yet. Download an area below, import it, and tap 🌐 Contribute P2P to share canonical z14/z12 cells!";
+      tierCCommunityListEl.innerHTML = `${blockedHtml}<div class="muted" style="font-size:11px;padding:6px;">${hint}</div>`;
+    } else {
+      const cardsHtml = summary
+        .map((t) => {
+          const entry = t.activeEntry;
+          const statusPill = t.coveredByLocalPack
+            ? `<span class="pill" style="font-size:10px;">Local pack active</span>`
+            : t.loaded
+              ? `<span class="pill ok" style="font-size:10px;">Loaded</span>`
+              : entry
+                ? `<span class="pill warn" style="font-size:10px;">Syncing…</span>`
+                : `<span class="pill" style="font-size:10px;">Blocked</span>`;
+          if (!entry) {
+            return `<div class="tierc-pack-card" data-comm-tile="${t.tileKey}">
+              <div class="tierc-pack-head">
+                <strong style="font-size:11.5px;">z${t.zoom} (${t.x}, ${t.y})</strong>
+                ${statusPill}
+              </div>
+              <div class="mono" style="font-size:10px;color:var(--muted);">All ${t.allEntries.length} version(s) hidden by local publisher blocklist.</div>
+            </div>`;
+          }
+          const dateStr = new Date(entry.created_day * 86_400_000).toISOString().slice(0, 10);
+          const kb = Math.max(1, Math.round(entry.size_bytes / 1024));
+          const activeIdx = Math.max(
+            0,
+            t.allEntries.findIndex(
+              (e) => e.chunk_blake3_hex.toLowerCase() === entry.chunk_blake3_hex.toLowerCase()
+            )
+          );
+          const protBadge = entry.is_protected
+            ? ` <span class="pill ok" style="font-size:9.5px;">22b+</span>`
+            : "";
+          return `<div class="tierc-pack-card" data-comm-tile="${t.tileKey}">
+            <div class="tierc-pack-head">
+              <strong style="font-size:11.5px;">z${t.zoom} (${t.x}, ${t.y})${protBadge}</strong>
+              ${statusPill}
+            </div>
+            <div class="mono" style="font-size:10px;color:var(--muted);">
+              ${entry.road_count} roads · ${kb} KB · ${dateStr} · pk:${entry.publisher_pk_hex.slice(0, 10)}… · ▲ ${entry.endorse_count} · ⚠ ${entry.contest_count}
+            </div>
+            <div class="tierc-pack-actions">
+              <button type="button" data-comm-endorse="${t.tileKey}" data-z10x="${t.z10_x}" data-z10y="${t.z10_y}" data-zoom="${t.zoom}" data-x="${t.x}" data-y="${t.y}" data-hash="${entry.chunk_blake3_hex}">▲ Good</button>
+              <button type="button" data-comm-contest="${t.tileKey}" data-z10x="${t.z10_x}" data-z10y="${t.z10_y}" data-zoom="${t.zoom}" data-x="${t.x}" data-y="${t.y}" data-hash="${entry.chunk_blake3_hex}">⚠ Flag</button>
+              ${
+                t.allEntries.length > 1
+                  ? `<button type="button" data-comm-switch="${t.tileKey}" data-next-idx="${(activeIdx + 1) % t.allEntries.length}">Switch (${activeIdx + 1}/${t.allEntries.length})</button>`
+                  : ""
+              }
+              <button type="button" data-comm-block="${entry.publisher_pk_hex}" style="color:var(--rose);">Block pk</button>
+            </div>
+          </div>`;
+        })
+        .join("");
+      tierCCommunityListEl.innerHTML = blockedHtml + cardsHtml;
+    }
+
+    tierCCommunityListEl.querySelectorAll<HTMLButtonElement>("button[data-comm-unblock]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const pk = b.dataset.commUnblock;
+        if (!pk) return;
+        communityStreets.unblockPublisher(pk);
+        saveCommunityStreetPrefs();
+        void refreshCommunityStreetsForViewport(false);
+        if (tierCStatusEl) tierCStatusEl.textContent = `✓ Unblocked publisher pk:${pk.slice(0, 10)}….`;
+      });
+    });
+
+    const wireVoteButton = (b: HTMLButtonElement, kind: 1 | 2) => {
+      b.addEventListener("click", async () => {
+        if (!freenetWs?.connected) {
+          if (tierCStatusEl) tierCStatusEl.textContent = "Connect to your Freenet node first to vote on Community Street tiles.";
+          return;
+        }
+        const z10X = Number(b.dataset.z10x);
+        const z10Y = Number(b.dataset.z10y);
+        const zoom = Number(b.dataset.zoom);
+        const x = Number(b.dataset.x);
+        const y = Number(b.dataset.y);
+        const hash = b.dataset.hash ?? "";
+        if (!hash) return;
+        const ok = await openAppConfirm({
+          title: kind === 1 ? "▲ Endorse Community Street Tile?" : "⚠ Flag Community Street Tile?",
+          message:
+            kind === 1
+              ? "Publish an anonymous 72h Proof-of-Work endorsement so peers prefer this street tile version."
+              : "Publish an anonymous 72h Proof-of-Work warning if this tile has bad/missing roads or spam.",
+          details: [
+            { label: "Cell", value: `z${zoom} (${x}, ${y}) · macro z10 (${z10X}, ${z10Y})` },
+            { label: "Chunk", value: `${hash.slice(0, 16)}…` },
+            { label: "Privacy", value: "Anonymous 72h rotating tag + 16-bit BLAKE3 PoW (no public key exposed)" },
+          ],
+          note: "Non-destructive: votes only affect client-side ranking and never delete any contributor's tile.",
+          confirmLabel: kind === 1 ? "▲ Endorse Tile" : "⚠ Flag Tile",
+          danger: kind === 2,
+        });
+        if (!ok) return;
+        b.disabled = true;
+        try {
+          if (tierCStatusEl) {
+            tierCStatusEl.textContent = `Solving 16-bit PoW & publishing ${kind === 1 ? "Endorse" : "Flag"} vote for z${zoom}/${x}/${y}…`;
+          }
+          await freenetWs.publishStreetTileVote({
+            z10X,
+            z10Y,
+            zoom,
+            x,
+            y,
+            chunkBlake3Hex: hash,
+            kind,
+            nowTs: liveNowTs(),
+          });
+          const refreshed = await freenetWs.fetchStreetIndex(z10X, z10Y, liveNowTs(), 7_000, true);
+          if (refreshed) communityStreets.ingestIndex(refreshed);
+          if (tierCStatusEl) {
+            tierCStatusEl.textContent = `✓ Published ${kind === 1 ? "▲ Good" : "⚠ Flag"} vote for z${zoom} (${x}, ${y})!`;
+          }
+        } catch (err) {
+          if (tierCStatusEl) tierCStatusEl.textContent = `Vote error: ${(err as Error).message}`;
+        } finally {
+          b.disabled = false;
+        }
+      });
+    };
+    tierCCommunityListEl.querySelectorAll<HTMLButtonElement>("button[data-comm-endorse]").forEach((b) => wireVoteButton(b, 1));
+    tierCCommunityListEl.querySelectorAll<HTMLButtonElement>("button[data-comm-contest]").forEach((b) => wireVoteButton(b, 2));
+
+    tierCCommunityListEl.querySelectorAll<HTMLButtonElement>("button[data-comm-switch]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const tileKey = b.dataset.commSwitch;
+        const nextIdx = Number(b.dataset.nextIdx ?? "0");
+        if (!tileKey) return;
+        const hit = summary.find((s) => s.tileKey === tileKey);
+        const nextEntry = hit?.allEntries[nextIdx];
+        if (!nextEntry) return;
+        communityStreets.setPreferredVersion(tileKey, nextEntry.chunk_blake3_hex);
+        void refreshCommunityStreetsForViewport(false);
+        if (tierCStatusEl) {
+          tierCStatusEl.textContent = `Switched z${hit.zoom} (${hit.x}, ${hit.y}) to version by pk:${nextEntry.publisher_pk_hex.slice(0, 10)}….`;
+        }
+      });
+    });
+
+    tierCCommunityListEl.querySelectorAll<HTMLButtonElement>("button[data-comm-block]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const pk = b.dataset.commBlock;
+        if (!pk) return;
+        const ok = await openAppConfirm({
+          title: "Block Community Street Publisher Locally?",
+          message: `Hide all Community Street tiles signed by pk:${pk.slice(0, 14)}… on your device.`,
+          details: [
+            { label: "Scope", value: "Local device only — never censors anything on Freenet" },
+            { label: "Reversible", value: "You can unblock this publisher anytime from this list" },
+          ],
+          confirmLabel: "Block Publisher",
+          danger: true,
+        });
+        if (!ok) return;
+        communityStreets.blockPublisher(pk);
+        saveCommunityStreetPrefs();
+        void refreshCommunityStreetsForViewport(false);
+        if (tierCStatusEl) tierCStatusEl.textContent = `✓ Blocked publisher pk:${pk.slice(0, 10)}… locally.`;
+      });
+    });
+  };
+
+  tierCCommunityAutoEl?.addEventListener("change", () => {
+    const on = tierCCommunityAutoEl.checked;
+    communityStreets.setEnabled(on);
+    saveCommunityStreetPrefs();
+    if (on) {
+      freenetWs?.clearPublicChunkNegativeCache();
+      communityStreets.clearNegativeCaches();
+      void refreshCommunityStreetsForViewport(false);
+    }
+    if (tierCStatusEl) {
+      tierCStatusEl.textContent = on
+        ? "✓ Community Street Lattice auto-load ON (shared z14/z12 tiles load automatically as you zoom in)."
+        : "Community Street Lattice auto-load OFF (only local/subscribed street packs will render).";
+    }
+  });
+
+  btnTierCCommunityRefresh?.addEventListener("click", async () => {
+    if (!freenetWs?.connected) {
+      if (tierCStatusEl) tierCStatusEl.textContent = "Connect to your Freenet node first to refresh Community Street tiles.";
+      return;
+    }
+    btnTierCCommunityRefresh.disabled = true;
+    try {
+      if (tierCStatusEl) tierCStatusEl.textContent = "Checking Freenet StreetIndexContract for this viewport…";
+      await refreshCommunityStreetsForViewport(true);
+      const b = map.getVisibleBounds(0.02);
+      const count = communityStreets.getTilesInViewportSummary(
+        b.minLon,
+        b.minLat,
+        b.maxLon,
+        b.maxLat,
+        tierCPacks.getEnabledPackBounds()
+      ).length;
+      if (tierCStatusEl) {
+        tierCStatusEl.textContent =
+          count > 0
+            ? `✓ Found ${count} Community Street tile(s) in this viewport!`
+            : "Checked Freenet — no Community Street tiles published in this area yet.";
+      }
+    } finally {
+      btnTierCCommunityRefresh.disabled = false;
+    }
+  });
 
   renderTierCPacksList = (): void => {
     if (!tierCPacksListEl) return;
@@ -3384,6 +3714,7 @@ async function bootstrap(): Promise<void> {
                 ? `<button type="button" class="primary" data-tierc-share="${m.id}">Share #pack &amp; QR</button>`
                 : `<button type="button" class="primary" data-tierc-publish="${m.id}">Publish to Freenet</button>`
             }
+            <button type="button" data-tierc-contribute="${m.id}" title="Slice into canonical z14/z12 grid cells and contribute to Freenet Community Street Lattice">🌐 Contribute P2P</button>
             <button type="button" data-tierc-delete="${m.id}" style="color:var(--rose);">Delete</button>
           </div>
         </div>`;
@@ -3550,6 +3881,103 @@ async function bootstrap(): Promise<void> {
         }
       });
     });
+    tierCPacksListEl.querySelectorAll<HTMLButtonElement>("button[data-tierc-contribute]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const pid = b.dataset.tiercContribute;
+        if (!pid) return;
+        if (!freenetWs?.connected || !freenetWs.delegateReady || !freenetWs.identityPublicKeyHex) {
+          if (tierCStatusEl) {
+            tierCStatusEl.textContent =
+              "Connect to your live Freenet node (verified user-delegate) first to contribute Community Street tiles.";
+          }
+          return;
+        }
+        const packRec = tierCPacks.getPack(pid);
+        if (!packRec) {
+          if (tierCStatusEl) tierCStatusEl.textContent = "Pack not found in workspace.";
+          return;
+        }
+        b.disabled = true;
+        try {
+          if (tierCStatusEl) {
+            tierCStatusEl.textContent = `Slicing "${packRec.manifest.name}" onto canonical z14/z12 Slippy grid…`;
+          }
+          const extracted = await tierCPacks.extractPackDecodedFeatures(pid);
+          const sliced = await sliceFeaturesToCanonicalStreetTiles({
+            sourceBounds: extracted.bounds,
+            polys: extracted.polys,
+            lines: extracted.lines,
+            pois: extracted.pois,
+          });
+          if (sliced.candidates.length === 0) {
+            if (tierCStatusEl) {
+              tierCStatusEl.textContent = `No complete canonical z14/z12 street cells found in "${packRec.manifest.name}" (skipped ${sliced.skippedBorderCells} partial border cell(s), ${sliced.skippedEmptyCells} empty). Tip: download with a canonical grid preset above!`;
+            }
+            return;
+          }
+          const totalRoads = sliced.candidates.reduce((acc, c) => acc + c.roadCount, 0);
+          const totalKb = Math.max(
+            1,
+            Math.round(sliced.candidates.reduce((acc, c) => acc + c.sizeBytes, 0) / 1024)
+          );
+          const zoomLabel = sliced.candidates[0].zoom === 14 ? "z14 full streets" : "z12 major arteries";
+          const okContrib = await openAppConfirm({
+            title: "🌐 Contribute Canonical Street Tiles to Freenet?",
+            message:
+              "Publish verified canonical street tiles into the ownerless Community Street Lattice so other GeoLattice users auto-load streets when zooming into this area.",
+            details: [
+              { label: "Source pack", value: packRec.manifest.name },
+              {
+                label: "Canonical cells",
+                value: `${sliced.candidates.length} cell(s) (${zoomLabel}) · skipped ${sliced.skippedBorderCells} partial border, ${sliced.skippedEmptyCells} empty`,
+              },
+              { label: "Content", value: `${totalRoads} roads · ~${totalKb} KB total (<= 384 KiB/cell)` },
+              {
+                label: "Proof-of-Work",
+                value: `18-bit BLAKE3 PoW per cell · signed by pk:${freenetWs.identityPublicKeyHex.slice(0, 12)}…`,
+              },
+            ],
+            note: "Public & permanent on Freenet P2P. Other users automatically discover these streets at z >= 11 without needing a #pack= link, and can endorse/flag or switch versions locally.",
+            confirmLabel: `🌐 Contribute ${sliced.candidates.length} Cell(s)`,
+          });
+          if (!okContrib) {
+            if (tierCStatusEl) tierCStatusEl.textContent = "Community street contribution cancelled.";
+            return;
+          }
+          const affectedZ10 = new Set<string>();
+          let publishedCount = 0;
+          for (let i = 0; i < sliced.candidates.length; i++) {
+            const cand = sliced.candidates[i];
+            await freenetWs.publishStreetTileEntry(cand, liveNowTs(), {
+              onProgress: (msg) => {
+                if (tierCStatusEl) {
+                  tierCStatusEl.textContent = `[${i + 1}/${sliced.candidates.length}] ${msg}`;
+                }
+              },
+            });
+            affectedZ10.add(`${cand.z10_x}_${cand.z10_y}`);
+            publishedCount++;
+          }
+          for (const z10Key of affectedZ10) {
+            const [zx, zy] = z10Key.split("_").map(Number);
+            const idx = await freenetWs.fetchStreetIndex(zx, zy, liveNowTs(), 8_000, true);
+            if (idx) communityStreets.ingestIndex(idx);
+          }
+          renderCommunityStreetsList();
+          if (tierCStatusEl) {
+            tierCStatusEl.textContent = `✓ Contributed ${publishedCount} canonical ${zoomLabel} tile(s) (${totalRoads} roads, ~${totalKb} KB) to Freenet Community Street Lattice!`;
+          }
+          showMapActionToast({
+            live: true,
+            text: `🌐 Contributed ${publishedCount} community street tile(s) to Freenet`,
+          });
+        } catch (err) {
+          if (tierCStatusEl) tierCStatusEl.textContent = `Contribute error: ${(err as Error).message}`;
+        } finally {
+          b.disabled = false;
+        }
+      });
+    });
     tierCPacksListEl.querySelectorAll<HTMLButtonElement>("button[data-tierc-delete]").forEach((b) => {
       b.addEventListener("click", async () => {
         const pid = b.dataset.tiercDelete;
@@ -3575,6 +4003,7 @@ async function bootstrap(): Promise<void> {
       map.getWorldMap(),
       basemapTiles.getGlobalSearchEntries()
     );
+    let gridLabel = `±${radiusKm} km`;
     if (tierCTurboLinkEl) {
       const turbo = buildOverpassTurboUrl({
         lat: vp.centerLat,
@@ -3582,9 +4011,10 @@ async function bootstrap(): Promise<void> {
         radiusKm,
       });
       tierCTurboLinkEl.href = turbo.url;
+      gridLabel = turbo.gridLabel;
     }
     if (tierCDirectHintEl) {
-      tierCDirectHintEl.textContent = `Target area: ${nearestCity} (${vp.centerLat.toFixed(4)}, ${vp.centerLon.toFixed(4)}) · ±${radiusKm} km`;
+      tierCDirectHintEl.textContent = `Target area: ${nearestCity} (${vp.centerLat.toFixed(4)}, ${vp.centerLon.toFixed(4)}) · ${gridLabel}`;
     }
     if (tierCRadiusInfoEl) {
       tierCRadiusInfoEl.textContent = describeTierCRadiusDetail(radiusKm);
@@ -3595,8 +4025,12 @@ async function bootstrap(): Promise<void> {
 
   btnTierCOpen?.addEventListener("click", () => {
     renderTierCPacksList();
+    renderCommunityStreetsList();
     refreshTierCDirectDownloadLink();
     if (tierCModal) tierCModal.style.display = "flex";
+    if (freenetWs?.connected && communityStreets.isEnabled()) {
+      void refreshCommunityStreetsForViewport(false);
+    }
   });
   document.getElementById("btn-tierc-close")?.addEventListener("click", () => {
     if (tierCModal) tierCModal.style.display = "none";
@@ -3748,8 +4182,10 @@ async function bootstrap(): Promise<void> {
     const nextOn = !basemapTiles.isEnabled();
     if (nextOn) {
       freenetWs?.clearPublicChunkNegativeCache();
+      communityStreets.clearNegativeCaches();
     }
     basemapTiles.setEnabled(nextOn);
+    communityStreets.setHdMasterEnabled(nextOn);
     const st = basemapTiles.getStatus();
     if (nextOn) {
       const detail =
@@ -8815,6 +9251,14 @@ async function bootstrap(): Promise<void> {
         }
         return freenetWs.fetchImmutablePublicChunk(blake3Hex, contractId, 20_000, true);
       });
+      communityStreets.setFetchers(
+        (z10x, z10y) =>
+          freenetWs ? freenetWs.fetchStreetIndex(z10x, z10y, liveNowTs(), 6_000) : Promise.resolve(null),
+        (blake3Hex, contractId) =>
+          freenetWs
+            ? freenetWs.fetchImmutablePublicChunk(blake3Hex, contractId, 12_000, true)
+            : Promise.resolve(null)
+      );
       if (restoredTierCPacks.length > 0 || tierCPacks.listPendingRefs().length > 0) {
         void tierCPacks.restoreWorkspaceRefs(restoredTierCPacks);
       }
@@ -9285,6 +9729,13 @@ async function bootstrap(): Promise<void> {
       clearMediaPreviewCache();
       clearPersistedWorkspace();
       await tierCPacks.clearAllPacks();
+      communityStreets.resetPreferences();
+      try {
+        if (isLocalStorageWritable()) window.localStorage.removeItem(COMMUNITY_STREETS_PREFS_KEY);
+      } catch {
+        // ignore
+      }
+      if (tierCCommunityAutoEl) tierCCommunityAutoEl.checked = true;
       const newPk = await rotateIdentityToFreshKey();
       reports.length = 0;
       hiddenLayerIds.clear();

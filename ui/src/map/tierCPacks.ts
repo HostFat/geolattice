@@ -22,6 +22,7 @@ import {
   GlVectorTile,
   maybeGunzip,
 } from "./glmapLoader";
+import { computeCanonicalGridBbox, TileGeoBounds } from "./communityStreets";
 
 export const TIER_C_MIN_ZOOM = 11.0;
 export const TIER_C_MAX_CHUNK_BYTES = 384 * 1024; // 384 KiB safe Freenet MediaChunkContract ceiling
@@ -664,7 +665,7 @@ export async function exportGlPackFile(
 // Overpass Turbo Pre-Filled URL & Pure OSM XML Parser
 // ============================================================================
 
-function computeOverpassBbox(lat: number, lon: number, radiusKm: number): {
+export function computeOverpassBbox(lat: number, lon: number, radiusKm: number): {
   south: number;
   west: number;
   north: number;
@@ -685,12 +686,12 @@ function computeOverpassBbox(lat: number, lon: number, radiusKm: number): {
 
 export function describeTierCRadiusDetail(radiusKm: number): string {
   if (radiusKm <= 2) {
-    return "Includes ALL streets (motorways down to residential), parks, water, rail/metro & stations (~0.5–3 MB even in dense megacities).";
+    return "Grid-aligned 1× z14 cell (~2 km) — ALL streets (motorways down to residential), parks, water, rail/metro & stations. Ideal for megacities & 100% clean P2P sharing.";
   }
   if (radiusKm <= 5) {
-    return "Includes main, secondary & tertiary roads, parks, rivers & transit (omits residential side streets to stay fast on phones).";
+    return "Grid-aligned 2×2 z14 cells (= 1× z13, ~4 km) — primary, secondary & tertiary streets, parks, rivers & transit (drops tiny alleys for megacity speed). Splits cleanly into 4 canonical P2P cells.";
   }
-  return "Includes major arteries only (motorway, trunk, primary, secondary), metro/tram, rivers & stations (keeps 256 km² megacities under ~5 MB). Tip: combine with ±1.5 km packs for full neighborhood streets.";
+  return "Grid-aligned 1× z12 cell (~9 km) — major arteries (motorway, trunk, primary, secondary), metro/tram, rivers & stations. Ideal for wide city corridors.";
 }
 
 function buildOverpassQueryBody(
@@ -756,14 +757,26 @@ export function buildOverpassTurboUrl(opts: {
   lat: number;
   lon: number;
   radiusKm: number;
-}): { url: string; bbox: { south: number; west: number; north: number; east: number } } {
-  const bbox = computeOverpassBbox(opts.lat, opts.lon, opts.radiusKm);
+}): {
+  url: string;
+  bbox: { south: number; west: number; north: number; east: number };
+  gridLabel: string;
+  cellCount: number;
+} {
+  const grid = computeCanonicalGridBbox(opts.lat, opts.lon, opts.radiusKm);
+  const bbox = { south: grid.south, west: grid.west, north: grid.north, east: grid.east };
+  // Preserve radius-based street hierarchy so mobile Overpass Turbo never freezes on dense megacities:
+  //   <= 2 km (1× z14): ALL streets incl. residential + parks + water + transit
+  //   <= 5 km (2×2 z14 = z13): primary..tertiary + parks + rivers + transit (drops residential)
+  //   >  5 km (1× z12): major arteries (motorway..secondary) + metro/tram + rivers + stations
   const query = buildOverpassQueryBody(bbox, "json", opts.radiusKm);
   const zoom = opts.radiusKm <= 2 ? 14 : opts.radiusKm <= 5 ? 13 : 12;
   const proto = ["ht", "tps://"].join("");
-  const center = `${opts.lat.toFixed(4)};${opts.lon.toFixed(4)};${zoom}`;
+  const cLat = (bbox.south + bbox.north) / 2;
+  const cLon = (bbox.west + bbox.east) / 2;
+  const center = `${cLat.toFixed(4)};${cLon.toFixed(4)};${zoom}`;
   const url = `${proto}overpass-turbo.eu/?Q=${encodeURIComponent(query)}&C=${encodeURIComponent(center)}&R`;
-  return { url, bbox };
+  return { url, bbox, gridLabel: grid.gridLabel, cellCount: grid.cellCount };
 }
 
 function decodeXmlEntities(s: string): string {
@@ -1599,6 +1612,55 @@ export class TierCPackManager {
       enabled: opts?.enabled ?? true,
     });
     return rec;
+  }
+
+  /** Bounding boxes of all enabled local/explicit packs (used by CommunityStreetManager to avoid double-drawing). */
+  getEnabledPackBounds(): TileGeoBounds[] {
+    const out: TileGeoBounds[] = [];
+    for (const rec of this.packs.values()) {
+      if (!rec.enabled) continue;
+      const m = rec.manifest;
+      out.push({ minLon: m.minLon, minLat: m.minLat, maxLon: m.maxLon, maxLat: m.maxLat });
+    }
+    return out;
+  }
+
+  /** Extract all decoded vector features of an installed pack so they can be sliced into canonical P2P cells. */
+  async extractPackDecodedFeatures(packId: string): Promise<{
+    bounds: TileGeoBounds;
+    polys: GlTilePoly[];
+    lines: GlTileLine[];
+    pois: GlTilePoi[];
+  }> {
+    const rec = this.packs.get(packId);
+    if (!rec) throw new Error("Pack not found");
+    const polys: GlTilePoly[] = [];
+    const lines: GlTileLine[] = [];
+    const pois: GlTilePoi[] = [];
+    for (const t of rec.manifest.tiles) {
+      let decoded = this.decodedTiles.get(t.id);
+      if (!decoded) {
+        let raw: Uint8Array | null = this.memRawTiles.get(t.id) ?? (await idbGetTile(t.id));
+        if (!raw && t.contractId && this.fetcher) {
+          raw = (await this.fetcher(t.blake3Hex ?? null, t.contractId)) ?? null;
+        }
+        if (!raw) continue;
+        const unzipped = await maybeGunzip(raw);
+        decoded = await decodeGlVectorTile(t.id, unzipped);
+        this.setDecodedTileLru(t.id, decoded);
+      }
+      if (!decoded) continue;
+      polys.push(...decoded.polys);
+      lines.push(...decoded.lines);
+      pois.push(...decoded.pois);
+    }
+    const m = rec.manifest;
+    return {
+      bounds: { minLon: m.minLon, minLat: m.minLat, maxLon: m.maxLon, maxLat: m.maxLat },
+      polys,
+      lines,
+      pois,
+    };
   }
 
   /** Return all loaded Tier C urban street tiles intersecting viewport at `zoom >= 11.0`, prefetching missing tiles. */

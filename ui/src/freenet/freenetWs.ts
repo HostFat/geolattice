@@ -434,7 +434,7 @@ export class FreenetWsClient {
 
   public clearPublicChunkNegativeCache(): void {
     for (const k of Array.from(this.notFoundCache.keys())) {
-      if (k.startsWith("pub:")) this.notFoundCache.delete(k);
+      if (k.startsWith("pub:") || k.startsWith("streetIdx:")) this.notFoundCache.delete(k);
     }
   }
 
@@ -3922,6 +3922,279 @@ export class FreenetWsClient {
       );
     }
     return result;
+  }
+
+  // =========================================================================
+  // Community Street Lattice (Tier C P2P Auto-Discovery via StreetIndexContract v0.1)
+  // =========================================================================
+
+  /**
+   * Fetch live `StreetIndexContract` for a `z10` macro-cell (`~28-39 km`) on the dedicated background
+   * read-only WebSocket (`publicChunkChain`) so panning/auto-discovery NEVER blocks main RPC writes.
+   */
+  async fetchStreetIndex(
+    z10X: number,
+    z10Y: number,
+    nowTs: number,
+    timeoutMs = 3_500,
+    bypassNegativeCache = false
+  ): Promise<{
+    z10_x: number;
+    z10_y: number;
+    tiles: Array<{
+      zoom: number;
+      x: number;
+      y: number;
+      entries: Array<{
+        zoom: number;
+        x: number;
+        y: number;
+        chunk_blake3_hex: string;
+        chunk_contract_id: string;
+        publisher_pk_hex: string;
+        created_day: number;
+        road_count: number;
+        size_bytes: number;
+        detail_level: number;
+        pow_bits: number;
+        is_protected: boolean;
+        endorse_count: number;
+        contest_count: number;
+        weighted_votes: number;
+      }>;
+    }>;
+    vote_count: number;
+  } | null> {
+    if (!this.connected) return null;
+    const negKey = `streetIdx:${z10X}_${z10Y}`;
+    if (!bypassNegativeCache && this.isCachedNotFound(negKey)) {
+      return null;
+    }
+    const codeHash = EXPECTED_CONTRACT_HASHES["street-index"];
+    if (!codeHash) return null;
+    const derived = this.wasm.deriveStreetIndexContract({
+      codeHashHex: codeHash,
+      z10X,
+      z10Y,
+    });
+    const cid = derived.contract_id;
+    const fetchOnce = async (): Promise<{ stateHex: string | null; notFound: boolean }> => {
+      const sock = await this.ensurePublicChunkWs(3_500);
+      if (!sock || sock.readyState !== WebSocket.OPEN) {
+        return { stateHex: null, notFound: false };
+      }
+      const req = this.wasm.freenetEncodeGetContract(cid, false);
+      return new Promise((resolve) => {
+        let done = false;
+        const finish = (val: { stateHex: string | null; notFound: boolean }) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          sock.onmessage = null;
+          sock.removeEventListener("close", onDrop);
+          sock.removeEventListener("error", onDrop);
+          resolve(val);
+        };
+        const onDrop = () => finish({ stateHex: null, notFound: false });
+        sock.addEventListener("close", onDrop, { once: true });
+        sock.addEventListener("error", onDrop, { once: true });
+        const timer = setTimeout(() => finish({ stateHex: null, notFound: false }), timeoutMs);
+        sock.onmessage = (ev) => {
+          const buf = ev.data instanceof ArrayBuffer ? new Uint8Array(ev.data) : null;
+          if (!buf) return;
+          try {
+            const decoded = this.wasm.freenetDecodeHostResponse(bytesToHex(buf));
+            if (decoded.kind === "get_response" && decoded.contract_id === cid) {
+              finish({ stateHex: String(decoded.state_hex ?? ""), notFound: false });
+            } else if (decoded.kind === "error") {
+              const msg = String(decoded.message ?? "").toLowerCase();
+              const nf =
+                msg.includes("not found") ||
+                msg.includes("notfound") ||
+                msg.includes("missing") ||
+                msg.includes("get failed") ||
+                msg.includes("failed to get");
+              finish({ stateHex: null, notFound: nf });
+            }
+          } catch {
+            // ignore unrelated frame
+          }
+        };
+        try {
+          sock.send(hexToBytes(req.frame_hex));
+        } catch {
+          finish({ stateHex: null, notFound: false });
+        }
+      });
+    };
+
+    const task = this.publicChunkChain.then(async () => {
+      const res = await fetchOnce();
+      if (!res.stateHex || res.stateHex.length === 0) {
+        if (res.notFound) {
+          this.markNotFound(negKey, 90_000);
+        }
+        return null;
+      }
+      this.clearNotFound(negKey);
+      const nowEpoch72h = Math.floor(nowTs / (72 * 3600));
+      return this.wasm.decodeStreetIndexState(res.stateHex, z10X, z10Y, nowEpoch72h);
+    });
+    this.publicChunkChain = task.then(
+      () => null,
+      () => null
+    );
+    return task;
+  }
+
+  /** Publish one canonical `z14` / `z12` Tier C street tile chunk + signed PoW entry into `StreetIndexContract`. */
+  async publishStreetTileEntry(
+    candidate: {
+      z10_x: number;
+      z10_y: number;
+      zoom: 12 | 14;
+      x: number;
+      y: number;
+      detailLevel: 1 | 2;
+      roadCount: number;
+      payload: Uint8Array;
+    },
+    nowTs: number,
+    opts?: { minPowBits?: number; onProgress?: (msg: string) => void }
+  ): Promise<{
+    indexContractId: string;
+    chunkContractId: string;
+    chunkBlake3Hex: string;
+    powBits: number;
+  }> {
+    if (!this.delegateReady || !this.identityPublicKeyHex) {
+      throw new Error("Connect to live Freenet node with verified user-delegate first.");
+    }
+    await this.connect();
+    opts?.onProgress?.(`Uploading immutable tile z${candidate.zoom}/${candidate.x}/${candidate.y} (${(candidate.payload.length / 1024).toFixed(0)} KB)…`);
+    const chunk = await this.publishImmutablePublicChunk(candidate.payload);
+    const wasmHex = await this.fetchVerifiedContractWasmHex("street-index");
+    const createdDay = Math.max(1, Math.floor(nowTs / 86_400));
+    const prep = this.wasm.buildStreetTileEntryState({
+      z10X: candidate.z10_x,
+      z10Y: candidate.z10_y,
+      zoom: candidate.zoom,
+      x: candidate.x,
+      y: candidate.y,
+      chunkBlake3Hex: chunk.blake3Hex,
+      chunkContractId: chunk.contractId,
+      publisherPkHex: this.identityPublicKeyHex,
+      createdDay,
+      roadCount: candidate.roadCount,
+      sizeBytes: candidate.payload.length,
+      detailLevel: candidate.detailLevel,
+    });
+    const signed = await this.signWithDelegate(prep.signing_payload_hex!);
+    const minBits = Math.max(18, Math.min(24, Math.floor(opts?.minPowBits ?? 18)));
+    opts?.onProgress?.(`Solving ${minBits}-bit BLAKE3 PoW for z${candidate.zoom}/${candidate.x}/${candidate.y}…`);
+    const nonce = await solvePowAsync(this.wasm, prep.pow_challenge_hex!, minBits * 256);
+    const fin = this.wasm.buildStreetTileEntryState({
+      z10X: candidate.z10_x,
+      z10Y: candidate.z10_y,
+      zoom: candidate.zoom,
+      x: candidate.x,
+      y: candidate.y,
+      chunkBlake3Hex: chunk.blake3Hex,
+      chunkContractId: chunk.contractId,
+      publisherPkHex: signed.publicKeyHex,
+      createdDay,
+      roadCount: candidate.roadCount,
+      sizeBytes: candidate.payload.length,
+      detailLevel: candidate.detailLevel,
+      powNonce: nonce,
+      sigHex: signed.signatureHex,
+    });
+    const put = this.wasm.freenetEncodePutContract({
+      wasmHex,
+      paramsHex: fin.params_hex,
+      stateHex: fin.state_hex!,
+      subscribe: false,
+    });
+    opts?.onProgress?.(`Publishing z${candidate.zoom}/${candidate.x}/${candidate.y} to StreetIndexContract…`);
+    await this.sendFrameSerialized(
+      put.frame_hex,
+      (m) => this.isPutAck(m, put.contract_id),
+      `put:street-index:${candidate.z10_x}_${candidate.z10_y}`,
+      30_000,
+      put.contract_id,
+      put.contract_id
+    );
+    this.clearNotFound(`streetIdx:${candidate.z10_x}_${candidate.z10_y}`);
+    return {
+      indexContractId: put.contract_id,
+      chunkContractId: chunk.contractId,
+      chunkBlake3Hex: chunk.blake3Hex,
+      powBits: fin.pow_bits ?? minBits,
+    };
+  }
+
+  /** Publish an anonymous 72h PoW `Endorse` (1) or `Contest` (2) vote on a community street tile. */
+  async publishStreetTileVote(opts: {
+    z10X: number;
+    z10Y: number;
+    zoom: number;
+    x: number;
+    y: number;
+    chunkBlake3Hex: string;
+    kind: 1 | 2;
+    nowTs: number;
+  }): Promise<{ indexContractId: string; powBits: number }> {
+    await this.connect();
+    const wasmHex = await this.fetchVerifiedContractWasmHex("street-index");
+    const epoch72h = Math.max(1, Math.floor(opts.nowTs / (72 * 3600)));
+    const authorIdentity = this.identityPublicKeyHex ?? random32BytesHex();
+    const tagInput = new TextEncoder().encode(
+      `geolattice:street-vote-tag:v1:${epoch72h}:${opts.zoom}:${opts.x}:${opts.y}:${authorIdentity}`
+    );
+    const authorTagHex = this.wasm.blake3Hex(bytesToHex(tagInput)).slice(0, 32);
+    const prep = this.wasm.buildStreetVoteState({
+      z10X: opts.z10X,
+      z10Y: opts.z10Y,
+      epoch72h,
+      zoom: opts.zoom,
+      x: opts.x,
+      y: opts.y,
+      chunkBlake3Hex: opts.chunkBlake3Hex,
+      authorTagHex,
+      kind: opts.kind,
+    });
+    const nonce = await solvePowAsync(this.wasm, prep.pow_challenge_hex!, 16 * 256);
+    const fin = this.wasm.buildStreetVoteState({
+      z10X: opts.z10X,
+      z10Y: opts.z10Y,
+      epoch72h,
+      zoom: opts.zoom,
+      x: opts.x,
+      y: opts.y,
+      chunkBlake3Hex: opts.chunkBlake3Hex,
+      authorTagHex,
+      kind: opts.kind,
+      powNonce: nonce,
+    });
+    const put = this.wasm.freenetEncodePutContract({
+      wasmHex,
+      paramsHex: fin.params_hex,
+      stateHex: fin.state_hex!,
+      subscribe: false,
+    });
+    await this.sendFrameSerialized(
+      put.frame_hex,
+      (m) => this.isPutAck(m, put.contract_id),
+      `put:street-vote:${opts.z10X}_${opts.z10Y}`,
+      30_000,
+      put.contract_id,
+      put.contract_id
+    );
+    this.clearNotFound(`streetIdx:${opts.z10X}_${opts.z10Y}`);
+    return {
+      indexContractId: put.contract_id,
+      powBits: fin.pow_bits ?? 16,
+    };
   }
 
   // =========================================================================

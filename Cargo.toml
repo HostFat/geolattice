@@ -24,6 +24,8 @@ exclude = [
     "contracts/tile-index",
     "contracts/media-manifest",
     "contracts/media-chunk",
+    "contracts/pow-signal",
+    "contracts/street-index",
     "delegates/user-delegate",
     "tools/migration-test",
     "tools/e2e-real-node",

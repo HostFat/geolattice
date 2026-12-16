@@ -453,3 +453,11 @@ stdlib = "0.12.3"
 code_hash = "0ba7d4aa556d7499cfecee51986a72641619fb58f19cfefe774c566b575134da"
 recorded_at = "2026-12-16"
 note = "v0.5.0 — wasm32 checked_add(4) overflow guard in has_geolattice_domain_prefix + clean audit re-key"
+
+[[entry]]
+component = "street-index"
+generation = 1
+stdlib = "0.12.3"
+code_hash = "cdb24693087a9600524711c0806594cac7967d7b61f6540d805b9cec8eef16fb"
+recorded_at = "2026-12-16"
+note = "Build #91 v0.1 baseline — Ownerless CRDT P2P Community Street Lattice index per z10 macro-cell (z14 full streets & z12 arteries, 3-slot eviction + 72h anonymous PoW Endorse/Contest votes)"

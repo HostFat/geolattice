@@ -14,6 +14,7 @@ import { formatArea, formatDistance, haversineMeters, polygonAreaSqMeters } from
 import { CrossLayerMatch } from "../geo/spatialJoin";
 import { aggregateForZoom, CLUSTER_ZOOM_THRESHOLD, MapRenderItem } from "./aggregation";
 import { BasemapTileManager } from "./basemapTileLoader";
+import { CommunityStreetManager } from "./communityStreets";
 import { TierCPackManager } from "./tierCPacks";
 import { OFFLINE_LANDMASSES, REFERENCE_CITIES } from "./basemapData";
 import {
@@ -256,6 +257,7 @@ export class OfflineVectorMap {
   private worldMap: GlWorldMap | null = null;
   private tileManager: BasemapTileManager | null = null;
   private tierCManager: TierCPackManager | null = null;
+  private communityStreetManager: CommunityStreetManager | null = null;
   private hoverCoord: Coord | null = null;
   private draftGeometry: PointGeometry | null = null;
   private layerHubs: LayerHubInput[] = [];
@@ -332,6 +334,11 @@ export class OfflineVectorMap {
 
   setTierCManager(mgr: TierCPackManager | null): void {
     this.tierCManager = mgr;
+    this.render();
+  }
+
+  setCommunityStreetManager(mgr: CommunityStreetManager | null): void {
+    this.communityStreetManager = mgr;
     this.render();
   }
 
@@ -612,7 +619,8 @@ export class OfflineVectorMap {
           this.vp.zoom
         )
       : [];
-    const tierCTiles: GlVectorTile[] = this.tierCManager
+    const localPackBounds = this.tierCManager ? this.tierCManager.getEnabledPackBounds() : [];
+    const localTierCTiles: GlVectorTile[] = this.tierCManager
       ? this.tierCManager.getVisibleTilesAndPrefetch(
           rawMinLon,
           visMinLat,
@@ -621,6 +629,22 @@ export class OfflineVectorMap {
           this.vp.zoom
         )
       : [];
+    const communityTiles: GlVectorTile[] = this.communityStreetManager
+      ? this.communityStreetManager.getVisibleTilesAndPrefetch(
+          rawMinLon,
+          visMinLat,
+          rawMaxLon,
+          visMaxLat,
+          this.vp.zoom,
+          localPackBounds
+        )
+      : [];
+    const tierCTiles: GlVectorTile[] =
+      communityTiles.length > 0 && localTierCTiles.length > 0
+        ? [...communityTiles, ...localTierCTiles]
+        : localTierCTiles.length > 0
+          ? localTierCTiles
+          : communityTiles;
 
     if (this.worldMap) {
       const landFill = this.vp.zoom >= 9 ? "#15253b" : "#182b45";

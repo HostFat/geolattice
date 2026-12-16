@@ -513,6 +513,58 @@ pub enum RpcRequest {
         #[serde(default)]
         verified_btc_anchors: Vec<VerifiedBtcAnchorInput>,
     },
+    /// Deterministically derive `StreetIndexContract v0.1` address for a `z10` macro-cell (`z10_x`, `z10_y`).
+    DeriveStreetIndexContract {
+        #[serde(default)]
+        street_index_wasm_hex: String,
+        #[serde(default)]
+        code_hash_hex: Option<String>,
+        z10_x: u16,
+        z10_y: u16,
+    },
+    /// Prepare signing payload + PoW challenge (or finalize single-entry `StreetIndexState` CBOR)
+    /// for a canonical `z14` / `z12` Tier C street tile.
+    BuildStreetTileEntryState {
+        z10_x: u16,
+        z10_y: u16,
+        zoom: u8,
+        x: u32,
+        y: u32,
+        chunk_blake3_hex: String,
+        chunk_contract_id: String,
+        publisher_pk_hex: String,
+        created_day: u32,
+        road_count: u32,
+        size_bytes: u32,
+        detail_level: u8,
+        #[serde(default)]
+        pow_nonce: Option<u64>,
+        #[serde(default)]
+        sig_hex: Option<String>,
+    },
+    /// Prepare PoW challenge (or finalize single-vote `StreetIndexState` CBOR) for a 72h anonymous
+    /// `Endorse` (1) or `Contest` (2) vote on a community street tile.
+    BuildStreetVoteState {
+        z10_x: u16,
+        z10_y: u16,
+        epoch_72h: u32,
+        zoom: u8,
+        x: u32,
+        y: u32,
+        chunk_blake3_hex: String,
+        author_tag_hex: String,
+        kind: u8,
+        #[serde(default)]
+        pow_nonce: Option<u64>,
+    },
+    /// Decode `StreetIndexState` CBOR for a `z10` macro-cell into ranked entries + vote counts.
+    DecodeStreetIndexState {
+        state_hex: String,
+        z10_x: u16,
+        z10_y: u16,
+        #[serde(default)]
+        now_epoch_72h: Option<u32>,
+    },
     /// Derive the frozen `freenet-migrate` pointer contract ID for `freenet-bitcoin.tip`
     /// given a trusted bridge Ed25519 public key (base58). Zero hardcoded tip contract IDs!
     DeriveFreenetBitcoinPointer {
@@ -3663,6 +3715,382 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 })
                 .collect();
             Ok(serde_json::json!({ "targets": targets }))
+        }
+        RpcRequest::DeriveStreetIndexContract {
+            street_index_wasm_hex,
+            code_hash_hex,
+            z10_x,
+            z10_y,
+        } => {
+            #[derive(Serialize)]
+            struct StreetIndexParamsWire {
+                z10_x: u16,
+                z10_y: u16,
+                salt: [u8; 16],
+            }
+            let params_cbor = cbor_encode_canonical(&StreetIndexParamsWire {
+                z10_x,
+                z10_y,
+                salt: *b"geolattice-stix1",
+            })?;
+            let (cid, key_hex) = derive_from_wasm_or_code_hash(
+                code_hash_hex.as_deref(),
+                &street_index_wasm_hex,
+                &params_cbor,
+            )?;
+            Ok(serde_json::json!({
+                "contract_id": cid,
+                "contract_key_hex": key_hex,
+                "params_hex": encode_hex(&params_cbor),
+            }))
+        }
+        RpcRequest::BuildStreetTileEntryState {
+            z10_x,
+            z10_y,
+            zoom,
+            x,
+            y,
+            chunk_blake3_hex,
+            chunk_contract_id,
+            publisher_pk_hex,
+            created_day,
+            road_count,
+            size_bytes,
+            detail_level,
+            pow_nonce,
+            sig_hex,
+        } => {
+            #[derive(Serialize)]
+            struct StreetIndexParamsWire {
+                z10_x: u16,
+                z10_y: u16,
+                salt: [u8; 16],
+            }
+            #[derive(Clone, Copy, Ord, PartialOrd, Eq, PartialEq, Serialize)]
+            struct StreetTileKeyWire {
+                zoom: u8,
+                x: u32,
+                y: u32,
+            }
+            #[derive(Serialize)]
+            struct StreetTileEntryWire {
+                key: StreetTileKeyWire,
+                chunk_blake3: Hash32,
+                chunk_contract_id: String,
+                publisher_pk: PubKey,
+                created_day: u32,
+                road_count: u32,
+                size_bytes: u32,
+                detail_level: u8,
+                pow_nonce: u64,
+                signature: Sig64,
+            }
+            #[derive(Serialize)]
+            struct StreetIndexStateWire {
+                tiles: BTreeMap<StreetTileKeyWire, BTreeMap<PubKey, StreetTileEntryWire>>,
+            }
+            let chunk_blake3 = parse_hash32(&chunk_blake3_hex)?;
+            let publisher_pk = parse_pubkey(&publisher_pk_hex)?;
+            let params_cbor = cbor_encode_canonical(&StreetIndexParamsWire {
+                z10_x,
+                z10_y,
+                salt: *b"geolattice-stix1",
+            })?;
+            let mut sw = CanonicalWriter::with_domain(b"geolattice:street-tile:v1");
+            sw.write_u16(z10_x);
+            sw.write_u16(z10_y);
+            sw.write_u8(zoom);
+            sw.write_u32(x);
+            sw.write_u32(y);
+            sw.write_fixed(chunk_blake3.as_bytes());
+            sw.write_bytes(chunk_contract_id.as_bytes());
+            sw.write_fixed(publisher_pk.as_bytes());
+            sw.write_u32(created_day);
+            sw.write_u32(road_count);
+            sw.write_u32(size_bytes);
+            sw.write_u8(detail_level);
+            let signing_payload = sw.into_bytes();
+
+            let mut pw = CanonicalWriter::with_domain(b"geolattice:street-tile-pow:v1");
+            pw.write_u16(z10_x);
+            pw.write_u16(z10_y);
+            pw.write_u8(zoom);
+            pw.write_u32(x);
+            pw.write_u32(y);
+            pw.write_fixed(chunk_blake3.as_bytes());
+            pw.write_bytes(chunk_contract_id.as_bytes());
+            pw.write_fixed(publisher_pk.as_bytes());
+            pw.write_u32(created_day);
+            pw.write_u32(road_count);
+            pw.write_u32(size_bytes);
+            pw.write_u8(detail_level);
+            let pow_challenge = pw.hash_blake3();
+
+            let (Some(nonce), Some(sig_s)) = (pow_nonce, sig_hex) else {
+                return Ok(serde_json::json!({
+                    "signing_payload_hex": encode_hex(&signing_payload),
+                    "pow_challenge_hex": pow_challenge.to_hex(),
+                    "params_hex": encode_hex(&params_cbor),
+                }));
+            };
+            let signature = parse_sig64(&sig_s)?;
+            let pow_bits = leading_zero_bits(
+                geolattice_common::pow::pow_digest(&pow_challenge, nonce).as_bytes(),
+            );
+            let tk = StreetTileKeyWire { zoom, x, y };
+            let entry = StreetTileEntryWire {
+                key: tk,
+                chunk_blake3,
+                chunk_contract_id,
+                publisher_pk,
+                created_day,
+                road_count,
+                size_bytes,
+                detail_level,
+                pow_nonce: nonce,
+                signature,
+            };
+            let mut pubs = BTreeMap::new();
+            pubs.insert(publisher_pk, entry);
+            let mut tiles = BTreeMap::new();
+            tiles.insert(tk, pubs);
+            let state_cbor = cbor_encode_canonical(&StreetIndexStateWire { tiles })?;
+            Ok(serde_json::json!({
+                "state_hex": encode_hex(&state_cbor),
+                "params_hex": encode_hex(&params_cbor),
+                "pow_bits": pow_bits,
+            }))
+        }
+        RpcRequest::BuildStreetVoteState {
+            z10_x,
+            z10_y,
+            epoch_72h,
+            zoom,
+            x,
+            y,
+            chunk_blake3_hex,
+            author_tag_hex,
+            kind,
+            pow_nonce,
+        } => {
+            #[derive(Serialize)]
+            struct StreetIndexParamsWire {
+                z10_x: u16,
+                z10_y: u16,
+                salt: [u8; 16],
+            }
+            #[derive(Clone, Copy, Ord, PartialOrd, Eq, PartialEq, Serialize)]
+            struct StreetTileKeyWire {
+                zoom: u8,
+                x: u32,
+                y: u32,
+            }
+            #[derive(Clone, Copy, Serialize)]
+            enum StreetVoteKindWire {
+                Endorse = 1,
+                Contest = 2,
+            }
+            #[derive(Serialize)]
+            struct StreetVoteWire {
+                epoch_72h: u32,
+                tile_key: StreetTileKeyWire,
+                chunk_blake3: Hash32,
+                author_tag: [u8; 16],
+                kind: StreetVoteKindWire,
+                pow_nonce: u64,
+            }
+            #[derive(Serialize)]
+            struct StreetIndexVoteStateWire {
+                tiles: BTreeMap<StreetTileKeyWire, BTreeMap<PubKey, u8>>,
+                votes: BTreeMap<(u32, StreetTileKeyWire, Hash32, [u8; 16]), StreetVoteWire>,
+            }
+            let chunk_blake3 = parse_hash32(&chunk_blake3_hex)?;
+            let tag_vec = decode_hex(&author_tag_hex).map_err(|e| e.to_string())?;
+            let author_tag: [u8; 16] = tag_vec
+                .try_into()
+                .map_err(|_| "author_tag_hex must be 16 bytes (32 hex chars)".to_string())?;
+            let vote_kind = if kind == 2 {
+                StreetVoteKindWire::Contest
+            } else {
+                StreetVoteKindWire::Endorse
+            };
+            let params_cbor = cbor_encode_canonical(&StreetIndexParamsWire {
+                z10_x,
+                z10_y,
+                salt: *b"geolattice-stix1",
+            })?;
+            let mut pw = CanonicalWriter::with_domain(b"geolattice:street-vote-pow:v1");
+            pw.write_u16(z10_x);
+            pw.write_u16(z10_y);
+            pw.write_u32(epoch_72h);
+            pw.write_u8(zoom);
+            pw.write_u32(x);
+            pw.write_u32(y);
+            pw.write_fixed(chunk_blake3.as_bytes());
+            pw.write_fixed(&author_tag);
+            pw.write_u8(vote_kind as u8);
+            let pow_challenge = pw.hash_blake3();
+
+            let Some(nonce) = pow_nonce else {
+                return Ok(serde_json::json!({
+                    "pow_challenge_hex": pow_challenge.to_hex(),
+                    "params_hex": encode_hex(&params_cbor),
+                }));
+            };
+            let pow_bits = leading_zero_bits(
+                geolattice_common::pow::pow_digest(&pow_challenge, nonce).as_bytes(),
+            );
+            let tk = StreetTileKeyWire { zoom, x, y };
+            let vote = StreetVoteWire {
+                epoch_72h,
+                tile_key: tk,
+                chunk_blake3,
+                author_tag,
+                kind: vote_kind,
+                pow_nonce: nonce,
+            };
+            let mut votes = BTreeMap::new();
+            votes.insert((epoch_72h, tk, chunk_blake3, author_tag), vote);
+            let state_cbor = cbor_encode_canonical(&StreetIndexVoteStateWire {
+                tiles: BTreeMap::new(),
+                votes,
+            })?;
+            Ok(serde_json::json!({
+                "state_hex": encode_hex(&state_cbor),
+                "params_hex": encode_hex(&params_cbor),
+                "pow_bits": pow_bits,
+            }))
+        }
+        RpcRequest::DecodeStreetIndexState {
+            state_hex,
+            z10_x,
+            z10_y,
+            now_epoch_72h,
+        } => {
+            #[derive(Clone, Copy, Ord, PartialOrd, Eq, PartialEq, Serialize, Deserialize)]
+            struct StreetTileKeyDec {
+                zoom: u8,
+                x: u32,
+                y: u32,
+            }
+            #[derive(Serialize, Deserialize)]
+            struct StreetTileEntryDec {
+                key: StreetTileKeyDec,
+                chunk_blake3: Hash32,
+                chunk_contract_id: String,
+                publisher_pk: PubKey,
+                created_day: u32,
+                road_count: u32,
+                size_bytes: u32,
+                detail_level: u8,
+                pow_nonce: u64,
+                #[allow(dead_code)]
+                signature: Sig64,
+            }
+            #[derive(Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+            enum StreetVoteKindDec {
+                Endorse = 1,
+                Contest = 2,
+            }
+            #[derive(Serialize, Deserialize)]
+            struct StreetVoteDec {
+                epoch_72h: u32,
+                tile_key: StreetTileKeyDec,
+                chunk_blake3: Hash32,
+                #[allow(dead_code)]
+                author_tag: [u8; 16],
+                kind: StreetVoteKindDec,
+                #[allow(dead_code)]
+                pow_nonce: u64,
+            }
+            #[derive(Serialize, Deserialize)]
+            struct StreetIndexStateDec {
+                tiles: BTreeMap<StreetTileKeyDec, BTreeMap<PubKey, StreetTileEntryDec>>,
+                #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+                votes: BTreeMap<(u32, StreetTileKeyDec, Hash32, [u8; 16]), StreetVoteDec>,
+            }
+            let raw = decode_hex(&state_hex).map_err(|e| e.to_string())?;
+            let decoded: StreetIndexStateDec =
+                cbor_decode_strict(&raw).map_err(|e| format!("street-index decode failed: {e}"))?;
+
+            // Aggregate endorse/contest counts with gentle age decay over 72h epochs
+            let mut tally: BTreeMap<(StreetTileKeyDec, Hash32), (u32, u32, f64)> = BTreeMap::new();
+            for vote in decoded.votes.values() {
+                let rec = tally.entry((vote.tile_key, vote.chunk_blake3)).or_insert((0, 0, 0.0));
+                let decay = match now_epoch_72h {
+                    Some(cur) if cur > vote.epoch_72h => {
+                        let age_epochs = cur - vote.epoch_72h;
+                        // Half-life ~120 days (40 epochs of 72h)
+                        0.5_f64.powf(age_epochs as f64 / 40.0)
+                    }
+                    _ => 1.0,
+                };
+                match vote.kind {
+                    StreetVoteKindDec::Endorse => {
+                        rec.0 += 1;
+                        rec.2 += decay;
+                    }
+                    StreetVoteKindDec::Contest => {
+                        rec.1 += 1;
+                        rec.2 -= 2.0 * decay;
+                    }
+                }
+            }
+
+            let mut out_tiles = Vec::with_capacity(decoded.tiles.len());
+            for (tk, pubs) in decoded.tiles {
+                let mut entries_json = Vec::with_capacity(pubs.len());
+                for (_, e) in pubs {
+                    let mut pw = CanonicalWriter::with_domain(b"geolattice:street-tile-pow:v1");
+                    pw.write_u16(z10_x);
+                    pw.write_u16(z10_y);
+                    pw.write_u8(e.key.zoom);
+                    pw.write_u32(e.key.x);
+                    pw.write_u32(e.key.y);
+                    pw.write_fixed(e.chunk_blake3.as_bytes());
+                    pw.write_bytes(e.chunk_contract_id.as_bytes());
+                    pw.write_fixed(e.publisher_pk.as_bytes());
+                    pw.write_u32(e.created_day);
+                    pw.write_u32(e.road_count);
+                    pw.write_u32(e.size_bytes);
+                    pw.write_u8(e.detail_level);
+                    let ch = pw.hash_blake3();
+                    let pow_bits = leading_zero_bits(
+                        geolattice_common::pow::pow_digest(&ch, e.pow_nonce).as_bytes(),
+                    );
+                    let (endorse_count, contest_count, weighted_votes) =
+                        tally.get(&(tk, e.chunk_blake3)).copied().unwrap_or((0, 0, 0.0));
+                    entries_json.push(serde_json::json!({
+                        "zoom": e.key.zoom,
+                        "x": e.key.x,
+                        "y": e.key.y,
+                        "chunk_blake3_hex": e.chunk_blake3.to_hex(),
+                        "chunk_contract_id": e.chunk_contract_id,
+                        "publisher_pk_hex": e.publisher_pk.to_hex(),
+                        "created_day": e.created_day,
+                        "road_count": e.road_count,
+                        "size_bytes": e.size_bytes,
+                        "detail_level": e.detail_level,
+                        "pow_bits": pow_bits,
+                        "is_protected": pow_bits >= 22,
+                        "endorse_count": endorse_count,
+                        "contest_count": contest_count,
+                        "weighted_votes": (weighted_votes * 100.0).round() / 100.0,
+                    }));
+                }
+                out_tiles.push(serde_json::json!({
+                    "zoom": tk.zoom,
+                    "x": tk.x,
+                    "y": tk.y,
+                    "entries": entries_json,
+                }));
+            }
+            Ok(serde_json::json!({
+                "z10_x": z10_x,
+                "z10_y": z10_y,
+                "tiles": out_tiles,
+                "vote_count": decoded.votes.len(),
+            }))
         }
         RpcRequest::DeriveFreenetBitcoinPointer { bridge_vk_b58 } => {
             let bridge_vk = decode_bs58_32(&bridge_vk_b58)?;

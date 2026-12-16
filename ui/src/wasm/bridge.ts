@@ -1129,6 +1129,135 @@ export class GeoLatticeWasm {
     });
   }
 
+  deriveStreetIndexContract(opts: {
+    codeHashHex?: string;
+    streetIndexWasmHex?: string;
+    z10X: number;
+    z10Y: number;
+  }): { contract_id: string; contract_key_hex: string; params_hex: string } {
+    return this.rpc({
+      op: "derive_street_index_contract",
+      code_hash_hex: opts.codeHashHex,
+      street_index_wasm_hex: opts.streetIndexWasmHex ?? "",
+      z10_x: opts.z10X,
+      z10_y: opts.z10Y,
+    });
+  }
+
+  buildStreetTileEntryState(opts: {
+    z10X: number;
+    z10Y: number;
+    zoom: number;
+    x: number;
+    y: number;
+    chunkBlake3Hex: string;
+    chunkContractId: string;
+    publisherPkHex: string;
+    createdDay: number;
+    roadCount: number;
+    sizeBytes: number;
+    detailLevel: number;
+    powNonce?: number;
+    sigHex?: string;
+  }): {
+    signing_payload_hex?: string;
+    pow_challenge_hex?: string;
+    state_hex?: string;
+    params_hex: string;
+    pow_bits?: number;
+  } {
+    return this.rpc({
+      op: "build_street_tile_entry_state",
+      z10_x: opts.z10X,
+      z10_y: opts.z10Y,
+      zoom: opts.zoom,
+      x: opts.x,
+      y: opts.y,
+      chunk_blake3_hex: opts.chunkBlake3Hex,
+      chunk_contract_id: opts.chunkContractId,
+      publisher_pk_hex: opts.publisherPkHex,
+      created_day: opts.createdDay,
+      road_count: opts.roadCount,
+      size_bytes: opts.sizeBytes,
+      detail_level: opts.detailLevel,
+      pow_nonce: opts.powNonce,
+      sig_hex: opts.sigHex,
+    });
+  }
+
+  buildStreetVoteState(opts: {
+    z10X: number;
+    z10Y: number;
+    epoch72h: number;
+    zoom: number;
+    x: number;
+    y: number;
+    chunkBlake3Hex: string;
+    authorTagHex: string;
+    kind: 1 | 2;
+    powNonce?: number;
+  }): {
+    pow_challenge_hex?: string;
+    state_hex?: string;
+    params_hex: string;
+    pow_bits?: number;
+  } {
+    return this.rpc({
+      op: "build_street_vote_state",
+      z10_x: opts.z10X,
+      z10_y: opts.z10Y,
+      epoch_72h: opts.epoch72h,
+      zoom: opts.zoom,
+      x: opts.x,
+      y: opts.y,
+      chunk_blake3_hex: opts.chunkBlake3Hex,
+      author_tag_hex: opts.authorTagHex,
+      kind: opts.kind,
+      pow_nonce: opts.powNonce,
+    });
+  }
+
+  decodeStreetIndexState(
+    stateHex: string,
+    z10X: number,
+    z10Y: number,
+    nowEpoch72h?: number
+  ): {
+    z10_x: number;
+    z10_y: number;
+    tiles: Array<{
+      zoom: number;
+      x: number;
+      y: number;
+      entries: Array<{
+        zoom: number;
+        x: number;
+        y: number;
+        chunk_blake3_hex: string;
+        chunk_contract_id: string;
+        publisher_pk_hex: string;
+        created_day: number;
+        road_count: number;
+        size_bytes: number;
+        detail_level: number;
+        pow_bits: number;
+        is_protected: boolean;
+        endorse_count: number;
+        contest_count: number;
+        weighted_votes: number;
+      }>;
+    }>;
+    vote_count: number;
+  } {
+    return this.rpc({
+      op: "decode_street_index_state",
+      state_hex: stateHex,
+      z10_x: z10X,
+      z10_y: z10Y,
+      now_epoch_72h: nowEpoch72h,
+    });
+  }
+
   deriveFreenetBitcoinPointer(bridgeVkB58: string): {
     pointer_contract_id: string;
     pointer_contract_key_hex: string;
