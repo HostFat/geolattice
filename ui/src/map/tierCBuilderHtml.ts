@@ -228,9 +228,9 @@ export function buildStandalonePackBuilderHtml(prefill?: {
 
       const ALL_MIRRORS = [
         "overpass.private.coffee/api/interpreter",
-        "ovp.dresel.systems/api/interpreter",
         "overpass-api.de/api/interpreter",
       ];
+      const EUROPE_MIRRORS = ["ovp.dresel.systems/api/interpreter"];
 
       function setStatus(msg) {
         statusEl.textContent = msg;
@@ -457,6 +457,12 @@ export function buildStandalonePackBuilderHtml(prefill?: {
             if (!parsed || !Array.isArray(parsed.elements)) {
               throw new Error(host + " returned unexpected payload");
             }
+            if (parsed.remark && parsed.elements.length === 0) {
+              throw new Error(host + " error: " + String(parsed.remark).slice(0, 100));
+            }
+            if (parsed.elements.length === 0 && mi + 1 < mirrors.length) {
+              throw new Error(host + " returned 0 features (regional coverage or busy)");
+            }
             setProgress(basePct + stepSpan, stepTag + "Downloaded " + parsed.elements.length + " features (" + fmtBytes(jsonText.length) + ")", "pulse");
             return { elements: parsed.elements, host };
           } catch (err) {
@@ -470,7 +476,7 @@ export function buildStandalonePackBuilderHtml(prefill?: {
             }
           }
         }
-        throw new Error(lastErr + " — try a smaller radius or 'Main roads' detail.");
+        throw new Error(lastErr + " — if public mirrors return 406/errors on local files, use 'Open Overpass Turbo (Auto-Run)' inside GeoLattice.");
       }
 
       btnGps.addEventListener("click", () => {
@@ -519,6 +525,8 @@ export function buildStandalonePackBuilderHtml(prefill?: {
           return;
         }
 
+        const inEurope = lat >= 34 && lat <= 72 && lon >= -12 && lon <= 45;
+        const autoPool = inEurope ? [...ALL_MIRRORS, ...EUROPE_MIRRORS] : [...ALL_MIRRORS];
         let mirrors;
         if (mirrorChoice === "custom") {
           const rawCustom = (customMirrorInput.value || "").trim().replace(/^https?:\\/\\//i, "").replace(/^\\/+/, "");
@@ -526,11 +534,11 @@ export function buildStandalonePackBuilderHtml(prefill?: {
             setStatus("Enter a valid custom Overpass host/path (e.g. overpass.private.coffee/api/interpreter).");
             return;
           }
-          mirrors = [rawCustom, ...ALL_MIRRORS];
+          mirrors = [rawCustom, ...autoPool];
         } else if (mirrorChoice === "auto") {
-          mirrors = ALL_MIRRORS;
+          mirrors = autoPool;
         } else {
-          mirrors = [mirrorChoice, ...ALL_MIRRORS.filter((m) => m !== mirrorChoice)];
+          mirrors = [mirrorChoice, ...autoPool.filter((m) => m !== mirrorChoice)];
         }
 
         const dLat = radiusKm / 111.0;

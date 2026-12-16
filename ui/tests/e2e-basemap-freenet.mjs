@@ -136,11 +136,7 @@ try {
   if (!turboHref.includes("overpass-turbo.eu/?Q=") || !turboHref.endsWith("&R")) {
     throw new Error(`Invalid Overpass Turbo auto-run href: ${turboHref}`);
   }
-  const directHref = (await frame.locator("#btn-tierc-direct-download").getAttribute("href")) || "";
-  if (!directHref.includes("overpass.private.coffee/api/interpreter?data=") || !decodeURIComponent(directHref).includes("[out:xml]")) {
-    throw new Error(`Invalid direct Overpass XML download href: ${directHref}`);
-  }
-  console.log("[e2e-basemap] Tier C Overpass Turbo auto-run + fallback direct XML links verified (0 background requests).");
+  console.log("[e2e-basemap] Tier C Overpass Turbo auto-run link verified (0 background requests).");
 
   // Import #1: Direct Overpass OSM XML saved as extensionless "interpreter" (auto-named + auto-persisted on Freenet!)
   const sampleOsmXml = `<?xml version="1.0" encoding="UTF-8"?>

@@ -44,7 +44,6 @@ import {
 import { BasemapTileManager } from "./map/basemapTileLoader";
 import { buildStandalonePackBuilderHtml } from "./map/tierCBuilderHtml";
 import {
-  buildDirectOverpassXmlUrl,
   buildOverpassTurboUrl,
   describeTierCRadiusDetail,
   parseTierCImportFile,
@@ -2882,16 +2881,13 @@ async function bootstrap(): Promise<void> {
   };
 
   const tierCDirectRadiusEl = document.getElementById("tierc-direct-radius") as HTMLSelectElement | null;
-  const tierCDirectMirrorEl = document.getElementById("tierc-direct-mirror") as HTMLSelectElement | null;
   const tierCTurboLinkEl = document.getElementById("btn-tierc-turbo-open") as HTMLAnchorElement | null;
-  const tierCDirectLinkEl = document.getElementById("btn-tierc-direct-download") as HTMLAnchorElement | null;
   const tierCDirectHintEl = document.getElementById("tierc-direct-hint") as HTMLElement | null;
   const tierCRadiusInfoEl = document.getElementById("tierc-radius-info") as HTMLElement | null;
 
   function refreshTierCDirectDownloadLink(): void {
     const vp = map.getViewport();
     const radiusKm = Number(tierCDirectRadiusEl?.value || "1.5") || 1.5;
-    const mirrorId = tierCDirectMirrorEl?.value || "private-coffee";
     const nearestCity = findNearestPlaceName(
       vp.centerLat,
       vp.centerLon,
@@ -2906,15 +2902,6 @@ async function bootstrap(): Promise<void> {
       });
       tierCTurboLinkEl.href = turbo.url;
     }
-    if (tierCDirectLinkEl) {
-      const built = buildDirectOverpassXmlUrl({
-        lat: vp.centerLat,
-        lon: vp.centerLon,
-        radiusKm,
-        mirrorId,
-      });
-      tierCDirectLinkEl.href = built.url;
-    }
     if (tierCDirectHintEl) {
       tierCDirectHintEl.textContent = `Target area: ${nearestCity} (${vp.centerLat.toFixed(4)}, ${vp.centerLon.toFixed(4)}) · ±${radiusKm} km`;
     }
@@ -2924,7 +2911,6 @@ async function bootstrap(): Promise<void> {
   }
 
   tierCDirectRadiusEl?.addEventListener("change", refreshTierCDirectDownloadLink);
-  tierCDirectMirrorEl?.addEventListener("change", refreshTierCDirectDownloadLink);
 
   btnTierCOpen?.addEventListener("click", () => {
     renderTierCPacksList();

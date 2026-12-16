@@ -326,17 +326,10 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
           </div>
 
           <div class="tierc-section tierc-why-box">
-            <div class="mono" style="margin-bottom:4px;color:#fde68a;font-weight:600;">Fallback: Direct Mirror XML &amp; Offline .html Builder</div>
+            <div class="mono" style="margin-bottom:4px;color:#fde68a;font-weight:600;">Advanced Fallback: Offline .html Builder</div>
             <p class="muted" style="margin:0 0 6px 0;font-size:11px;line-height:1.45;">
-              Freenet's security sandbox (<code>Content-Security-Policy</code>) blocks background fetches to external servers (Zero-CDN privacy). You can also try a direct Referer-less mirror or use the offline builder outside Freenet (for 2×2 large-area splits):
+              Freenet's security sandbox (<code>Content-Security-Policy</code>) blocks background fetches to external servers (Zero-CDN privacy). Overpass Turbo above is the recommended global flow; if you want an offline standalone helper with custom mirror support (opened outside Freenet in Chrome/Firefox):
             </p>
-            <div class="row" style="margin-bottom:6px;flex-wrap:wrap;gap:6px;">
-              <select id="tierc-direct-mirror" title="Direct Overpass mirror (no Referer required)" style="flex:1 1 165px;min-width:0;font-size:11px;">
-                <option value="private-coffee" selected>overpass.private.coffee (Global)</option>
-                <option value="dresel-eu">ovp.dresel.systems (Europe only)</option>
-              </select>
-              <a id="btn-tierc-direct-download" class="tierc-download-link" href="#" target="_blank" rel="noopener noreferrer" style="flex:0 1 auto;font-size:11px;padding:4px 10px;">⬇ Direct XML</a>
-            </div>
             <div class="row" style="margin-bottom:0;flex-wrap:wrap;gap:6px;">
               <button type="button" id="btn-tierc-download-builder" style="flex:1 1 165px;min-width:0;">⬇ Download Builder (.html)</button>
               <button type="button" id="btn-tierc-copy-center" style="flex:0 1 auto;min-width:0;" title="Copy current map center & nearest city name to paste into an already-downloaded builder HTML">📋 Copy Center</button>
