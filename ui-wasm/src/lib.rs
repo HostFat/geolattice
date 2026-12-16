@@ -10,22 +10,25 @@ use freenet_stdlib::client_api::{
     ClientError, ClientRequest, ContractRequest, ContractResponse, DelegateRequest, HostResponse,
 };
 use freenet_stdlib::prelude::{
-    ContractCode, ContractContainer, ContractInstanceId, ContractKey, ContractWasmAPIVersion,
-    Delegate, DelegateCode, DelegateContainer, DelegateKey, DelegateWasmAPIVersion,
-    InboundDelegateMsg, OutboundDelegateMsg, Parameters, State, UpdateData, WrappedContract,
-    WrappedState,
+    CodeHash, ContractCode, ContractContainer, ContractInstanceId, ContractKey,
+    ContractWasmAPIVersion, Delegate, DelegateCode, DelegateContainer, DelegateKey,
+    DelegateWasmAPIVersion, InboundDelegateMsg, OutboundDelegateMsg, Parameters, State,
+    UpdateData, WrappedContract, WrappedState,
 };
 use geolattice_common::canonical::{
     cbor_decode_strict, cbor_encode_canonical, decode_hex, encode_hex, CanonicalWriter, Hash32,
     LangCode, PubKey, Sig64,
 };
-use geolattice_common::crypto::{public_key_from_seed, sign_ed25519, SIG_ALGO_ED25519};
+use geolattice_common::crypto::{
+    public_key_from_seed, sign_ed25519, verify_signature, SIG_ALGO_ED25519,
+};
 use geolattice_common::delegate_protocol::{DelegateCommand, DelegateReply};
 use geolattice_common::fora_gov::{
-    MediaRetirement, OverlayAction, OverlayActionKind, OverlayCoModCert, PowSignalBallot,
-    PowSignalDirection, PowSignalParams, PowSignalScope, PresidioEpochAdvance, PresidioPolicy,
-    RaidPowEpoch, RedactionRule, SafetyModDelegation, SafetyModRevocation, VitalityKind,
-    VitalityPing, MAX_SAFETY_MOD_QUORUM,
+    leading_zero_bits, BtcBlockAnchor, MediaRetirement, OverlayAction, OverlayActionKind,
+    OverlayCoModCert, PowSignalBallot, PowSignalDirection, PowSignalParams, PowSignalScope,
+    PresidioEpochAdvance, PresidioPolicy, RaidPowEpoch, RedactionRule, SafetyModDelegation,
+    SafetyModRevocation, VitalityKind, VitalityPing, LDI_PROTECTED_POW_BITS,
+    MAX_SAFETY_MOD_QUORUM,
 };
 use geolattice_common::media::{
     compute_manifest_blob_hash, sanitize_exif, validate_media_ref_policy, AudioTranscriptRecord,
@@ -33,8 +36,8 @@ use geolattice_common::media::{
     TilePointSummary, TranscriptSource, MAX_MEDIA_CHUNK_BYTES,
 };
 use geolattice_common::pow::{
-    layer_creation_target_q8, solve_pow, verify_pow, LdiTier, PowCurveConfig, PowProof,
-    POW_ALGO_BLAKE3,
+    layer_creation_target_q8, pow_digest, solve_pow, verify_pow, LdiTier, PowCurveConfig,
+    PowProof, POW_ALGO_BLAKE3,
 };
 use geolattice_common::pq_exif::{pq_derive_public_bundle, pq_open_exif, pq_seal_exif};
 use geolattice_common::ranking::{
@@ -52,6 +55,12 @@ use geolattice_common::types::{
     MAX_LIGHT_POINT_BYTES, MAX_SUCCESSION_DEPTH,
 };
 use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize)]
+pub struct VerifiedBtcAnchorInput {
+    pub height: u32,
+    pub hash_prefix_hex: String,
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -396,8 +405,13 @@ pub enum RpcRequest {
         state_hex: String,
     },
     /// Deterministically derive public `LdiAnnounceContract` address for `(tier, cell, epoch=0)`.
+    /// When `code_hash_hex` is supplied, derives directly from that 32-byte code hash (used for zero-bloat
+    /// Dual-Read of legacy LDI generations without bundling old WASM binaries).
     DeriveLdiAnnounceContract {
+        #[serde(default)]
         ldi_wasm_hex: String,
+        #[serde(default)]
+        code_hash_hex: Option<String>,
         tier: u8,
         center_lat_e7: i32,
         center_lon_e7: i32,
@@ -466,6 +480,7 @@ pub enum RpcRequest {
         epoch_72h: u32,
     },
     /// Build a 1-ballot `PowSignalState` delta (or return challenge before solving PoW).
+    /// Supports optional anti-premining `btc_anchor` (`freenet-bitcoin` tip - 2 commitment).
     BuildPowSignalBallot {
         epoch_72h: u32,
         target_layer_id_hex: String,
@@ -473,11 +488,39 @@ pub enum RpcRequest {
         ballot_salt: u64,
         #[serde(default)]
         pow_nonce: Option<u64>,
+        #[serde(default)]
+        btc_anchor_height: Option<u32>,
+        #[serde(default)]
+        btc_anchor_hash_prefix_hex: Option<String>,
     },
-    /// Decode 72h `PowSignalState` CBOR into per-target `deboost_units` / `defend_units`.
+    /// Decode 72h `PowSignalState` CBOR into per-target `deboost_units` / `defend_units`
+    /// plus verified Bitcoin-anchored subtotals when `verified_btc_anchors` are provided.
     DecodePowSignalState {
         state_hex: String,
         epoch_72h: u32,
+        #[serde(default)]
+        verified_btc_anchors: Vec<VerifiedBtcAnchorInput>,
+    },
+    /// Derive the frozen `freenet-migrate` pointer contract ID for `freenet-bitcoin.tip`
+    /// given a trusted bridge Ed25519 public key (base58). Zero hardcoded tip contract IDs!
+    DeriveFreenetBitcoinPointer {
+        bridge_vk_b58: String,
+    },
+    /// Verify a 100-byte Ed25519-signed `freenet-pointer` record and derive the live
+    /// `freenet-bitcoin` `BitcoinTipContract` ID for `network` ("bitcoin" | "signet").
+    ResolveFreenetBitcoinTipContract {
+        pointer_state_hex: String,
+        bridge_vk_b58: String,
+        #[serde(default)]
+        network: Option<String>,
+    },
+    /// Decode and Ed25519-verify a live `freenet-bitcoin` `BitcoinTipStateV1` CBOR state,
+    /// returning the `tip - 2` anti-premining anchor plus all verified recent blocks.
+    DecodeFreenetBitcoinTipState {
+        state_hex: String,
+        bridge_vk_b58: String,
+        #[serde(default)]
+        network: Option<String>,
     },
     /// Parse real JPEG EXIF `DateTimeOriginal` (tag 0x9003) in pure Rust/WASM (honest photo date extraction!).
     ExtractExifCaptureDay {
@@ -3030,13 +3073,13 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
         }
         RpcRequest::DeriveLdiAnnounceContract {
             ldi_wasm_hex,
+            code_hash_hex,
             tier,
             center_lat_e7,
             center_lon_e7,
             cell_u64_override,
             epoch,
         } => {
-            let wasm = decode_hex(&ldi_wasm_hex).map_err(|e| e.to_string())?;
             let ldi_tier = parse_tier(tier)?;
             let cell = match cell_u64_override {
                 Some(ref s) if !s.is_empty() => s.parse().map_err(|_| "invalid cell_u64".to_string())?,
@@ -3044,7 +3087,19 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             };
             let min_announce_pow_q8 = ldi_tier_floor_q8(ldi_tier);
             let params_cbor = encode_ldi_announce_params(ldi_tier, cell, epoch, min_announce_pow_q8)?;
-            let (cid, key_hex) = derive_contract_id_and_key(&wasm, &params_cbor)?;
+            let (cid, key_hex) = match code_hash_hex {
+                Some(ref ch) if !ch.is_empty() => {
+                    let ch_bytes = decode_hex(ch).map_err(|e| e.to_string())?;
+                    let ch32: [u8; 32] = ch_bytes
+                        .try_into()
+                        .map_err(|_| "code_hash_hex must be 32 bytes".to_string())?;
+                    derive_contract_id_and_key_from_code_hash(ch32, &params_cbor)?
+                }
+                _ => {
+                    let wasm = decode_hex(&ldi_wasm_hex).map_err(|e| e.to_string())?;
+                    derive_contract_id_and_key(&wasm, &params_cbor)?
+                }
+            };
             Ok(serde_json::json!({
                 "contract_id": cid,
                 "contract_key_hex": key_hex,
@@ -3310,6 +3365,10 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                     .as_ref()
                     .map(|c| c.last_activity_day)
                     .unwrap_or(0);
+                let genesis_pow_digest =
+                    pow_digest(&rec.genesis.pow_challenge(), rec.genesis.creation_pow.nonce);
+                let genesis_pow_bits = leading_zero_bits(genesis_pow_digest.as_bytes());
+                let protected_slot = genesis_pow_bits >= LDI_PROTECTED_POW_BITS;
                 out_entries.push(serde_json::json!({
                     "layer_id_hex": lid.to_hex(),
                     "creator_pk_hex": rec.genesis.creator_pk.to_hex(),
@@ -3322,6 +3381,8 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                         WeightClass::Heavy => "Heavy",
                     },
                     "point_pow_floor_q8": rec.genesis.point_pow_floor_q8,
+                    "genesis_pow_bits": genesis_pow_bits,
+                    "protected_slot": protected_slot,
                     "seq": rec.entry.seq,
                     "status": rec.entry.status as u8,
                     "last_activity_day": last_activity_day,
@@ -3423,6 +3484,8 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             direction,
             ballot_salt,
             pow_nonce,
+            btc_anchor_height,
+            btc_anchor_hash_prefix_hex,
         } => {
             let params = PowSignalParams {
                 scope: PowSignalScope::LdiLayer,
@@ -3435,6 +3498,20 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             } else {
                 PowSignalDirection::Defend
             };
+            let btc_anchor = match (btc_anchor_height, btc_anchor_hash_prefix_hex) {
+                (Some(h), Some(ref hex_str)) if h > 0 && !hex_str.is_empty() => {
+                    let bytes = decode_hex(hex_str).map_err(|e| e.to_string())?;
+                    let prefix: [u8; 8] = bytes
+                        .try_into()
+                        .map_err(|_| "btc_anchor_hash_prefix_hex must be 8 bytes".to_string())?;
+                    let a = BtcBlockAnchor { height: h, hash_prefix: prefix };
+                    if !a.is_valid() {
+                        return Err("invalid btc_anchor".to_string());
+                    }
+                    Some(a)
+                }
+                _ => None,
+            };
             let ballot = PowSignalBallot {
                 target_id,
                 direction: dir,
@@ -3443,6 +3520,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                     algo: POW_ALGO_BLAKE3,
                     nonce: pow_nonce.unwrap_or(0),
                 },
+                btc_anchor,
             };
             let challenge_hex = ballot.challenge(&params).to_hex();
             if pow_nonce.is_none() {
@@ -3486,6 +3564,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
         RpcRequest::DecodePowSignalState {
             state_hex,
             epoch_72h,
+            verified_btc_anchors,
         } => {
             let params = PowSignalParams {
                 scope: PowSignalScope::LdiLayer,
@@ -3501,23 +3580,98 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             struct PowSignalStateDec {
                 targets: BTreeMap<Hash32, TargetBallotsDec>,
             }
+            let mut verified_set: BTreeSet<(u32, [u8; 8])> = BTreeSet::new();
+            for item in &verified_btc_anchors {
+                if let Ok(b) = decode_hex(&item.hash_prefix_hex) {
+                    if let Ok(arr) = <[u8; 8]>::try_from(b.as_slice()) {
+                        verified_set.insert((item.height, arr));
+                    }
+                }
+            }
             let raw = decode_hex(&state_hex).map_err(|e| e.to_string())?;
             let decoded: PowSignalStateDec =
                 cbor_decode_strict(&raw).map_err(|e| format!("pow-signal decode failed: {e}"))?;
+            let is_anchored = |b: &PowSignalBallot| -> bool {
+                match b.btc_anchor {
+                    Some(a) if a.is_valid() => {
+                        if verified_set.is_empty() {
+                            // Fail-open recognition when oracle cache is unavailable: still requires a syntactically valid anchor
+                            true
+                        } else {
+                            verified_set.contains(&(a.height, a.hash_prefix))
+                        }
+                    }
+                    _ => false,
+                }
+            };
             let targets: Vec<_> = decoded
                 .targets
                 .iter()
                 .map(|(tid, tb)| {
                     let deboost: u64 = tb.deboost.values().map(|b| b.work_units(&params)).sum();
                     let defend: u64 = tb.defend.values().map(|b| b.work_units(&params)).sum();
+                    let btc_deboost: u64 = tb
+                        .deboost
+                        .values()
+                        .filter(|b| is_anchored(b))
+                        .map(|b| b.work_units(&params))
+                        .sum();
+                    let btc_defend: u64 = tb
+                        .defend
+                        .values()
+                        .filter(|b| is_anchored(b))
+                        .map(|b| b.work_units(&params))
+                        .sum();
+                    let btc_ballots = tb.deboost.values().filter(|b| is_anchored(b)).count()
+                        + tb.defend.values().filter(|b| is_anchored(b)).count();
                     serde_json::json!({
                         "target_id_hex": tid.to_hex(),
                         "deboost_units": deboost,
                         "defend_units": defend,
+                        "btc_anchored_deboost_units": btc_deboost,
+                        "btc_anchored_defend_units": btc_defend,
+                        "btc_anchored_ballots": btc_ballots,
                     })
                 })
                 .collect();
             Ok(serde_json::json!({ "targets": targets }))
+        }
+        RpcRequest::DeriveFreenetBitcoinPointer { bridge_vk_b58 } => {
+            let bridge_vk = decode_bs58_32(&bridge_vk_b58)?;
+            let pointer_code = decode_bs58_32(FREENET_POINTER_CODE_HASH_B58)?;
+            let params = build_freenet_bitcoin_pointer_params(&bridge_vk);
+            let (cid, key_hex) = derive_contract_id_and_key_from_code_hash(pointer_code, &params)?;
+            Ok(serde_json::json!({
+                "pointer_contract_id": cid,
+                "pointer_contract_key_hex": key_hex,
+                "bridge_vk_hex": encode_hex(&bridge_vk),
+            }))
+        }
+        RpcRequest::ResolveFreenetBitcoinTipContract {
+            pointer_state_hex,
+            bridge_vk_b58,
+            network,
+        } => {
+            let bridge_vk = decode_bs58_32(&bridge_vk_b58)?;
+            let state = decode_hex(&pointer_state_hex).map_err(|e| e.to_string())?;
+            let (version, tip_code_hash) = verify_freenet_pointer_record(&state, &bridge_vk)?;
+            let tip_params = encode_bitcoin_tip_params(&bridge_vk, network.as_deref().unwrap_or("bitcoin"))?;
+            let (cid, key_hex) = derive_contract_id_and_key_from_code_hash(tip_code_hash, &tip_params)?;
+            Ok(serde_json::json!({
+                "pointer_version": version,
+                "tip_code_hash_hex": encode_hex(&tip_code_hash),
+                "tip_contract_id": cid,
+                "tip_contract_key_hex": key_hex,
+            }))
+        }
+        RpcRequest::DecodeFreenetBitcoinTipState {
+            state_hex,
+            bridge_vk_b58,
+            network,
+        } => {
+            let bridge_vk = decode_bs58_32(&bridge_vk_b58)?;
+            let raw = decode_hex(&state_hex).map_err(|e| e.to_string())?;
+            decode_verified_bitcoin_tip_state(&raw, &bridge_vk, network.as_deref().unwrap_or("bitcoin"))
         }
         RpcRequest::ExtractExifCaptureDay { image_hex } => {
             let bytes = decode_hex(&image_hex).map_err(|e| e.to_string())?;
@@ -5777,6 +5931,236 @@ fn derive_contract_id_and_key(wasm: &[u8], params_cbor: &[u8]) -> Result<(String
     let key = container.key();
     let key_bincode = bincode::serialize(&key).map_err(|e| e.to_string())?;
     Ok((key.id().to_string(), encode_hex(&key_bincode)))
+}
+
+fn derive_contract_id_and_key_from_code_hash(
+    code_hash: [u8; 32],
+    params: &[u8],
+) -> Result<(String, String), String> {
+    let ch = CodeHash::new(code_hash);
+    let key = ContractKey::from_params(ch.encode(), Parameters::from(params.to_vec()))
+        .map_err(|e| format!("from_params failed: {e}"))?;
+    let key_bincode = bincode::serialize(&key).map_err(|e| e.to_string())?;
+    Ok((key.id().to_string(), encode_hex(&key_bincode)))
+}
+
+/// Frozen `freenet-migrate` pointer contract code hash (never moves).
+const FREENET_POINTER_CODE_HASH_B58: &str = "8wnAPaSRY1oYZCz723fdwK6BgzL6q8ozP3buVovXnt6v";
+const FREENET_BITCOIN_TIP_APP_ID: &[u8] = b"freenet-bitcoin.tip";
+const FREENET_POINTER_SIG_DOMAIN: &[u8] = b"freenet-pointer/state-v1";
+const FREENET_BITCOIN_TIP_DOMAIN: &[u8] = b"freenet-bitcoin/tip/v1\0";
+
+fn decode_bs58_32(input: &str) -> Result<[u8; 32], String> {
+    const ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    let mut bytes = vec![0u8; 32];
+    for ch in input.bytes() {
+        let val = ALPHABET
+            .iter()
+            .position(|&b| b == ch)
+            .ok_or_else(|| format!("invalid base58 char: {}", ch as char))? as u32;
+        let mut carry = val;
+        for slot in bytes.iter_mut().rev() {
+            carry += (*slot as u32) * 58;
+            *slot = (carry & 0xff) as u8;
+            carry >>= 8;
+        }
+        if carry != 0 {
+            return Err("base58 value overflows 32 bytes".to_string());
+        }
+    }
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&bytes);
+    Ok(out)
+}
+
+fn build_freenet_bitcoin_pointer_params(bridge_vk: &[u8; 32]) -> Vec<u8> {
+    let mut params = Vec::with_capacity(32 + FREENET_BITCOIN_TIP_APP_ID.len());
+    params.extend_from_slice(bridge_vk);
+    params.extend_from_slice(FREENET_BITCOIN_TIP_APP_ID);
+    params
+}
+
+fn verify_freenet_pointer_record(state: &[u8], bridge_vk: &[u8; 32]) -> Result<(u32, [u8; 32]), String> {
+    if state.len() != 100 {
+        return Err(format!("pointer state must be 100 bytes, got {}", state.len()));
+    }
+    let version = u32::from_be_bytes([state[0], state[1], state[2], state[3]]);
+    let mut code_hash = [0u8; 32];
+    code_hash.copy_from_slice(&state[4..36]);
+    if code_hash == [0u8; 32] {
+        return Err("pointer withdrawn (zero code_hash)".to_string());
+    }
+    let mut sig_arr = [0u8; 64];
+    sig_arr.copy_from_slice(&state[36..100]);
+    let params = build_freenet_bitcoin_pointer_params(bridge_vk);
+    let mut msg = Vec::with_capacity(FREENET_POINTER_SIG_DOMAIN.len() + params.len() + 36);
+    msg.extend_from_slice(FREENET_POINTER_SIG_DOMAIN);
+    msg.extend_from_slice(&params);
+    msg.extend_from_slice(&state[0..36]);
+    verify_signature(SIG_ALGO_ED25519, &PubKey(*bridge_vk), &msg, &Sig64(sig_arr))
+        .map_err(|_| "invalid freenet-pointer Ed25519 signature".to_string())?;
+    Ok((version, code_hash))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum FreenetBtcNetworkWire {
+    Bitcoin,
+    Testnet4,
+    Signet,
+    Regtest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BtcBytes32Wire([u8; 32]);
+
+impl Serialize for BtcBytes32Wire {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_bytes(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for BtcBytes32Wire {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = [u8; 32];
+            fn expecting(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+                f.write_str("32 bytes")
+            }
+            fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<[u8; 32], E> {
+                <[u8; 32]>::try_from(v).map_err(|_| E::invalid_length(v.len(), &"32 bytes"))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<[u8; 32], A::Error> {
+                let mut out = [0u8; 32];
+                for (i, slot) in out.iter_mut().enumerate() {
+                    *slot = seq
+                        .next_element::<u8>()?
+                        .ok_or_else(|| serde::de::Error::invalid_length(i, &"32 bytes"))?;
+                }
+                Ok(out)
+            }
+        }
+        d.deserialize_bytes(V).map(Self)
+    }
+}
+
+fn parse_btc_network(net: &str) -> FreenetBtcNetworkWire {
+    match net.to_ascii_lowercase().as_str() {
+        "signet" => FreenetBtcNetworkWire::Signet,
+        "testnet4" | "testnet" => FreenetBtcNetworkWire::Testnet4,
+        "regtest" => FreenetBtcNetworkWire::Regtest,
+        _ => FreenetBtcNetworkWire::Bitcoin,
+    }
+}
+
+fn encode_bitcoin_tip_params(bridge_vk: &[u8; 32], network: &str) -> Result<Vec<u8>, String> {
+    #[derive(Serialize)]
+    struct BitcoinTipParamsWire {
+        network: FreenetBtcNetworkWire,
+        trusted_bridges: Vec<BtcBytes32Wire>,
+    }
+    let p = BitcoinTipParamsWire {
+        network: parse_btc_network(network),
+        trusted_bridges: vec![BtcBytes32Wire(*bridge_vk)],
+    };
+    let mut buf = Vec::new();
+    ciborium::ser::into_writer(&p, &mut buf).map_err(|e| format!("cbor encode failed: {e}"))?;
+    Ok(buf)
+}
+
+fn decode_verified_bitcoin_tip_state(
+    raw: &[u8],
+    bridge_vk: &[u8; 32],
+    network: &str,
+) -> Result<serde_json::Value, String> {
+    #[derive(Deserialize)]
+    struct BlockAnchorWire {
+        height: u32,
+        hash: BtcBytes32Wire,
+    }
+    #[derive(Deserialize)]
+    struct TipEntryBodyWire {
+        network: FreenetBtcNetworkWire,
+        anchor: BlockAnchorWire,
+        #[allow(dead_code)]
+        prev_hash: BtcBytes32Wire,
+        block_time: u32,
+        #[allow(dead_code)]
+        tx_count: u32,
+        #[allow(dead_code)]
+        median_time: u32,
+    }
+    #[derive(Deserialize)]
+    struct SignedTipEntryWire {
+        body_cbor: Vec<u8>,
+        bridge: BtcBytes32Wire,
+        signature: Vec<u8>,
+    }
+    #[derive(Deserialize)]
+    struct BlockSummariesWire {
+        blocks: BTreeMap<u32, SignedTipEntryWire>,
+    }
+    #[derive(Deserialize)]
+    struct BitcoinTipStateWire {
+        blocks: BlockSummariesWire,
+    }
+    let expected_net = parse_btc_network(network);
+    let state: BitcoinTipStateWire =
+        ciborium::de::from_reader(raw).map_err(|e| format!("tip state cbor decode failed: {e}"))?;
+    let mut verified: Vec<(u32, [u8; 8], u32)> = Vec::new();
+    for (height_key, entry) in &state.blocks.blocks {
+        if &entry.bridge.0 != bridge_vk {
+            continue;
+        }
+        let Ok(sig_arr) = <[u8; 64]>::try_from(entry.signature.as_slice()) else {
+            continue;
+        };
+        let mut msg = Vec::with_capacity(FREENET_BITCOIN_TIP_DOMAIN.len() + entry.body_cbor.len());
+        msg.extend_from_slice(FREENET_BITCOIN_TIP_DOMAIN);
+        msg.extend_from_slice(&entry.body_cbor);
+        if verify_signature(SIG_ALGO_ED25519, &PubKey(*bridge_vk), &msg, &Sig64(sig_arr)).is_err() {
+            continue;
+        }
+        let Ok(body) = ciborium::de::from_reader::<TipEntryBodyWire, _>(entry.body_cbor.as_slice()) else {
+            continue;
+        };
+        if body.network != expected_net || body.anchor.height != *height_key {
+            continue;
+        }
+        let mut prefix = [0u8; 8];
+        prefix.copy_from_slice(&body.anchor.hash.0[..8]);
+        if prefix == [0u8; 8] {
+            continue;
+        }
+        verified.push((body.anchor.height, prefix, body.block_time));
+    }
+    verified.sort_by_key(|(h, _, _)| *h);
+    let tip_height = verified.last().map(|(h, _, _)| *h);
+    // Select `tip - 2` (2 confirmations deep) for reorg-safe anti-premining anchor
+    let anchor = if verified.len() >= 3 {
+        Some(verified[verified.len() - 3])
+    } else {
+        verified.last().copied()
+    };
+    let blocks_json: Vec<_> = verified
+        .iter()
+        .map(|(h, p, t)| {
+            serde_json::json!({
+                "height": h,
+                "hash_prefix_hex": encode_hex(p),
+                "block_time": t,
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "tip_height": tip_height,
+        "anchor": anchor.map(|(h, p, t)| serde_json::json!({
+            "height": h,
+            "hash_prefix_hex": encode_hex(&p),
+            "block_time": t,
+        })),
+        "verified_blocks": blocks_json,
+    }))
 }
 
 fn encode_shard_manifest_params(layer_id: Hash32) -> Result<Vec<u8>, String> {

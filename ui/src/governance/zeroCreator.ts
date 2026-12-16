@@ -10,7 +10,7 @@
  * - Portable Layer Snapshot export/import (`.geolattice.json`)
  */
 
-import { CivicLayer } from "../types/model";
+import { CivicLayer, ContentRating, ExplorerGovernancePrefs, PowSignalEpochEntry } from "../types/model";
 import { GeoLatticeWasm } from "../wasm/bridge";
 
 export type LdiBucket = "Active" | "Evergreen" | "New";
@@ -19,6 +19,54 @@ export type PowSignalStatus = "Normal" | "Contested" | "Deboosted";
 export type VitalityKind = "LayerVote" | "PointStillValid" | "FavoritePing";
 
 export const BASE_CONTEST_FLOOR_UNITS = 6;
+/** 4-epoch exponential decay weights `[E, E-1, E-2, E-3]` divided by 8 (Fora `pow-signal-core`). */
+export const EPOCH_DECAY_WEIGHTS = [8, 4, 2, 1] as const;
+export const EPOCH_DECAY_DENOM = 8;
+
+export const DEFAULT_EXPLORER_GOV_PREFS: ExplorerGovernancePrefs = {
+  showDeboosted: false,
+  creatorCapEnabled: true,
+  creatorCapMax: 2,
+  showNsfw: false,
+  autoFavoritePing: true,
+  btcAnchoredOnly: false,
+};
+
+export function sanitizeContentRating(raw: unknown): ContentRating {
+  if (raw === "Spicy" || raw === "NSFW") return raw;
+  return "General";
+}
+
+export function sanitizeExplorerGovPrefs(raw: unknown): ExplorerGovernancePrefs {
+  if (!raw || typeof raw !== "object") return { ...DEFAULT_EXPLORER_GOV_PREFS };
+  const o = raw as Record<string, unknown>;
+  const cap = typeof o.creatorCapMax === "number" && Number.isFinite(o.creatorCapMax)
+    ? Math.max(1, Math.min(10, Math.round(o.creatorCapMax)))
+    : DEFAULT_EXPLORER_GOV_PREFS.creatorCapMax;
+  return {
+    showDeboosted: o.showDeboosted === true,
+    creatorCapEnabled: o.creatorCapEnabled !== false,
+    creatorCapMax: cap,
+    showNsfw: o.showNsfw === true,
+    autoFavoritePing: o.autoFavoritePing !== false,
+    btcAnchoredOnly: o.btcAnchoredOnly === true,
+  };
+}
+
+export function signalWorkUnitsForBits(powBits: number): number {
+  const clamped = Math.max(18, Math.min(30, Math.floor(powBits)));
+  return 1 << (clamped - 18);
+}
+
+export interface PowSignalEvaluation {
+  status: PowSignalStatus;
+  threshold: number;
+  weightedDeboost: number;
+  weightedDefend: number;
+  consecutiveContestedEpochs: number;
+  epochCount: number;
+  epochs: Array<{ epoch72h: number; deboost: number; defend: number; contested: boolean }>;
+}
 
 export function ensureLayerGovDefaults(layer: CivicLayer, nowTs: number): void {
   if (!layer.vitality) {
@@ -87,14 +135,167 @@ export function evaluatePresidioStatus(layer: CivicLayer): PresidioStatus {
   return "Normal";
 }
 
-export function evaluatePowSignalStatus(layer: CivicLayer): PowSignalStatus {
+function readEpochUnits(
+  e: PowSignalEpochEntry,
+  btcAnchoredOnly: boolean
+): { deboost: number; defend: number } {
+  if (btcAnchoredOnly) {
+    return {
+      deboost: Math.max(0, e.btcAnchoredDeboostUnits ?? 0),
+      defend: Math.max(0, e.btcAnchoredDefendUnits ?? 0),
+    };
+  }
+  return {
+    deboost: Math.max(0, e.deboostUnits),
+    defend: Math.max(0, e.defendUnits),
+  };
+}
+
+/**
+ * Target activity mass (Fora adaptive contest floor): derived ONLY from community
+ * endorsements (`layerVotes` + `favoritePings`), NEVER from raw point count (so a spammer
+ * cannot inflate their own defense threshold by stuffing spam pins!).
+ */
+export function computeTargetActivityMass(layer: CivicLayer): number {
+  const v = layer.vitality;
+  if (!v) return 0;
+  const communitySignals = Math.max(0, v.layerVotes + v.favoritePings - 3);
+  return Math.min(24, Math.floor(communitySignals * 1.5));
+}
+
+/**
+ * Computes the network-wide median of positive weighted deboost scores across layers
+ * so Moore's-law hardware inflation or blanket network spam raises the contest bar.
+ */
+export function computeNetworkMedianDeboost(
+  layers: CivicLayer[],
+  btcAnchoredOnly = false
+): number {
+  const positives: number[] = [];
+  for (const l of layers) {
+    const s = l.powSignal;
+    if (!s) continue;
+    let wDeb = 0;
+    if (s.epochSeries && s.epochSeries.length > 0) {
+      for (let i = 0; i < Math.min(4, s.epochSeries.length); i++) {
+        const { deboost } = readEpochUnits(s.epochSeries[i], btcAnchoredOnly);
+        wDeb += (deboost * EPOCH_DECAY_WEIGHTS[i]) / EPOCH_DECAY_DENOM;
+      }
+    } else if (!btcAnchoredOnly) {
+      wDeb = s.deboostUnits + s.prevDeboostUnits * 0.5;
+    }
+    if (wDeb > 0) positives.push(wDeb);
+  }
+  if (positives.length === 0) return 0;
+  positives.sort((a, b) => a - b);
+  const mid = Math.floor(positives.length / 2);
+  return positives.length % 2 === 1
+    ? positives[mid]
+    : (positives[mid - 1] + positives[mid]) / 2;
+}
+
+/**
+ * Full Fora-pattern 4-epoch PowSignal evaluation:
+ * - Adaptive threshold: `max(6, networkMedianDeboost / 2, targetActivityMass)`
+ * - Asymmetric defense: contested only when `deboost >= threshold && deboost > 2 * defend`
+ * - Anti-ambush limbo: `Deboosted` requires 3 consecutive contested 72h epochs (`E-2, E-1, E`)
+ *   when 4-epoch series data is available (or 2 consecutive legacy epochs when offline/simulated).
+ */
+export function evaluatePowSignalDetailed(
+  layer: CivicLayer,
+  opts?: { networkMedianDeboost?: number; btcAnchoredOnly?: boolean }
+): PowSignalEvaluation {
   const s = layer.powSignal;
-  if (!s) return "Normal";
-  const curExceeds = s.deboostUnits >= BASE_CONTEST_FLOOR_UNITS && s.deboostUnits >= s.defendUnits * 2;
-  const prevExceeds = s.prevDeboostUnits >= BASE_CONTEST_FLOOR_UNITS && s.prevDeboostUnits >= s.prevDefendUnits * 2;
-  if (curExceeds && prevExceeds) return "Deboosted";
-  if (curExceeds || prevExceeds) return "Contested";
-  return "Normal";
+  const btcAnchoredOnly = opts?.btcAnchoredOnly === true;
+  const medianHalf = Math.floor((opts?.networkMedianDeboost ?? 0) / 2);
+  const activityMass = computeTargetActivityMass(layer);
+  const threshold = Math.max(BASE_CONTEST_FLOOR_UNITS, medianHalf, activityMass);
+
+  if (!s) {
+    return {
+      status: "Normal",
+      threshold,
+      weightedDeboost: 0,
+      weightedDefend: 0,
+      consecutiveContestedEpochs: 0,
+      epochCount: 0,
+      epochs: [],
+    };
+  }
+
+  if (s.epochSeries && s.epochSeries.length > 0) {
+    const slice = s.epochSeries.slice(0, 4);
+    let weightedDeboost = 0;
+    let weightedDefend = 0;
+    const epochs = slice.map((ep, idx) => {
+      const { deboost, defend } = readEpochUnits(ep, btcAnchoredOnly);
+      weightedDeboost += (deboost * EPOCH_DECAY_WEIGHTS[idx]) / EPOCH_DECAY_DENOM;
+      weightedDefend += (defend * EPOCH_DECAY_WEIGHTS[idx]) / EPOCH_DECAY_DENOM;
+      const contested = deboost >= threshold && deboost > defend * 2;
+      return { epoch72h: ep.epoch72h, deboost, defend, contested };
+    });
+
+    let consecutive = 0;
+    for (let i = 0; i < Math.min(3, epochs.length); i++) {
+      if (epochs[i].contested) consecutive++;
+      else break;
+    }
+
+    const weightedContested =
+      weightedDeboost >= threshold && weightedDeboost > weightedDefend * 2;
+    let status: PowSignalStatus = "Normal";
+    if (epochs.length >= 3 && epochs[0].contested && epochs[1].contested && epochs[2].contested) {
+      status = "Deboosted";
+    } else if (epochs[0].contested || weightedContested || epochs.some((e) => e.contested)) {
+      status = "Contested";
+    }
+
+    return {
+      status,
+      threshold,
+      weightedDeboost: Math.round(weightedDeboost * 10) / 10,
+      weightedDefend: Math.round(weightedDefend * 10) / 10,
+      consecutiveContestedEpochs: consecutive,
+      epochCount: epochs.length,
+      epochs,
+    };
+  }
+
+  // Legacy / offline fallback (2 fields: current + prev)
+  if (btcAnchoredOnly) {
+    return {
+      status: "Normal",
+      threshold,
+      weightedDeboost: 0,
+      weightedDefend: 0,
+      consecutiveContestedEpochs: 0,
+      epochCount: 0,
+      epochs: [],
+    };
+  }
+  const curExceeds = s.deboostUnits >= threshold && s.deboostUnits > s.defendUnits * 2;
+  const prevExceeds = s.prevDeboostUnits >= threshold && s.prevDeboostUnits > s.prevDefendUnits * 2;
+  const status: PowSignalStatus =
+    curExceeds && prevExceeds ? "Deboosted" : curExceeds || prevExceeds ? "Contested" : "Normal";
+  return {
+    status,
+    threshold,
+    weightedDeboost: Math.round((s.deboostUnits + s.prevDeboostUnits * 0.5) * 10) / 10,
+    weightedDefend: Math.round((s.defendUnits + s.prevDefendUnits * 0.5) * 10) / 10,
+    consecutiveContestedEpochs: curExceeds ? (prevExceeds ? 2 : 1) : 0,
+    epochCount: 2,
+    epochs: [
+      { epoch72h: 0, deboost: s.deboostUnits, defend: s.defendUnits, contested: curExceeds },
+      { epoch72h: 0, deboost: s.prevDeboostUnits, defend: s.prevDefendUnits, contested: prevExceeds },
+    ],
+  };
+}
+
+export function evaluatePowSignalStatus(
+  layer: CivicLayer,
+  opts?: { networkMedianDeboost?: number; btcAnchoredOnly?: boolean }
+): PowSignalStatus {
+  return evaluatePowSignalDetailed(layer, opts).status;
 }
 
 export function applyOverlayRedactions(
@@ -166,19 +367,27 @@ export function submitPowSignalBallot(
   wasm: GeoLatticeWasm,
   layer: CivicLayer,
   direction: "Deboost" | "Defend",
-  nowTs: number
+  nowTs: number,
+  powBits = 19
 ): { nonce: number; workUnits: number; status: PowSignalStatus; elapsedMs: number } {
   ensureLayerGovDefaults(layer, nowTs);
+  const clampedBits = Math.max(18, Math.min(24, Math.floor(powBits)));
   const epoch72h = Math.floor(nowTs / (72 * 3600));
-  const payload = `geolattice:pow-signal:v1:${layer.layerId}:${epoch72h}:${direction}:${nowTs}`;
+  const payload = `geolattice:pow-signal:v1:${layer.layerId}:${epoch72h}:${direction}:${clampedBits}:${nowTs}`;
   const challengeHex = wasm.blake3Hex(utf8ToHex(payload));
   const t0 = performance.now();
-  const res = wasm.powSolveStep(challengeHex, 12 * 256, 0, 250_000);
+  // Offline preview scales demo work gently (12..14 bits) while crediting exact selected work units
+  const demoBits = Math.min(14, 12 + Math.floor((clampedBits - 18) / 2));
+  const res = wasm.powSolveStep(challengeHex, demoBits * 256, 0, 500_000);
   const elapsedMs = performance.now() - t0;
-  const workUnits = 2; // equivalent to 19-bit click (2 work units)
+  const workUnits = signalWorkUnitsForBits(clampedBits);
 
   if (direction === "Deboost") layer.powSignal!.deboostUnits += workUnits;
   else layer.powSignal!.defendUnits += workUnits;
+  if (layer.powSignal!.epochSeries && layer.powSignal!.epochSeries.length > 0 && layer.powSignal!.epochSeries[0].epoch72h === epoch72h) {
+    if (direction === "Deboost") layer.powSignal!.epochSeries[0].deboostUnits += workUnits;
+    else layer.powSignal!.epochSeries[0].defendUnits += workUnits;
+  }
 
   return {
     nonce: res.nonce ?? 0,

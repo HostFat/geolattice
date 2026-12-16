@@ -316,6 +316,10 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               <button type="button" data-le-filter="Mine">Mine</button>
             </div>
             <button type="button" id="btn-le-hide-empty" class="pill ok" aria-pressed="true" style="cursor:pointer;font-size:11px;padding:3px 8px;" title="Ignore empty layers (0 pts) by default — click to include empty layers">Hide empty: ON</button>
+            <button type="button" id="btn-le-toggle-deboosted" class="pill" aria-pressed="false" style="cursor:pointer;font-size:11px;padding:3px 8px;" title="Deboosted layers are hidden from public discovery after 3 consecutive contested 72h epochs — click to show them anyway (zero censorship)">Deboosted: Hidden</button>
+            <button type="button" id="btn-le-toggle-creator-cap" class="pill ok" aria-pressed="true" style="cursor:pointer;font-size:11px;padding:3px 8px;" title="Limit public discovery tabs to max 2 layers per creator by default — click to remove cap">Creator cap: 2</button>
+            <button type="button" id="btn-le-toggle-nsfw" class="pill" aria-pressed="false" style="cursor:pointer;font-size:11px;padding:3px 8px;" title="NSFW-rated layers are hidden and generate zero network fetches until you enable this local toggle">NSFW: OFF</button>
+            <button type="button" id="btn-le-toggle-btc-only" class="pill" aria-pressed="false" style="cursor:pointer;font-size:11px;padding:3px 8px;" title="Under a pre-mined PoW signal attack, enable this to count only Deboost/Defend ballots cryptographically anchored to a recent Bitcoin block (freenet-bitcoin tip - 2)">BTC-only: OFF</button>
             <select id="le-topic-filter" title="Filter by layer topic" style="width:auto;min-width:105px;font-size:11px;padding:3px 6px;">
               <option value="all" selected>Topic: All</option>
               ${LAYER_TOPICS.map((t) => `<option value="${t}">${t}</option>`).join("")}
@@ -352,6 +356,11 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <select id="nl-topic" style="flex:1;">
               ${LAYER_TOPICS.map((t) => `<option value="${t}" ${t === "Civic" ? "selected" : ""}>${t}</option>`).join("")}
             </select>
+            <select id="nl-rating" title="3-tier content rating: NSFW layers stay hidden with zero background fetch until a user enables NSFW locally" style="width:auto;min-width:104px;">
+              <option value="General" selected>General</option>
+              <option value="Spicy">Spicy</option>
+              <option value="NSFW">NSFW (18+)</option>
+            </select>
           </div>
           <div class="row">
             <input type="text" id="nl-desc" placeholder="Short description (optional)" />
@@ -384,6 +393,10 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <input type="number" id="nl-area" value="25" min="1" max="510000000" style="width:120px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:4px 8px;" />
             <span id="nl-target-preview" class="pill">Genesis: —</span>
           </div>
+          <label style="display:flex;align-items:center;gap:6px;font-size:11px;color:#a7f3d0;margin:4px 0;cursor:pointer;" title="Mines 22-bit genesis PoW (~10–15s) to reserve a slot in LdiAnnounceContract's Protected half, immune to low-PoW spam floods">
+            <input type="checkbox" id="nl-protected-slot" />
+            🛡 Protected LDI Slot (22-bit PoW, ~10–15s — immune to spam eviction)
+          </label>
           <div class="row">
             <label class="mono" style="white-space:nowrap;">Center:</label>
             <input type="number" id="nl-lat" step="0.0001" value="51.5074" title="Center latitude" style="width:92px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:3px 6px;font-size:11px;" />
@@ -581,7 +594,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <div class="row">
               <button id="btn-freenet-discover-ldi" title="Discover layers & shards near the current map center, active layer, and Global tier">Discover Here (LDI)</button>
               <button type="button" id="btn-share-active-layer" class="primary" title="Create a shareable Freenet link, Map Card PNG & QR for this layer">🔗 Share</button>
-              <button id="btn-layer-still-valid" title="Sign an Evergreen Still Valid vote so this layer stays discoverable">✓ Still Valid</button>
+              <button id="btn-layer-still-valid" title="Cast an anonymous 17-bit PoW endorsement (1 per user per 72h) so quality layers rank higher">▲ Endorse</button>
             </div>
             <div class="row">
               <button id="btn-hide-active-layer" title="Hide the active layer locally (samples or Freenet layers)">Hide Layer</button>
@@ -638,11 +651,26 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
                 <button type="button" id="btn-filter-reset" title="Clear all map filters">Reset</button>
               </div>
             </details>
+            <details class="collapsible-section" id="pow-signals-details">
+              <summary><span id="pow-signals-summary">Community PoW Signals (72h Anti-Spam · Normal)</span></summary>
+              <div class="row" style="margin-bottom:4px;gap:4px;flex-wrap:wrap;">
+                <select id="signal-pow-bits" title="PoW work strength for Deboost/Defend ballot (higher bits = exponentially stronger signal)" style="width:auto;min-width:106px;font-size:11px;padding:3px 6px;">
+                  <option value="18" selected>18b · 1u (~1s)</option>
+                  <option value="20">20b · 4u (~4s)</option>
+                  <option value="22">22b · 16u (~15s)</option>
+                </select>
+                <button id="btn-signal-deboost" title="Cast a 72h PoW Contest/Deboost signal against spam (requires 3 consecutive 72h epochs to deboost)">⚠ Contest</button>
+                <button id="btn-signal-defend" title="Cast a 72h PoW Defend signal (defending costs half as much work as attacking)">🛡 Defend</button>
+              </div>
+              <div id="pow-signal-detail" class="mono" style="font-size:10.5px;margin-bottom:4px;">4-epoch window (E..E-3): Deboost 0u · Defend 0u · Floor 6u</div>
+              <label style="display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer;">
+                <input type="checkbox" id="chk-auto-fav-ping" checked />
+                Send anonymous 16-bit FavoritePing when starring (★) a live layer
+              </label>
+            </details>
             <details class="collapsible-section" id="layer-signals-details" open>
               <summary>Multi-Layer Overlay, Cross-Join &amp; Map Export</summary>
               <div class="row advanced-only">
-                <button id="btn-signal-deboost" title="72h PoW community deboost signal">Deboost (72h)</button>
-                <button id="btn-signal-defend" title="72h PoW community defend signal">Defend (72h)</button>
                 <button id="btn-export-snapshot" title="Download portable GeoLattice JSON snapshot">JSON ↓</button>
               </div>
               <div class="row" style="margin-bottom:4px;">

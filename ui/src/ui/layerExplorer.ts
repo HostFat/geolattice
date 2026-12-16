@@ -8,11 +8,16 @@
 import {
   classifyLayerBuckets,
   computeEvergreenVitality,
+  computeNetworkMedianDeboost,
+  DEFAULT_EXPLORER_GOV_PREFS,
   ensureLayerGovDefaults,
-  evaluatePowSignalStatus,
+  evaluatePowSignalDetailed,
+  evaluatePresidioStatus,
+  PowSignalEvaluation,
+  sanitizeContentRating,
 } from "../governance/zeroCreator";
 import { isLayerFavorite } from "../state/workspaceHelper";
-import { CivicLayer, Coord, inferLayerTopic, LayerTopic } from "../types/model";
+import { CivicLayer, ContentRating, Coord, ExplorerGovernancePrefs, inferLayerTopic, LayerTopic } from "../types/model";
 
 export type ExplorerTab = "area" | "subscribed" | "global" | "network" | "samples" | "hidden";
 export type ExplorerFilter = "all" | "Light" | "Heavy" | "Evergreen" | "Mine";
@@ -37,6 +42,8 @@ export interface ExplorerLayerRow {
   evergreenScore: number;
   rankScore: number;
   signalStatus: "Normal" | "Contested" | "Deboosted";
+  signalEval: PowSignalEvaluation;
+  contentRating: ContentRating;
   latestTs: number;
 }
 
@@ -46,6 +53,9 @@ export interface ExplorerQueryResult {
   remaining: number;
   tabCounts: Record<ExplorerTab, number>;
   skippedEmptyCount: number;
+  hiddenDeboostedCount: number;
+  hiddenNsfwCount: number;
+  cappedCreatorCount: number;
 }
 
 const TIER_LABELS: Record<number, string> = {
@@ -78,15 +88,41 @@ export function isLayerInArea(layer: CivicLayer, mapCenter: Coord, bounds: GeoBo
   return haversineKm(layer.center, mapCenter) <= approxRadiusKm;
 }
 
-export function computeFastRankScore(layer: CivicLayer, cutoffTs: number): number {
+/**
+ * Anti-spam discovery ranking (Fora-aligned):
+ * - Logarithmic point contribution `log2(1 + pts) * 3.5` stops point-stuffing spam.
+ * - Unique community PoW endorsements (`VitalityPing` / `evergreenScore`) dominate ranking.
+ * - Active OwnerCanary & healthy Presidio earn a modest boost; frozen/stale layers lose priority.
+ * - Protected 22-bit PoW slot adds a small tiebreak (+2), never GPU pay-to-win.
+ * - 4-epoch adaptive PowSignal attenuates `Contested` (0.7×) and `Deboosted` (0.15×).
+ */
+export function computeFastRankScore(
+  layer: CivicLayer,
+  cutoffTs: number,
+  opts?: { networkMedianDeboost?: number; btcAnchoredOnly?: boolean }
+): number {
   ensureLayerGovDefaults(layer, cutoffTs);
   const pts = layer.points.length;
+  const pointScore = Math.log2(1 + pts) * 3.5;
   const evergreen = computeEvergreenVitality(layer);
-  const sig = evaluatePowSignalStatus(layer);
+  const sigEval = evaluatePowSignalDetailed(layer, opts);
+  const presidio = evaluatePresidioStatus(layer);
+  const canaryAgeDays =
+    layer.ownerCanaryTs > 0 ? Math.max(0, (cutoffTs - layer.ownerCanaryTs) / 86_400) : 999;
+  const cadence = Math.max(1, layer.ownerCanaryCadenceDays || 30);
+  const canaryBonus = canaryAgeDays <= cadence ? 4 : canaryAgeDays <= cadence * 2 ? 1.5 : 0;
+  const presidioAdj = presidio === "Frozen" ? -3 : presidio === "Quarantined" ? -1 : 0;
+  const protectedBonus = layer.ldiProtectedSlot ? 2 : 0;
+  const liveBonus = layer.freenetLayerContractId ? 3 : 0;
   const arrivalMult = 1 / (1 + Math.max(0, layer.recentArrivals ?? 0) * 0.08);
-  const sigMult = sig === "Deboosted" ? 0.2 : sig === "Contested" ? 0.7 : 1.0;
-  const base = (pts * 2.5 + evergreen * 1.2 + (layer.freenetLayerContractId ? 4 : 0)) * arrivalMult * sigMult;
-  return Math.round(base * 10) / 10;
+  const sigMult = sigEval.status === "Deboosted" ? 0.15 : sigEval.status === "Contested" ? 0.7 : 1.0;
+  const raw = Math.max(
+    0,
+    (pointScore + evergreen * 2.2 + canaryBonus + presidioAdj + protectedBonus + liveBonus) *
+      arrivalMult *
+      sigMult
+  );
+  return Math.round(raw * 10) / 10;
 }
 
 export function queryExplorerLayers(opts: {
@@ -105,9 +141,17 @@ export function queryExplorerLayers(opts: {
   limit: number;
   hideEmpty?: boolean;
   activeLayerIdx?: number;
+  govPrefs?: Partial<ExplorerGovernancePrefs>;
 }): ExplorerQueryResult {
   const q = opts.searchQuery.trim().toLowerCase();
   const hideEmpty = opts.hideEmpty ?? false;
+  const prefs: ExplorerGovernancePrefs = opts.govPrefs
+    ? { ...DEFAULT_EXPLORER_GOV_PREFS, ...opts.govPrefs }
+    : { ...DEFAULT_EXPLORER_GOV_PREFS, creatorCapEnabled: false };
+  const isPublicDiscoveryTab =
+    opts.tab === "area" || opts.tab === "global" || opts.tab === "network";
+  const networkMedianDeboost = computeNetworkMedianDeboost(opts.layers, prefs.btcAnchoredOnly);
+  const sigOpts = { networkMedianDeboost, btcAnchoredOnly: prefs.btcAnchoredOnly };
   const tabCounts: Record<ExplorerTab, number> = {
     area: 0,
     subscribed: 0,
@@ -117,12 +161,33 @@ export function queryExplorerLayers(opts: {
     hidden: 0,
   };
   let skippedEmptyCount = 0;
+  let hiddenDeboostedCount = 0;
+  let hiddenNsfwCount = 0;
+  let cappedCreatorCount = 0;
 
   const isRowEmptyForHide = (r: { layer: CivicLayer; index: number; isSubscribed: boolean; isHidden: boolean }): boolean => {
     if (!hideEmpty || q.length >= 2) return false;
     if (r.isHidden || r.isSubscribed) return false;
     if (opts.activeLayerIdx !== undefined && r.index === opts.activeLayerIdx) return false;
     return r.layer.points.length === 0;
+  };
+
+  const isRowGatedInPublic = (r: {
+    index: number;
+    isSubscribed: boolean;
+    isMine: boolean;
+    isHidden: boolean;
+    signalStatus: "Normal" | "Contested" | "Deboosted";
+    contentRating: ContentRating;
+  }): "deboosted" | "nsfw" | null => {
+    if (r.isHidden) return null;
+    if (!prefs.showNsfw && r.contentRating === "NSFW") {
+      if (!r.isSubscribed && !r.isMine && r.index !== opts.activeLayerIdx) return "nsfw";
+    }
+    if (!prefs.showDeboosted && r.signalStatus === "Deboosted") {
+      if (!r.isSubscribed && !r.isMine) return "deboosted";
+    }
+    return null;
   };
 
   const rows: ExplorerLayerRow[] = [];
@@ -136,28 +201,17 @@ export function queryExplorerLayers(opts: {
     const inArea = isLayerInArea(layer, opts.mapCenter, opts.bounds);
     const distanceKm = layer.center ? haversineKm(layer.center, opts.mapCenter) : null;
     const evergreenScore = computeEvergreenVitality(layer);
-    const rankScore = computeFastRankScore(layer, opts.cutoffTs);
-    const signalStatus = evaluatePowSignalStatus(layer);
+    const signalEval = evaluatePowSignalDetailed(layer, sigOpts);
+    const signalStatus = signalEval.status;
+    const contentRating = sanitizeContentRating(layer.contentRating);
+    const rankScore = computeFastRankScore(layer, opts.cutoffTs, sigOpts);
     const latestTs = Math.max(
       layer.ownerCanaryTs || 0,
       layer.vitality?.lastPingTs || 0,
       ...layer.points.map((p) => p.createdTs)
     );
 
-    const emptySkipped = isRowEmptyForHide({ layer, index: i, isSubscribed, isHidden });
-    if (isHidden) {
-      tabCounts.hidden += 1;
-    } else if (!emptySkipped) {
-      if (inArea) tabCounts.area += 1;
-      if (isSubscribed) tabCounts.subscribed += 1;
-      if (layer.ldiTier === 0) tabCounts.global += 1;
-      if (!isSample) tabCounts.network += 1;
-      if (isSample) tabCounts.samples += 1;
-    } else {
-      skippedEmptyCount += 1;
-    }
-
-    rows.push({
+    const row: ExplorerLayerRow = {
       layer,
       index: i,
       distanceKm,
@@ -169,14 +223,40 @@ export function queryExplorerLayers(opts: {
       evergreenScore,
       rankScore,
       signalStatus,
+      signalEval,
+      contentRating,
       latestTs,
-    });
+    };
+
+    const emptySkipped = isRowEmptyForHide(row);
+    const publicGate = isRowGatedInPublic(row);
+    if (isHidden) {
+      tabCounts.hidden += 1;
+    } else {
+      if (isSubscribed) tabCounts.subscribed += 1;
+      if (publicGate === "deboosted") hiddenDeboostedCount += 1;
+      if (publicGate === "nsfw") hiddenNsfwCount += 1;
+      if (!emptySkipped && !publicGate) {
+        if (inArea) tabCounts.area += 1;
+        if (layer.ldiTier === 0) tabCounts.global += 1;
+        if (!isSample) tabCounts.network += 1;
+        if (isSample) tabCounts.samples += 1;
+      } else if (emptySkipped) {
+        skippedEmptyCount += 1;
+      }
+    }
+
+    rows.push(row);
   }
 
   let filtered = rows.filter((r) => {
     if (opts.tab === "hidden") return r.isHidden;
     if (r.isHidden) return false;
     if (opts.tab !== "subscribed" && isRowEmptyForHide(r)) return false;
+    if (isPublicDiscoveryTab && opts.filter !== "Mine") {
+      const gate = isRowGatedInPublic(r);
+      if (gate !== null) return false;
+    }
     if (opts.tab === "area") return r.inArea;
     if (opts.tab === "subscribed") return r.isSubscribed;
     if (opts.tab === "global") return r.layer.ldiTier === 0;
@@ -226,6 +306,32 @@ export function queryExplorerLayers(opts: {
     return (a.distanceKm ?? 999_999) - (b.distanceKm ?? 999_999);
   });
 
+  // Per-creator local cap on public discovery tabs (anti-Sybil diversity, skipped on search / Mine / Favorites)
+  if (
+    isPublicDiscoveryTab &&
+    prefs.creatorCapEnabled &&
+    opts.filter !== "Mine" &&
+    q.length < 2
+  ) {
+    const perOwnerCount = new Map<string, number>();
+    const capped: ExplorerLayerRow[] = [];
+    for (const r of filtered) {
+      if (r.isSubscribed || r.isSample || r.index === opts.activeLayerIdx) {
+        capped.push(r);
+        continue;
+      }
+      const ownerKey = r.layer.ownerPk || r.layer.layerId;
+      const seen = perOwnerCount.get(ownerKey) ?? 0;
+      if (seen >= prefs.creatorCapMax) {
+        cappedCreatorCount += 1;
+        continue;
+      }
+      perOwnerCount.set(ownerKey, seen + 1);
+      capped.push(r);
+    }
+    filtered = capped;
+  }
+
   const totalMatching = filtered.length;
   const pageItems = filtered.slice(0, Math.max(1, opts.limit));
   return {
@@ -234,6 +340,9 @@ export function queryExplorerLayers(opts: {
     remaining: Math.max(0, totalMatching - pageItems.length),
     tabCounts,
     skippedEmptyCount,
+    hiddenDeboostedCount,
+    hiddenNsfwCount,
+    cappedCreatorCount,
   };
 }
 
@@ -280,6 +389,10 @@ export function createLayerExplorer(opts: {
   onHideAllSamples: () => void;
   onRestoreAllHidden: () => void;
   onDiscoverHere: () => Promise<{ status: string; discoveredCount: number; ok: boolean }>;
+  getGovPrefs?: () => ExplorerGovernancePrefs;
+  onChangeGovPrefs?: (next: ExplorerGovernancePrefs) => void;
+  onEndorseLayer?: (layerId: string) => Promise<void>;
+  onDefendLayer?: (layerId: string) => Promise<void>;
 }): LayerExplorerController {
   const modal = document.getElementById("layer-explorer-modal") as HTMLElement;
   const btnOpen = document.getElementById("btn-layer-explorer") as HTMLButtonElement;
@@ -290,6 +403,10 @@ export function createLayerExplorer(opts: {
   const tabsEl = document.getElementById("le-tabs") as HTMLElement;
   const filterChipsEl = document.getElementById("le-filter-chips") as HTMLElement;
   const btnHideEmpty = document.getElementById("btn-le-hide-empty") as HTMLButtonElement | null;
+  const btnToggleDeboosted = document.getElementById("btn-le-toggle-deboosted") as HTMLButtonElement | null;
+  const btnToggleCreatorCap = document.getElementById("btn-le-toggle-creator-cap") as HTMLButtonElement | null;
+  const btnToggleNsfw = document.getElementById("btn-le-toggle-nsfw") as HTMLButtonElement | null;
+  const btnToggleBtcOnly = document.getElementById("btn-le-toggle-btc-only") as HTMLButtonElement | null;
   const topicSelect = document.getElementById("le-topic-filter") as HTMLSelectElement | null;
   const sortSelect = document.getElementById("le-sort") as HTMLSelectElement;
   const listEl = document.getElementById("le-list") as HTMLElement;
@@ -316,11 +433,20 @@ export function createLayerExplorer(opts: {
     hidden: 0,
   };
 
+  let localGovPrefs: ExplorerGovernancePrefs = { ...DEFAULT_EXPLORER_GOV_PREFS };
+  const getPrefs = (): ExplorerGovernancePrefs => opts.getGovPrefs?.() ?? localGovPrefs;
+  const updatePrefs = (patch: Partial<ExplorerGovernancePrefs>): void => {
+    const next: ExplorerGovernancePrefs = { ...getPrefs(), ...patch };
+    localGovPrefs = next;
+    opts.onChangeGovPrefs?.(next);
+  };
+
   function render(): void {
     const layers = opts.getLayers();
     const activeIdx = opts.getActiveLayerIdx();
     const activeLayer = layers[activeIdx];
     const hiddenSet = opts.getHiddenLayerIds();
+    const govPrefs = getPrefs();
 
     const result = queryExplorerLayers({
       layers,
@@ -338,6 +464,7 @@ export function createLayerExplorer(opts: {
       limit: pageLimit,
       hideEmpty: hideEmptyLayers,
       activeLayerIdx: activeIdx,
+      govPrefs,
     });
     lastTabCounts = result.tabCounts;
 
@@ -349,6 +476,38 @@ export function createLayerExplorer(opts: {
           ? `Hide empty (${result.skippedEmptyCount})`
           : "Hide empty: ON"
         : "Show empty: ALL";
+    }
+    if (btnToggleDeboosted) {
+      btnToggleDeboosted.className = `pill ${govPrefs.showDeboosted ? "warn" : ""}`;
+      btnToggleDeboosted.setAttribute("aria-pressed", String(govPrefs.showDeboosted));
+      btnToggleDeboosted.textContent = govPrefs.showDeboosted
+        ? "Deboosted: Shown"
+        : result.hiddenDeboostedCount > 0
+          ? `Show deboosted (${result.hiddenDeboostedCount})`
+          : "Deboosted: Hidden";
+    }
+    if (btnToggleCreatorCap) {
+      btnToggleCreatorCap.className = `pill ${govPrefs.creatorCapEnabled ? "ok" : ""}`;
+      btnToggleCreatorCap.setAttribute("aria-pressed", String(govPrefs.creatorCapEnabled));
+      btnToggleCreatorCap.textContent = govPrefs.creatorCapEnabled
+        ? result.cappedCreatorCount > 0
+          ? `Creator cap: ${govPrefs.creatorCapMax} (-${result.cappedCreatorCount})`
+          : `Creator cap: ${govPrefs.creatorCapMax}`
+        : "Creator cap: OFF";
+    }
+    if (btnToggleNsfw) {
+      btnToggleNsfw.className = `pill ${govPrefs.showNsfw ? "danger" : ""}`;
+      btnToggleNsfw.setAttribute("aria-pressed", String(govPrefs.showNsfw));
+      btnToggleNsfw.textContent = govPrefs.showNsfw
+        ? "NSFW: ON"
+        : result.hiddenNsfwCount > 0
+          ? `NSFW: OFF (${result.hiddenNsfwCount})`
+          : "NSFW: OFF";
+    }
+    if (btnToggleBtcOnly) {
+      btnToggleBtcOnly.className = `pill ${govPrefs.btcAnchoredOnly ? "ok" : ""}`;
+      btnToggleBtcOnly.setAttribute("aria-pressed", String(govPrefs.btcAnchoredOnly));
+      btnToggleBtcOnly.textContent = govPrefs.btcAnchoredOnly ? "BTC-only: ON" : "BTC-only: OFF";
     }
 
     // Update topbar picker button label, status icon & nearby badge
@@ -410,7 +569,16 @@ export function createLayerExplorer(opts: {
     // Only rebuild the card list when modal is open (zero DOM cost while browsing map!)
     if (modal.style.display !== "flex") return;
 
-    summaryEl.textContent = `Showing ${result.pageItems.length} of ${result.totalMatching} layer(s) · Favorites ★: ${result.tabCounts.subscribed}${result.skippedEmptyCount > 0 ? ` · ${result.skippedEmptyCount} empty hidden` : ""}`;
+    const extraSummary: string[] = [];
+    if (result.skippedEmptyCount > 0) extraSummary.push(`${result.skippedEmptyCount} empty hidden`);
+    if (result.hiddenDeboostedCount > 0 && !govPrefs.showDeboosted) {
+      extraSummary.push(`${result.hiddenDeboostedCount} deboosted hidden`);
+    }
+    if (result.cappedCreatorCount > 0) extraSummary.push(`${result.cappedCreatorCount} creator-capped`);
+    if (result.hiddenNsfwCount > 0 && !govPrefs.showNsfw) {
+      extraSummary.push(`${result.hiddenNsfwCount} NSFW hidden`);
+    }
+    summaryEl.textContent = `Showing ${result.pageItems.length} of ${result.totalMatching} layer(s) · Favorites ★: ${result.tabCounts.subscribed}${extraSummary.length > 0 ? ` · ${extraSummary.join(" · ")}` : ""}`;
 
     // Contextual batch actions for Samples / Hidden tabs
     if (activeTab === "samples" && result.tabCounts.samples > 0) {
@@ -456,12 +624,31 @@ export function createLayerExplorer(opts: {
                 ? `<span class="pill le-pill">Live</span>`
                 : `<span class="pill le-pill">Local</span>`;
           const topicBadge = `<span class="pill le-pill" title="Layer topic category">${escHtml(inferLayerTopic(row.layer))}</span>`;
+          const ratingBadge =
+            row.contentRating === "NSFW"
+              ? `<span class="pill danger le-pill" title="NSFW content rating">NSFW</span>`
+              : row.contentRating === "Spicy"
+                ? `<span class="pill warn le-pill" title="Spicy content rating">Spicy</span>`
+                : "";
+          const protectedBadge = row.layer.ldiProtectedSlot
+            ? `<span class="pill ok le-pill" title="22-bit PoW protected anti-Sybil LDI slot">🛡 22b</span>`
+            : "";
           const sigBadge =
             row.signalStatus === "Deboosted"
-              ? `<span class="pill danger le-pill">Deboosted</span>`
+              ? `<span class="pill danger le-pill" title="Deboosted after 3 consecutive contested 72h epochs (weighted ${row.signalEval.weightedDeboost}u vs ${row.signalEval.weightedDefend}u)">Deboosted</span>`
               : row.signalStatus === "Contested"
-                ? `<span class="pill warn le-pill">Contested</span>`
+                ? `<span class="pill warn le-pill" title="72h anti-ambush limbo (${row.signalEval.consecutiveContestedEpochs}/3 epochs) — Defend costs half!">⚠ Contested (${row.signalEval.consecutiveContestedEpochs}/3)</span>`
                 : "";
+          const endorseBtn =
+            !row.isHidden && opts.onEndorseLayer && (row.layer.freenetLayerContractId || !row.isSample)
+              ? `<button type="button" class="le-act-btn" data-le-endorse="${escHtml(row.layer.layerId)}" title="Cast anonymous 17-bit PoW Endorse vote (1/user/72h) to boost discovery">▲ ${row.layer.vitality?.layerVotes ?? 0}</button>`
+              : "";
+          const defendBtn =
+            !row.isHidden &&
+            opts.onDefendLayer &&
+            (row.signalStatus === "Contested" || row.signalStatus === "Deboosted")
+              ? `<button type="button" class="le-act-btn primary" style="background:rgba(16,185,129,0.22);border-color:rgba(16,185,129,0.7);color:#a7f3d0;" data-le-defend="${escHtml(row.layer.layerId)}" title="Cast 72h PoW Defend ballot (defending costs half as much as attacking)">🛡 Defend</button>`
+              : "";
           const subBtn = row.isHidden
             ? ""
             : `<button type="button" class="le-act-btn ${row.isSubscribed ? "fav-active" : ""}" data-le-sub="${escHtml(row.layer.layerId)}" title="${row.isSubscribed ? "Remove from Favorites ★" : "Add to Favorites ★"}">${row.isSubscribed ? "★" : "☆"}</button>`;
@@ -499,11 +686,11 @@ export function createLayerExplorer(opts: {
               <div class="le-card-title" data-le-open="${row.index}" title="${escHtml(row.layer.description || row.layer.name)}">
                 <strong>${escHtml(row.layer.name)}</strong>
               </div>
-              <div class="le-card-badges">${topicBadge}${weightBadge}${sourceBadge}${sigBadge}</div>
+              <div class="le-card-badges">${topicBadge}${ratingBadge}${protectedBadge}${weightBadge}${sourceBadge}${sigBadge}</div>
             </div>
             <div class="le-card-bottom">
               <span class="mono">${escHtml(distText)} · S:${row.rankScore.toFixed(1)} · Ev:${row.evergreenScore} · ${row.layer.points.length} pts</span>
-              <div class="le-card-actions">${openBtn}${overlayBtn}${crossBtn}${shareBtn}${subBtn}${deleteBtn}${hideBtn}</div>
+              <div class="le-card-actions">${openBtn}${defendBtn}${endorseBtn}${overlayBtn}${crossBtn}${shareBtn}${subBtn}${deleteBtn}${hideBtn}</div>
             </div>
           </div>`;
         })
@@ -565,6 +752,40 @@ export function createLayerExplorer(opts: {
           const id = btn.dataset.leDelete;
           if (id && opts.onDeleteLocalDraft) {
             opts.onDeleteLocalDraft(id);
+            render();
+          }
+        });
+      });
+      listEl.querySelectorAll<HTMLButtonElement>("button[data-le-endorse]").forEach((btn) => {
+        btn.addEventListener("click", async (ev) => {
+          ev.stopPropagation();
+          const id = btn.dataset.leEndorse;
+          if (!id || !opts.onEndorseLayer) return;
+          btn.disabled = true;
+          const prev = btn.textContent;
+          btn.textContent = "⏳";
+          try {
+            await opts.onEndorseLayer(id);
+          } finally {
+            btn.disabled = false;
+            btn.textContent = prev;
+            render();
+          }
+        });
+      });
+      listEl.querySelectorAll<HTMLButtonElement>("button[data-le-defend]").forEach((btn) => {
+        btn.addEventListener("click", async (ev) => {
+          ev.stopPropagation();
+          const id = btn.dataset.leDefend;
+          if (!id || !opts.onDefendLayer) return;
+          btn.disabled = true;
+          const prev = btn.textContent;
+          btn.textContent = "⏳ PoW…";
+          try {
+            await opts.onDefendLayer(id);
+          } finally {
+            btn.disabled = false;
+            btn.textContent = prev;
             render();
           }
         });
@@ -648,6 +869,30 @@ export function createLayerExplorer(opts: {
 
   btnHideEmpty?.addEventListener("click", () => {
     hideEmptyLayers = !hideEmptyLayers;
+    pageLimit = 25;
+    render();
+  });
+
+  btnToggleDeboosted?.addEventListener("click", () => {
+    updatePrefs({ showDeboosted: !getPrefs().showDeboosted });
+    pageLimit = 25;
+    render();
+  });
+
+  btnToggleCreatorCap?.addEventListener("click", () => {
+    updatePrefs({ creatorCapEnabled: !getPrefs().creatorCapEnabled });
+    pageLimit = 25;
+    render();
+  });
+
+  btnToggleNsfw?.addEventListener("click", () => {
+    updatePrefs({ showNsfw: !getPrefs().showNsfw });
+    pageLimit = 25;
+    render();
+  });
+
+  btnToggleBtcOnly?.addEventListener("click", () => {
+    updatePrefs({ btcAnchoredOnly: !getPrefs().btcAnchoredOnly });
     pageLimit = 25;
     render();
   });

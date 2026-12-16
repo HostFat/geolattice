@@ -897,7 +897,8 @@ export class GeoLatticeWasm {
   }
 
   deriveLdiAnnounceContract(input: {
-    ldiWasmHex: string;
+    ldiWasmHex?: string;
+    codeHashHex?: string;
     tier: number;
     centerLatE7: number;
     centerLonE7: number;
@@ -913,7 +914,8 @@ export class GeoLatticeWasm {
   } {
     return this.rpc({
       op: "derive_ldi_announce_contract",
-      ldi_wasm_hex: input.ldiWasmHex,
+      ldi_wasm_hex: input.ldiWasmHex ?? "",
+      code_hash_hex: input.codeHashHex ?? null,
       tier: input.tier,
       center_lat_e7: Math.round(input.centerLatE7),
       center_lon_e7: Math.round(input.centerLonE7),
@@ -1001,6 +1003,8 @@ export class GeoLatticeWasm {
       area_km2: number;
       weight_class: "Light" | "Heavy";
       point_pow_floor_q8: number;
+      genesis_pow_bits?: number;
+      protected_slot?: boolean;
       seq: number;
       status: number;
       last_activity_day?: number;
@@ -1062,6 +1066,8 @@ export class GeoLatticeWasm {
     direction: 1 | 2;
     ballotSalt: number;
     powNonce?: number;
+    btcAnchorHeight?: number;
+    btcAnchorHashPrefixHex?: string;
   }): {
     pow_challenge_hex?: string;
     min_pow_q8?: number;
@@ -1077,23 +1083,76 @@ export class GeoLatticeWasm {
       direction: input.direction,
       ballot_salt: input.ballotSalt,
       pow_nonce: input.powNonce ?? null,
+      btc_anchor_height: input.btcAnchorHeight ?? null,
+      btc_anchor_hash_prefix_hex: input.btcAnchorHashPrefixHex ?? null,
     });
   }
 
   decodePowSignalState(
     stateHex: string,
-    epoch72h: number
+    epoch72h: number,
+    verifiedBtcAnchors?: Array<{ height: number; hash_prefix_hex: string }>
   ): {
     targets: Array<{
       target_id_hex: string;
       deboost_units: number;
       defend_units: number;
+      btc_anchored_deboost_units?: number;
+      btc_anchored_defend_units?: number;
+      btc_anchored_ballots?: number;
     }>;
   } {
     return this.rpc({
       op: "decode_pow_signal_state",
       state_hex: stateHex,
       epoch_72h: epoch72h,
+      verified_btc_anchors: verifiedBtcAnchors ?? [],
+    });
+  }
+
+  deriveFreenetBitcoinPointer(bridgeVkB58: string): {
+    pointer_contract_id: string;
+    pointer_contract_key_hex: string;
+    bridge_vk_hex: string;
+  } {
+    return this.rpc({
+      op: "derive_freenet_bitcoin_pointer",
+      bridge_vk_b58: bridgeVkB58,
+    });
+  }
+
+  resolveFreenetBitcoinTipContract(input: {
+    pointerStateHex: string;
+    bridgeVkB58: string;
+    network?: "bitcoin" | "signet" | "testnet4" | "regtest";
+  }): {
+    pointer_version: number;
+    tip_code_hash_hex: string;
+    tip_contract_id: string;
+    tip_contract_key_hex: string;
+  } {
+    return this.rpc({
+      op: "resolve_freenet_bitcoin_tip_contract",
+      pointer_state_hex: input.pointerStateHex,
+      bridge_vk_b58: input.bridgeVkB58,
+      network: input.network ?? "bitcoin",
+    });
+  }
+
+  decodeFreenetBitcoinTipState(input: {
+    stateHex: string;
+    bridgeVkB58: string;
+    network?: "bitcoin" | "signet" | "testnet4" | "regtest";
+  }): {
+    tip_height: number | null;
+    anchor: { height: number; hash_prefix_hex: string; block_time: number } | null;
+    verified_blocks: Array<{ height: number; hash_prefix_hex: string; block_time: number }>;
+  } {
+    return this.rpc({
+      op: "decode_freenet_bitcoin_tip_state",
+      state_hex: input.stateHex,
+      bridge_vk_b58: input.bridgeVkB58,
+      network: input.network ?? "bitcoin",
     });
   }
 

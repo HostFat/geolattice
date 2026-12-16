@@ -124,6 +124,46 @@ impl PowSignalState {
         true
     }
 
+    pub fn validate_incremental(&self, existing: &Self, params: &PowSignalParams) -> bool {
+        if params.verify().is_err() || self.targets.len() > MAX_TARGETS_PER_SHARD {
+            return false;
+        }
+        for (tid, tb) in &self.targets {
+            if tb.deboost.is_empty() && tb.defend.is_empty() {
+                return false;
+            }
+            if tb.deboost.len() > MAX_BALLOTS_PER_SIDE || tb.defend.len() > MAX_BALLOTS_PER_SIDE {
+                return false;
+            }
+            let ex_tb = existing.targets.get(tid);
+            for (bid, b) in &tb.deboost {
+                if ex_tb.and_then(|e| e.deboost.get(bid)) == Some(b) {
+                    continue;
+                }
+                if &b.target_id != tid
+                    || b.direction != PowSignalDirection::Deboost
+                    || &b.ballot_id(params) != bid
+                    || b.verify_self(params).is_err()
+                {
+                    return false;
+                }
+            }
+            for (bid, b) in &tb.defend {
+                if ex_tb.and_then(|e| e.defend.get(bid)) == Some(b) {
+                    continue;
+                }
+                if &b.target_id != tid
+                    || b.direction != PowSignalDirection::Defend
+                    || &b.ballot_id(params) != bid
+                    || b.verify_self(params).is_err()
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     pub fn merge_in_place(&mut self, other: Self, params: &PowSignalParams) {
         for (tid, tb) in other.targets {
             let entry = self.targets.entry(tid).or_default();
@@ -171,7 +211,7 @@ impl PowSignalState {
 
 pub struct PowSignalContract;
 
-#[contract]
+#[contract(update_validates)]
 impl ContractInterface for PowSignalContract {
     fn validate_state(
         parameters: Parameters<'static>,
@@ -200,29 +240,33 @@ impl ContractInterface for PowSignalContract {
             cbor_decode_strict(parameters.as_ref()).map_err(|_| ContractError::InvalidState)?;
         let mut current: PowSignalState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
-        if !current.validate(&params) {
-            return Err(ContractError::InvalidState);
-        }
+        let before = current.clone();
         for item in data {
-            let raw: &[u8] = match &item {
-                UpdateData::State(s) => s.as_ref(),
-                UpdateData::Delta(d) => d.as_ref(),
-                UpdateData::StateAndDelta { state, .. } => state.as_ref(),
+            let chunks: [&[u8]; 2] = match &item {
+                UpdateData::State(s) => [s.as_ref(), &[]],
+                UpdateData::Delta(d) => [d.as_ref(), &[]],
+                UpdateData::StateAndDelta { state, delta } => [state.as_ref(), delta.as_ref()],
                 _ => continue,
             };
-            if raw.is_empty() {
-                continue;
+            for raw in chunks {
+                if raw.is_empty() {
+                    continue;
+                }
+                let incoming: PowSignalState =
+                    cbor_decode_strict(raw).map_err(|_| ContractError::InvalidUpdate)?;
+                if !incoming.validate_incremental(&current, &params) {
+                    return Err(ContractError::InvalidUpdate);
+                }
+                current.merge_in_place(incoming, &params);
             }
-            let incoming: PowSignalState =
-                cbor_decode_strict(raw).map_err(|_| ContractError::InvalidUpdate)?;
-            if !incoming.validate(&params) {
-                return Err(ContractError::InvalidUpdate);
-            }
-            current.merge_in_place(incoming, &params);
         }
-        let encoded =
-            cbor_encode_canonical(&current).map_err(|_| ContractError::InvalidUpdate)?;
-        Ok(UpdateModification::valid(State::from(encoded)))
+        if current == before {
+            Ok(UpdateModification::valid(state))
+        } else {
+            let encoded =
+                cbor_encode_canonical(&current).map_err(|_| ContractError::InvalidUpdate)?;
+            Ok(UpdateModification::valid(State::from(encoded)))
+        }
     }
 
     fn summarize_state(
@@ -259,7 +303,7 @@ impl ContractInterface for PowSignalContract {
 mod tests {
     use super::*;
     use geolattice_common::fora_gov::{
-        evaluate_signal_status, PowSignalScope, SignalStatus, MIN_SIGNAL_POW_BITS,
+        evaluate_signal_status, BtcBlockAnchor, PowSignalScope, SignalStatus, MIN_SIGNAL_POW_BITS,
     };
     use geolattice_common::pow::solve_pow;
 
@@ -269,6 +313,7 @@ mod tests {
         direction: PowSignalDirection,
         ballot_salt: u64,
         bits: u8,
+        btc_anchor: Option<BtcBlockAnchor>,
     ) -> PowSignalBallot {
         let mut b = PowSignalBallot {
             target_id,
@@ -278,6 +323,7 @@ mod tests {
                 algo: geolattice_common::pow::POW_ALGO_BLAKE3,
                 nonce: 0,
             },
+            btc_anchor,
         };
         let ch = b.challenge(params);
         b.pow = solve_pow(&ch, (bits as u16) * 256, 0, 5_000_000).expect("pow found");
@@ -297,11 +343,25 @@ mod tests {
 
         // Three 19-bit Deboost ballots = 6 work units >= BASE_CONTEST_FLOOR_UNITS (6)
         for salt in 1u64..=3 {
-            let b = mine_ballot(&params, target, PowSignalDirection::Deboost, salt, MIN_SIGNAL_POW_BITS + 1);
+            let b = mine_ballot(&params, target, PowSignalDirection::Deboost, salt, MIN_SIGNAL_POW_BITS + 1, None);
             assert!(s1.insert_ballot(b, &params));
         }
-        let def = mine_ballot(&params, target, PowSignalDirection::Defend, 99, MIN_SIGNAL_POW_BITS);
-        assert!(s2.insert_ballot(def, &params));
+        let anchor = BtcBlockAnchor {
+            height: 912_345,
+            hash_prefix: [0x00, 0x00, 0xab, 0xcd, 0x12, 0x34, 0x56, 0x78],
+        };
+        let def = mine_ballot(&params, target, PowSignalDirection::Defend, 99, MIN_SIGNAL_POW_BITS, Some(anchor));
+        assert!(s2.insert_ballot(def.clone(), &params));
+
+        // Tampering with btc_anchor after mining must fail verification!
+        let mut tampered = def.clone();
+        tampered.btc_anchor = Some(BtcBlockAnchor { height: 912_346, hash_prefix: anchor.hash_prefix });
+        assert!(tampered.verify_self(&params).is_err());
+
+        // Invalid zero btc_anchor must fail verification!
+        let mut bad_anchor = def;
+        bad_anchor.btc_anchor = Some(BtcBlockAnchor { height: 0, hash_prefix: [0u8; 8] });
+        assert!(bad_anchor.verify_self(&params).is_err());
 
         let mut ab = s1.clone();
         ab.merge_in_place(s2.clone(), &params);

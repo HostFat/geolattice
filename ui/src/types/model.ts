@@ -207,6 +207,26 @@ export function inferLayerTopic(layer: Pick<CivicLayer, "topic" | "name" | "desc
   return classify(layer.name) ?? classify(layer.description) ?? "Other";
 }
 
+export type ContentRating = "General" | "Spicy" | "NSFW";
+
+export interface PowSignalEpochEntry {
+  epoch72h: number;
+  deboostUnits: number;
+  defendUnits: number;
+  /** Optional Bitcoin-anchored subset of units (`freenet-bitcoin` oracle, Step 2). */
+  btcAnchoredDeboostUnits?: number;
+  btcAnchoredDefendUnits?: number;
+}
+
+export interface ExplorerGovernancePrefs {
+  showDeboosted: boolean;
+  creatorCapEnabled: boolean;
+  creatorCapMax: number;
+  showNsfw: boolean;
+  autoFavoritePing: boolean;
+  btcAnchoredOnly: boolean;
+}
+
 export interface CivicLayer {
   layerId: string;
   name: string;
@@ -259,11 +279,17 @@ export interface CivicLayer {
   }>;
   overlayRedactions?: Array<{ pointId: string; phrases: string[] }>;
   overlayNotes?: Array<{ pointId: string; note: string; actor: string }>;
+  /** 3-tier content rating (Fora pattern): NSFW layers are hidden & zero-fetch by default until locally enabled. */
+  contentRating?: ContentRating;
+  /** True when genesis creation PoW >= 22 bits (eligible for LDI protected anti-Sybil slots). */
+  ldiProtectedSlot?: boolean;
   powSignal?: {
     deboostUnits: number;
     defendUnits: number;
     prevDeboostUnits: number;
     prevDefendUnits: number;
+    /** 4-epoch sliding window `[E, E-1, E-2, E-3]` (newest first, 72h UTC epochs). */
+    epochSeries?: PowSignalEpochEntry[];
   };
   /** Live Freenet on-network contract bindings (persisted in user-delegate). */
   freenetLayerContractId?: string;

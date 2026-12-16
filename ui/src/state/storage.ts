@@ -4,8 +4,9 @@
  */
 
 import { PersistedGpsPrefs, sanitizePersistedGpsPrefs } from "../geo/gps";
+import { sanitizeExplorerGovPrefs } from "../governance/zeroCreator";
 import { PersistedTierCPackRef } from "../map/tierCPacks";
-import { CivicLayer } from "../types/model";
+import { CivicLayer, ExplorerGovernancePrefs } from "../types/model";
 
 const STORAGE_KEY = "geolattice:v2:workspace";
 
@@ -18,6 +19,7 @@ interface PersistedWorkspace {
   overlayLayerIds?: string[];
   tierCPacks?: PersistedTierCPackRef[];
   seenMapContextHint?: boolean;
+  explorerGovPrefs?: ExplorerGovernancePrefs;
   layers: CivicLayer[];
 }
 
@@ -32,6 +34,7 @@ export function loadPersistedWorkspace(
   overlayLayerIds: string[];
   tierCPacks: PersistedTierCPackRef[];
   seenMapContextHint: boolean;
+  explorerGovPrefs: ExplorerGovernancePrefs | null;
   fromStorage: boolean;
 } {
   try {
@@ -45,6 +48,7 @@ export function loadPersistedWorkspace(
         overlayLayerIds: [],
         tierCPacks: [],
         seenMapContextHint: false,
+        explorerGovPrefs: null,
         fromStorage: false,
       };
     }
@@ -59,6 +63,7 @@ export function loadPersistedWorkspace(
         overlayLayerIds: [],
         tierCPacks: [],
         seenMapContextHint: false,
+        explorerGovPrefs: null,
         fromStorage: false,
       };
     }
@@ -73,6 +78,7 @@ export function loadPersistedWorkspace(
         overlayLayerIds: [],
         tierCPacks: [],
         seenMapContextHint: false,
+        explorerGovPrefs: null,
         fromStorage: false,
       };
     }
@@ -94,6 +100,7 @@ export function loadPersistedWorkspace(
     const tierCPacks = Array.isArray(parsed.tierCPacks)
       ? parsed.tierCPacks.filter((x): x is PersistedTierCPackRef => Boolean(x && typeof x.id === "string"))
       : [];
+    const explorerGovPrefs = parsed.explorerGovPrefs ? sanitizeExplorerGovPrefs(parsed.explorerGovPrefs) : null;
     return {
       layers: parsed.layers,
       activeLayerIdx: idx,
@@ -103,6 +110,7 @@ export function loadPersistedWorkspace(
       overlayLayerIds,
       tierCPacks,
       seenMapContextHint,
+      explorerGovPrefs,
       fromStorage: true,
     };
   } catch {
@@ -115,6 +123,7 @@ export function loadPersistedWorkspace(
       overlayLayerIds: [],
       tierCPacks: [],
       seenMapContextHint: false,
+      explorerGovPrefs: null,
       fromStorage: false,
     };
   }
@@ -128,7 +137,8 @@ export function savePersistedWorkspace(
   advancedMode?: boolean,
   overlayLayerIds?: string[],
   tierCPacks?: PersistedTierCPackRef[],
-  seenMapContextHint?: boolean
+  seenMapContextHint?: boolean,
+  explorerGovPrefs?: ExplorerGovernancePrefs
 ): boolean {
   try {
     if (typeof window === "undefined" || !window.localStorage) return false;
@@ -141,6 +151,7 @@ export function savePersistedWorkspace(
       ...(overlayLayerIds && overlayLayerIds.length > 0 ? { overlayLayerIds: overlayLayerIds.slice(0, 3) } : {}),
       ...(tierCPacks && tierCPacks.length > 0 ? { tierCPacks } : {}),
       ...(seenMapContextHint ? { seenMapContextHint: true } : {}),
+      ...(explorerGovPrefs ? { explorerGovPrefs } : {}),
       layers,
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));

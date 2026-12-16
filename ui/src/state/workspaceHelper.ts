@@ -10,7 +10,7 @@
 
 import { PersistedGpsPrefs } from "../geo/gps";
 import { PersistedTierCPackRef } from "../map/tierCPacks";
-import { CivicLayer, CivicPoint, SuccessionProposalItem } from "../types/model";
+import { CivicLayer, CivicPoint, ExplorerGovernancePrefs, SuccessionProposalItem } from "../types/model";
 import { GeoLatticeWasm } from "../wasm/bridge";
 
 export interface LayerShardEntry {
@@ -92,6 +92,7 @@ export function buildCompactWorkspacePayload(opts: {
   overlayLayerIds?: string[];
   tierCPacks?: PersistedTierCPackRef[];
   seenMapContextHint?: boolean;
+  explorerGovPrefs?: ExplorerGovernancePrefs;
 }): {
   version: 2;
   activeLayerIdx: number;
@@ -103,6 +104,7 @@ export function buildCompactWorkspacePayload(opts: {
   overlayLayerIds?: string[];
   tierCPacks?: PersistedTierCPackRef[];
   seenMapContextHint?: boolean;
+  explorerGovPrefs?: ExplorerGovernancePrefs;
   layers: CivicLayer[];
 } {
   const compactForDelegate = opts.compactForDelegate ?? true;
@@ -163,6 +165,7 @@ export function buildCompactWorkspacePayload(opts: {
       : {}),
     ...(opts.tierCPacks && opts.tierCPacks.length > 0 ? { tierCPacks: opts.tierCPacks } : {}),
     ...(opts.seenMapContextHint ? { seenMapContextHint: true } : {}),
+    ...(opts.explorerGovPrefs ? { explorerGovPrefs: opts.explorerGovPrefs } : {}),
     layers: compactLayers,
   };
 }

@@ -86,10 +86,15 @@ import {
   applyOverlayRedactions,
   classifyLayerBuckets,
   computeEvergreenVitality,
+  computeNetworkMedianDeboost,
+  DEFAULT_EXPLORER_GOV_PREFS,
   ensureLayerGovDefaults,
+  evaluatePowSignalDetailed,
   evaluatePowSignalStatus,
   evaluatePresidioStatus,
   exportLayerSnapshotJson,
+  sanitizeContentRating,
+  sanitizeExplorerGovPrefs,
   solveVitalityPingPow,
   submitPowSignalBallot,
 } from "./governance/zeroCreator";
@@ -115,6 +120,7 @@ import {
   CivicLayer,
   CivicPoint,
   Coord,
+  ExplorerGovernancePrefs,
   geometryCentroid,
   LayerTopic,
   ModAction,
@@ -197,6 +203,9 @@ async function bootstrap(): Promise<void> {
   let overlayLayerIds: string[] = [...loaded.overlayLayerIds];
   let advancedMode: boolean = loaded.advancedMode;
   let seenMapContextHint: boolean = loaded.seenMapContextHint;
+  let explorerGovPrefs: ExplorerGovernancePrefs = loaded.explorerGovPrefs
+    ? sanitizeExplorerGovPrefs(loaded.explorerGovPrefs)
+    : { ...DEFAULT_EXPLORER_GOV_PREFS };
   const OVERLAY_PALETTE = ["#e879f9", "#fbbf24", "#34d399"] as const;
   let applyModFilter = true;
   let selectedPoint: CivicPoint | null = null;
@@ -531,6 +540,7 @@ async function bootstrap(): Promise<void> {
       overlayLayerIds,
       tierCPacks: tierCPacksRef ? tierCPacksRef.toWorkspaceRefs() : undefined,
       seenMapContextHint,
+      explorerGovPrefs,
     });
   }
 
@@ -559,7 +569,8 @@ async function bootstrap(): Promise<void> {
           advancedMode,
           overlayLayerIds,
           tierCPacksRef ? tierCPacksRef.toWorkspaceRefs() : undefined,
-          seenMapContextHint
+          seenMapContextHint,
+          explorerGovPrefs
         );
       }
     };
@@ -1099,6 +1110,8 @@ async function bootstrap(): Promise<void> {
     nlStatus.textContent = "Solving BLAKE3 genesis PoW…";
     try {
       const nlTopicEl = document.getElementById("nl-topic") as HTMLSelectElement | null;
+      const nlRatingEl = document.getElementById("nl-rating") as HTMLSelectElement | null;
+      const nlProtectedEl = document.getElementById("nl-protected-slot") as HTMLInputElement | null;
       const res = await createNewLayer(
         {
           name: nlName.value,
@@ -1115,6 +1128,10 @@ async function bootstrap(): Promise<void> {
           nlStatus.textContent = `Genesis PoW: ${checked} hashes checked…`;
         }
       );
+      res.layer.contentRating = sanitizeContentRating(nlRatingEl?.value);
+      if (nlProtectedEl?.checked) {
+        res.layer.ldiProtectedSlot = true;
+      }
       layers.push(res.layer);
       activeLayerIdx = layers.length - 1;
       await persistWorkspace();
@@ -1304,8 +1321,21 @@ async function bootstrap(): Promise<void> {
       isActive: boolean;
       isSample: boolean;
     }> = [];
+    const medianDeboost = computeNetworkMedianDeboost(layers, explorerGovPrefs.btcAnchoredOnly);
+    const idPk = freenetWs?.identityPublicKeyHex ?? null;
     for (const l of layers) {
       if (hiddenLayerIds.has(l.layerId)) continue;
+      const isActiveHub = l.layerId === activeId;
+      const isFavHub = isLayerFavorite(l);
+      const isMineHub = Boolean(idPk && l.ownerPk === idPk);
+      if (!isActiveHub && !isFavHub && !isMineHub) {
+        if (!explorerGovPrefs.showNsfw && sanitizeContentRating(l.contentRating) === "NSFW") continue;
+        const st = evaluatePowSignalStatus(l, {
+          networkMedianDeboost: medianDeboost,
+          btcAnchoredOnly: explorerGovPrefs.btcAnchoredOnly,
+        });
+        if (!explorerGovPrefs.showDeboosted && st === "Deboosted") continue;
+      }
       let hubCenter: Coord | null = l.ldiTier !== 0 ? (l.center ?? null) : null;
       if (l.ldiTier === 0 && l.points.length > 0) {
         let sumLat = 0;
@@ -2661,6 +2691,8 @@ async function bootstrap(): Promise<void> {
     const layerBtnIds = [
       "btn-share-active-layer",
       "btn-layer-still-valid",
+      "btn-signal-deboost",
+      "btn-signal-defend",
       "btn-hide-active-layer",
       "btn-fav-layer",
       "btn-export-geojson",
@@ -2673,6 +2705,34 @@ async function bootstrap(): Promise<void> {
     for (const id of layerBtnIds) {
       const btn = document.getElementById(id) as HTMLButtonElement | null;
       if (btn) btn.disabled = !hasLayer;
+    }
+    const sigSummaryEl = document.getElementById("pow-signals-summary");
+    const sigDetailEl = document.getElementById("pow-signal-detail");
+    const chkAutoFav = document.getElementById("chk-auto-fav-ping") as HTMLInputElement | null;
+    if (chkAutoFav) chkAutoFav.checked = explorerGovPrefs.autoFavoritePing;
+    if (sigSummaryEl && sigDetailEl) {
+      if (!layer) {
+        sigSummaryEl.textContent = "Community PoW Signals (72h Anti-Spam · —)";
+        sigDetailEl.textContent = "Select a layer to inspect 4-epoch Deboost/Defend status.";
+      } else {
+        const medianDeboost = computeNetworkMedianDeboost(layers, explorerGovPrefs.btcAnchoredOnly);
+        const ev = evaluatePowSignalDetailed(layer, {
+          networkMedianDeboost: medianDeboost,
+          btcAnchoredOnly: explorerGovPrefs.btcAnchoredOnly,
+        });
+        const badgeLabel =
+          ev.status === "Deboosted"
+            ? "Deboosted"
+            : ev.status === "Contested"
+              ? `⚠ Contested (${ev.consecutiveContestedEpochs}/3)`
+              : "Normal";
+        sigSummaryEl.textContent = `Community PoW Signals (72h · ${badgeLabel})`;
+        const btcSt = freenetWs?.getBitcoinOracleStatus();
+        const btcLabel = btcSt?.online && btcSt.anchorHeight
+          ? `BTC #${btcSt.anchorHeight}`
+          : "BTC fail-open";
+        sigDetailEl.textContent = `4-epoch (E..E-3): Deboost ${ev.weightedDeboost}u · Defend ${ev.weightedDefend}u · Floor ${ev.threshold}u · ${btcLabel}${explorerGovPrefs.btcAnchoredOnly ? " · BTC-only" : ""}`;
+      }
     }
     const btnHideDemos = document.getElementById("btn-hide-all-demos") as HTMLButtonElement | null;
     if (btnHideDemos) {
@@ -5376,6 +5436,77 @@ async function bootstrap(): Promise<void> {
     }
   }
 
+  async function endorseLayerNow(layer: CivicLayer): Promise<void> {
+    if (!wasm) return;
+    const nowTs = liveNowTs();
+    if (freenetWs?.connected && layer.freenetLdiContractId && layer.freenetLdiRecordCborHex) {
+      vitalityStatus.textContent = "Solving 17-bit anonymous Endorse PoW & updating live LdiAnnounceContract…";
+      try {
+        const live = await freenetWs.publishLdiVitalityPing(layer, 1, nowTs);
+        ensureLayerGovDefaults(layer, nowTs);
+        layer.vitality!.layerVotes += live.weight;
+        layer.vitality!.lastPingTs = nowTs;
+        await persistWorkspace();
+        vitalityStatus.textContent = `▲ Endorsed LIVE on LDI (${live.ldiContractId.slice(0, 12)}…) · +${live.weight} vitality!`;
+        refreshLayerView();
+      } catch (err) {
+        vitalityStatus.textContent = `Endorse PoW error: ${(err as Error).message}`;
+      }
+      return;
+    }
+    const res = solveVitalityPingPow(wasm, layer, "LayerVote", cutoffTs);
+    schedulePersistWorkspace();
+    vitalityStatus.textContent = `▲ Endorsed locally (${res.elapsedMs.toFixed(1)} ms, nonce=${res.nonce}) · Evergreen=${res.vitalityScore}`;
+    refreshLayerView();
+  }
+
+  async function castPowSignalNow(
+    layer: CivicLayer,
+    direction: "Deboost" | "Defend",
+    powBits: number
+  ): Promise<void> {
+    if (!wasm) return;
+    const clampedBits = Math.max(18, Math.min(24, Math.floor(powBits)));
+    const nowTs = liveNowTs();
+    const curEpoch = Math.floor(nowTs / (72 * 3600));
+    if (freenetWs?.connected && layer.freenetLayerContractId) {
+      vitalityStatus.textContent = `Solving ${clampedBits}-bit 72h ${direction} PoW & publishing to PowSignalContract…`;
+      try {
+        const live = await freenetWs.publishPowSignalBallot(layer, direction, nowTs, clampedBits);
+        ensureLayerGovDefaults(layer, nowTs);
+        if (direction === "Deboost") layer.powSignal!.deboostUnits += live.workUnits;
+        else layer.powSignal!.defendUnits += live.workUnits;
+        if (!layer.powSignal!.epochSeries || layer.powSignal!.epochSeries.length === 0) {
+          layer.powSignal!.epochSeries = [
+            { epoch72h: curEpoch, deboostUnits: layer.powSignal!.deboostUnits, defendUnits: layer.powSignal!.defendUnits },
+            { epoch72h: Math.max(0, curEpoch - 1), deboostUnits: layer.powSignal!.prevDeboostUnits, defendUnits: layer.powSignal!.prevDefendUnits },
+            { epoch72h: Math.max(0, curEpoch - 2), deboostUnits: 0, defendUnits: 0 },
+            { epoch72h: Math.max(0, curEpoch - 3), deboostUnits: 0, defendUnits: 0 },
+          ];
+        } else if (layer.powSignal!.epochSeries[0].epoch72h === curEpoch) {
+          if (direction === "Deboost") layer.powSignal!.epochSeries[0].deboostUnits += live.workUnits;
+          else layer.powSignal!.epochSeries[0].defendUnits += live.workUnits;
+        }
+        await persistWorkspace();
+        const medianDeboost = computeNetworkMedianDeboost(layers, explorerGovPrefs.btcAnchoredOnly);
+        const st = evaluatePowSignalStatus(layer, {
+          networkMedianDeboost: medianDeboost,
+          btcAnchoredOnly: explorerGovPrefs.btcAnchoredOnly,
+        });
+        const anchorTag = live.btcAnchorHeight ? ` · BTC #${live.btcAnchorHeight}` : "";
+        vitalityStatus.textContent = `72h ${direction} LIVE on Freenet PowSignal (${live.signalContractId.slice(0, 12)}…) · +${live.workUnits}u (${clampedBits}b${anchorTag}) · Status=${st}`;
+        refreshLayerView();
+      } catch (err) {
+        vitalityStatus.textContent = `PowSignal ${direction} error: ${(err as Error).message}`;
+      }
+      return;
+    }
+    const res = submitPowSignalBallot(wasm, layer, direction, cutoffTs, clampedBits);
+    schedulePersistWorkspace();
+    vitalityStatus.textContent = `72h ${direction} PoW +${res.workUnits}u (${clampedBits}b, ${res.elapsedMs.toFixed(1)} ms) · Status=${res.status}`;
+    refreshLayerView();
+  }
+
   function toggleLayerSubscription(layerId: string): void {
     const target = layers.find((l) => l.layerId === layerId);
     if (!target) return;
@@ -5389,6 +5520,27 @@ async function bootstrap(): Promise<void> {
     void persistWorkspace();
     rebuildLayerDropdown();
     refreshLayerView();
+    // Fora Activity Ping pattern (opt-out): send lightweight anonymous 16-bit FavoritePing on ★
+    if (
+      next &&
+      explorerGovPrefs.autoFavoritePing &&
+      freenetWs?.connected &&
+      target.freenetLdiContractId &&
+      target.freenetLdiRecordCborHex
+    ) {
+      void freenetWs
+        .publishLdiVitalityPing(target, 3, liveNowTs())
+        .then((live) => {
+          ensureLayerGovDefaults(target, liveNowTs());
+          target.vitality!.favoritePings += live.weight;
+          target.vitality!.lastPingTs = liveNowTs();
+          vitalityStatus.textContent = `Added ★ "${target.name}" · anonymous 16-bit FavoritePing sent (+${live.weight}).`;
+          refreshLayerView();
+        })
+        .catch(() => {
+          // non-fatal background ping
+        });
+    }
   }
 
   layerExplorer = createLayerExplorer({
@@ -5440,6 +5592,23 @@ async function bootstrap(): Promise<void> {
     },
     onHideAllSamples: () => hideAllDemoLayersLocally(),
     onRestoreAllHidden: () => restoreAllHiddenLayersLocally(),
+    getGovPrefs: () => explorerGovPrefs,
+    onChangeGovPrefs: (next) => {
+      explorerGovPrefs = sanitizeExplorerGovPrefs(next);
+      schedulePersistWorkspace();
+      refreshLayerView();
+    },
+    onEndorseLayer: async (lid) => {
+      const target = layers.find((l) => l.layerId === lid);
+      if (target) await endorseLayerNow(target);
+    },
+    onDefendLayer: async (lid) => {
+      const target = layers.find((l) => l.layerId === lid);
+      if (!target) return;
+      const bitsSel = document.getElementById("signal-pow-bits") as HTMLSelectElement | null;
+      const bits = Number(bitsSel?.value ?? 18) || 18;
+      await castPowSignalNow(target, "Defend", bits);
+    },
     onDiscoverHere: async () => {
       const vp = map.getViewport();
       if (!freenetWs?.connected) {
@@ -7218,78 +7387,32 @@ async function bootstrap(): Promise<void> {
     toggleLayerSubscription(layer.layerId);
   });
 
+  document.getElementById("chk-auto-fav-ping")?.addEventListener("change", (ev) => {
+    const checked = (ev.target as HTMLInputElement).checked;
+    explorerGovPrefs = { ...explorerGovPrefs, autoFavoritePing: checked };
+    schedulePersistWorkspace();
+  });
+
   document.getElementById("btn-layer-still-valid")?.addEventListener("click", async () => {
-    if (!wasm) return;
     const layer = layers[activeLayerIdx];
     if (!layer) return;
-    const nowTs = liveNowTs();
-    if (freenetWs?.connected && layer.freenetLdiContractId && layer.freenetLdiRecordCborHex) {
-      vitalityStatus.textContent = "Solving 17-bit Evergreen LayerVote PoW & updating live LdiAnnounceContract…";
-      try {
-        const live = await freenetWs.publishLdiVitalityPing(layer, 1, nowTs);
-        ensureLayerGovDefaults(layer, nowTs);
-        layer.vitality!.layerVotes += live.weight;
-        layer.vitality!.lastPingTs = nowTs;
-        await persistWorkspace();
-        vitalityStatus.textContent = `Evergreen LayerVote LIVE on LDI (${live.ldiContractId.slice(0, 12)}…) · +${live.weight} vitality!`;
-        refreshLayerView();
-      } catch (err) {
-        vitalityStatus.textContent = `VitalityPing error: ${(err as Error).message}`;
-      }
-      return;
-    }
-    const res = solveVitalityPingPow(wasm, layer, "LayerVote", cutoffTs);
-    schedulePersistWorkspace();
-    vitalityStatus.textContent = `LayerVote PoW OK (${res.elapsedMs.toFixed(1)} ms, nonce=${res.nonce}) · Evergreen=${res.vitalityScore}`;
-    refreshLayerView();
+    await endorseLayerNow(layer);
   });
 
   document.getElementById("btn-signal-deboost")?.addEventListener("click", async () => {
-    if (!wasm) return;
     const layer = layers[activeLayerIdx];
-    const nowTs = liveNowTs();
-    if (freenetWs?.connected && layer.freenetLayerContractId) {
-      vitalityStatus.textContent = "Solving 18-bit 72h Deboost PoW & publishing to PowSignalContract…";
-      try {
-        const live = await freenetWs.publishPowSignalBallot(layer, "Deboost", nowTs);
-        ensureLayerGovDefaults(layer, nowTs);
-        layer.powSignal!.deboostUnits += live.workUnits;
-        await persistWorkspace();
-        vitalityStatus.textContent = `72h Deboost LIVE on Freenet PowSignal (${live.signalContractId.slice(0, 12)}…) · +${live.workUnits}u · Status=${evaluatePowSignalStatus(layer)}`;
-        refreshLayerView();
-      } catch (err) {
-        vitalityStatus.textContent = `PowSignal Deboost error: ${(err as Error).message}`;
-      }
-      return;
-    }
-    const res = submitPowSignalBallot(wasm, layer, "Deboost", cutoffTs);
-    schedulePersistWorkspace();
-    vitalityStatus.textContent = `72h Deboost PoW +${res.workUnits}u (${res.elapsedMs.toFixed(1)} ms) · Status=${res.status}`;
-    refreshLayerView();
+    if (!layer) return;
+    const bitsSel = document.getElementById("signal-pow-bits") as HTMLSelectElement | null;
+    const bits = Number(bitsSel?.value ?? 18) || 18;
+    await castPowSignalNow(layer, "Deboost", bits);
   });
 
   document.getElementById("btn-signal-defend")?.addEventListener("click", async () => {
-    if (!wasm) return;
     const layer = layers[activeLayerIdx];
-    const nowTs = liveNowTs();
-    if (freenetWs?.connected && layer.freenetLayerContractId) {
-      vitalityStatus.textContent = "Solving 18-bit 72h Defend PoW & publishing to PowSignalContract…";
-      try {
-        const live = await freenetWs.publishPowSignalBallot(layer, "Defend", nowTs);
-        ensureLayerGovDefaults(layer, nowTs);
-        layer.powSignal!.defendUnits += live.workUnits;
-        await persistWorkspace();
-        vitalityStatus.textContent = `72h Defend LIVE on Freenet PowSignal (${live.signalContractId.slice(0, 12)}…) · +${live.workUnits}u · Status=${evaluatePowSignalStatus(layer)}`;
-        refreshLayerView();
-      } catch (err) {
-        vitalityStatus.textContent = `PowSignal Defend error: ${(err as Error).message}`;
-      }
-      return;
-    }
-    const res = submitPowSignalBallot(wasm, layer, "Defend", cutoffTs);
-    schedulePersistWorkspace();
-    vitalityStatus.textContent = `72h Defend PoW +${res.workUnits}u (${res.elapsedMs.toFixed(1)} ms) · Status=${res.status}`;
-    refreshLayerView();
+    if (!layer) return;
+    const bitsSel = document.getElementById("signal-pow-bits") as HTMLSelectElement | null;
+    const bits = Number(bitsSel?.value ?? 18) || 18;
+    await castPowSignalNow(layer, "Defend", bits);
   });
 
   document.getElementById("btn-export-snapshot")?.addEventListener("click", () => {
@@ -7565,13 +7688,50 @@ async function bootstrap(): Promise<void> {
     let syncedPoints = 0;
     let firstNewIdx: number | null = null;
 
-    // Fetch live 72h PowSignal Deboost/Defend totals (optional; may not exist yet)
-    let signalTotals = new Map<string, { deboostUnits: number; defendUnits: number }>();
+    // Fail-open background probe of `freenet-bitcoin` mainnet tip-2 anchor (never blocks discovery!)
     try {
-      signalTotals = await freenetWs.fetchPowSignalTotals(liveNowTs());
+      await freenetWs.fetchBitcoinTipAnchor(false);
     } catch {
-      // no signals in current 72h epoch yet
+      // fail-open
     }
+
+    // Fetch live 4-epoch (12-day) PowSignal Deboost/Defend window (E, E-1, E-2, E-3)
+    let signalWindow = new Map<
+      string,
+      Array<{
+        epoch72h: number;
+        deboostUnits: number;
+        defendUnits: number;
+        btcAnchoredDeboostUnits?: number;
+        btcAnchoredDefendUnits?: number;
+      }>
+    >();
+    try {
+      signalWindow = await freenetWs.fetchPowSignalEpochWindow(liveNowTs(), 4);
+    } catch {
+      // no signals in recent 72h epochs yet
+    }
+
+    const applyEpochSeriesToLayer = (
+      target: CivicLayer,
+      series:
+        | Array<{
+            epoch72h: number;
+            deboostUnits: number;
+            defendUnits: number;
+            btcAnchoredDeboostUnits?: number;
+            btcAnchoredDefendUnits?: number;
+          }>
+        | undefined
+    ): void => {
+      if (!series || series.length === 0) return;
+      ensureLayerGovDefaults(target, liveNowTs());
+      target.powSignal!.deboostUnits = series[0]?.deboostUnits ?? 0;
+      target.powSignal!.defendUnits = series[0]?.defendUnits ?? 0;
+      target.powSignal!.prevDeboostUnits = series[1]?.deboostUnits ?? 0;
+      target.powSignal!.prevDefendUnits = series[1]?.defendUnits ?? 0;
+      target.powSignal!.epochSeries = series;
+    };
 
     // Fetch LDI cells in parallel batches of 4 for fast continental/regional viewport sweeps
     const ldiResults: Array<Awaited<ReturnType<FreenetWsClient["discoverLayersFromLdi"]>> | null> = [];
@@ -7604,12 +7764,8 @@ async function bootstrap(): Promise<void> {
             }
             continue;
           }
-          const sig = signalTotals.get(remoteLayer.layerId);
-          if (sig) {
-            ensureLayerGovDefaults(remoteLayer, liveNowTs());
-            remoteLayer.powSignal!.deboostUnits = sig.deboostUnits;
-            remoteLayer.powSignal!.defendUnits = sig.defendUnits;
-          }
+          const series = signalWindow.get(remoteLayer.layerId);
+          applyEpochSeriesToLayer(remoteLayer, series);
           const existingIdx = layers.findIndex((l) => l.layerId === remoteLayer.layerId);
           let targetLayer: CivicLayer;
           if (existingIdx >= 0) {
@@ -7617,23 +7773,31 @@ async function bootstrap(): Promise<void> {
             ex.freenetLdiContractId = remoteLayer.freenetLdiContractId;
             ex.freenetLdiKeyHex = remoteLayer.freenetLdiKeyHex;
             ex.freenetLdiRecordCborHex = remoteLayer.freenetLdiRecordCborHex;
-            if (sig) {
-              ensureLayerGovDefaults(ex, liveNowTs());
-              ex.powSignal!.deboostUnits = sig.deboostUnits;
-              ex.powSignal!.defendUnits = sig.defendUnits;
-            }
+            if (remoteLayer.ldiProtectedSlot) ex.ldiProtectedSlot = true;
+            applyEpochSeriesToLayer(ex, series);
             targetLayer = ex;
           } else {
             ensureLayerGovDefaults(remoteLayer, liveNowTs());
             layers.push(remoteLayer);
             const newIdx = layers.length - 1;
-            if (firstNewIdx === null) firstNewIdx = newIdx;
+            const isNsfw = sanitizeContentRating(remoteLayer.contentRating) === "NSFW";
+            const isDeboosted = evaluatePowSignalStatus(remoteLayer, {
+              btcAnchoredOnly: explorerGovPrefs.btcAnchoredOnly,
+            }) === "Deboosted";
+            if (
+              firstNewIdx === null &&
+              (!isNsfw || explorerGovPrefs.showNsfw) &&
+              (!isDeboosted || explorerGovPrefs.showDeboosted)
+            ) {
+              firstNewIdx = newIdx;
+            }
             discoveredCount += 1;
             targetLayer = remoteLayer;
           }
 
-          // O(1) lazy LDI discovery: only resolve lightweight LAYER_META title/description here;
-          // full ShardManifest / SpatialBucket / Signal / Join sync runs lazily on active layer selection!
+          // O(1) lazy LDI discovery: only resolve lightweight LAYER_META title/description/rating here;
+          // full ShardManifest / SpatialBucket / Signal / Join sync runs lazily on active layer selection
+          // (and NEVER auto-fetches NSFW layers while `showNsfw === false`!).
           if (targetLayer.name.startsWith("Freenet Layer ")) {
             try {
               const mf = await freenetWs.discoverOwnerModFilter(targetLayer, 1_500);
@@ -7643,6 +7807,17 @@ async function bootstrap(): Promise<void> {
                 targetLayer.name = mf.layerMeta.name;
                 if (mf.layerMeta.description) {
                   targetLayer.description = mf.layerMeta.description;
+                }
+                if (mf.layerMeta.contentRating) {
+                  targetLayer.contentRating = mf.layerMeta.contentRating;
+                  if (
+                    mf.layerMeta.contentRating === "NSFW" &&
+                    !explorerGovPrefs.showNsfw &&
+                    firstNewIdx !== null &&
+                    layers[firstNewIdx]?.layerId === targetLayer.layerId
+                  ) {
+                    firstNewIdx = null;
+                  }
                 }
                 if (mf.layerMeta.packCid) {
                   targetLayer.recommendedTierCPackCid = mf.layerMeta.packCid;
@@ -7762,10 +7937,14 @@ async function bootstrap(): Promise<void> {
           overlayLayerIds?: unknown[];
           tierCPacks?: PersistedTierCPackRef[];
           seenMapContextHint?: unknown;
+          explorerGovPrefs?: unknown;
           layers?: unknown[];
         }>();
         if (saved) {
           restoredGpsPrefs = sanitizePersistedGpsPrefs(saved.gpsPrefs);
+          if (saved.explorerGovPrefs) {
+            explorerGovPrefs = sanitizeExplorerGovPrefs(saved.explorerGovPrefs);
+          }
           if (typeof saved.advancedMode === "boolean") {
             advancedMode = saved.advancedMode;
             applyAdvancedModeUi(false);
@@ -8498,9 +8677,11 @@ async function bootstrap(): Promise<void> {
           layer.recommendedTierCPackCid = bundled.cid;
           layer.recommendedTierCPackName = bundled.name;
         }
+        const layerRating = sanitizeContentRating(layer.contentRating);
         const metaPayload = JSON.stringify({
           n: layer.name.slice(0, 100),
           d: (layer.description || "").slice(0, 220),
+          ...(layerRating !== "General" ? { r: layerRating } : {}),
           ...(bundled ? { p: bundled.cid, pn: bundled.name.slice(0, 48) } : {}),
         });
         const mf = await freenetWs.publishModNoteOverlay(

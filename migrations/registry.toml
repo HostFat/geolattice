@@ -333,3 +333,19 @@ stdlib = "0.12.3"
 code_hash = "131284ae88ad98cd58b759a0173de503e614f8da820ed9579e6cb3bff5c9c176"
 recorded_at = "2026-12-16"
 note = "v0.2.0 — #[contract(update_validates)] incremental delta validation + crypto opt-level = 3"
+
+[[entry]]
+component = "pow-signal"
+generation = 2
+stdlib = "0.12.3"
+code_hash = "cc0860f60f905b328f711d1ab787a7dc19e96b5456aa911094721d4caca4c45b"
+recorded_at = "2026-12-16"
+note = "v0.2.0 — optional Bitcoin tip-2 anti-premining anchor (freenet-bitcoin fail-open) + #[contract(update_validates)]"
+
+[[entry]]
+component = "ldi-announce"
+generation = 4
+stdlib = "0.12.3"
+code_hash = "55a7d6e46f8aa25511391e795fea6a0136971fcf1924c0cb4e25a2a08d796f36"
+recorded_at = "2026-12-16"
+note = "v0.4.0 — 2-bucket protected anti-Sybil eviction (>=22-bit PoW protected half) + contract-level ban on AnnounceStatus::Delisted"

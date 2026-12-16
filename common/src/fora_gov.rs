@@ -864,12 +864,34 @@ pub const fn signal_work_units(pow_bits: u8) -> u64 {
     1u64 << (clamped - MIN_SIGNAL_POW_BITS)
 }
 
+/// Minimum BLAKE3 leading zero bits on `LayerGenesis.creation_pow` for LDI Protected anti-Sybil slots (Fora pattern: 22 bits).
+pub const LDI_PROTECTED_POW_BITS: u8 = 22;
+
+/// Compact cryptographic commitment to a recent Bitcoin block (`tip - 2`)
+/// observed from the public `freenet-bitcoin` `BitcoinTipContract` (fail-open anti-premining).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub struct BtcBlockAnchor {
+    pub height: u32,
+    /// First 8 bytes of the signed Bitcoin block hash.
+    pub hash_prefix: [u8; 8],
+}
+
+impl BtcBlockAnchor {
+    pub fn is_valid(&self) -> bool {
+        self.height > 0 && self.hash_prefix != [0u8; 8]
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PowSignalBallot {
     pub target_id: Hash32,
     pub direction: PowSignalDirection,
     pub ballot_salt: u64,
     pub pow: PowProof,
+    /// Optional anti-premining commitment to a recent Bitcoin block (`tip - 2`).
+    /// Hashed directly into `challenge()` so pre-mined ballots cannot attach a fresh block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub btc_anchor: Option<BtcBlockAnchor>,
 }
 
 impl PowSignalBallot {
@@ -880,6 +902,11 @@ impl PowSignalBallot {
         w.write_fixed(self.target_id.as_bytes());
         w.write_u8(self.direction as u8);
         w.write_u64(self.ballot_salt);
+        if let Some(a) = &self.btc_anchor {
+            w.write_u8(1);
+            w.write_u32(a.height);
+            w.write_fixed(&a.hash_prefix);
+        }
         blake3_hash(&w.into_bytes())
     }
 
@@ -900,6 +927,11 @@ impl PowSignalBallot {
 
     pub fn verify_self(&self, params: &PowSignalParams) -> Result<(), &'static str> {
         params.verify()?;
+        if let Some(a) = &self.btc_anchor {
+            if !a.is_valid() {
+                return Err("invalid btc_anchor");
+            }
+        }
         if self.pow.algo != POW_ALGO_BLAKE3 {
             return Err("unsupported signal pow algo");
         }

@@ -2023,7 +2023,8 @@ fn cmd_gen_phase6_corpora(out_dir: &str) -> ExitCode {
 
 fn cmd_gen_zero_creator_corpora(out_dir: &str) -> ExitCode {
     use geolattice_common::fora_gov::{
-        MediaRetirement, OverlayAction, OverlayActionKind, OverlayCoModCert, PowSignalBallot,
+        BtcBlockAnchor, MediaRetirement, OverlayAction, OverlayActionKind, OverlayCoModCert,
+        PowSignalBallot,
         PowSignalDirection, PowSignalParams, PowSignalScope, PresidioEpochAdvance, PresidioPolicy,
         RaidPowEpoch, RedactionRule, SafetyModDelegation, VitalityKind, VitalityPing,
         MIN_SIGNAL_POW_BITS,
@@ -2062,22 +2063,28 @@ fn cmd_gen_zero_creator_corpora(out_dir: &str) -> ExitCode {
     struct PowSignalStateM {
         targets: BTreeMap<Hash32, TargetBallotsM>,
     }
-    let mine_sig = |salt: u64, dir: PowSignalDirection, bits: u8| -> PowSignalBallot {
+    let mine_sig = |salt: u64, dir: PowSignalDirection, bits: u8, btc_anchor: Option<BtcBlockAnchor>| -> PowSignalBallot {
         let mut b = PowSignalBallot {
             target_id: layer_id,
             direction: dir,
             ballot_salt: salt,
             pow: PowProof { algo: POW_ALGO_BLAKE3, nonce: 0 },
+            btc_anchor,
         };
         b.pow = solve_pow(&b.challenge(&ps_params), (bits as u16) * 256, 0, 5_000_000).unwrap();
         b
     };
     let ps0 = PowSignalStateM::default();
     let mut ps1 = ps0.clone();
-    let b1 = mine_sig(1, PowSignalDirection::Deboost, MIN_SIGNAL_POW_BITS);
+    let b1 = mine_sig(1, PowSignalDirection::Deboost, MIN_SIGNAL_POW_BITS, None);
     ps1.targets.entry(layer_id).or_default().deboost.insert(b1.ballot_id(&ps_params), b1);
     let mut ps2 = ps0.clone();
-    let b2 = mine_sig(2, PowSignalDirection::Defend, MIN_SIGNAL_POW_BITS);
+    let b2 = mine_sig(
+        2,
+        PowSignalDirection::Defend,
+        MIN_SIGNAL_POW_BITS,
+        Some(BtcBlockAnchor { height: 912_345, hash_prefix: [0x00, 0x00, 0xaa, 0xbb, 0x11, 0x22, 0x33, 0x44] }),
+    );
     ps2.targets.entry(layer_id).or_default().defend.insert(b2.ballot_id(&ps_params), b2);
     let mut ps12 = ps1.clone();
     for (k, v) in ps2.targets[&layer_id].defend.clone() {

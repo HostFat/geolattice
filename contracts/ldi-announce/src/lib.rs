@@ -14,14 +14,14 @@
 //!   against surviving `entries` so saturation remains an exact join-semilattice.
 //! - Pure offline `validate_state`, 128 B `BucketSummary`, 0 B self-delta.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use freenet_stdlib::prelude::*;
 use geolattice_common::canonical::{cbor_decode_strict, cbor_encode_canonical, Hash32, PubKey};
-use geolattice_common::fora_gov::VitalityPing;
-use geolattice_common::pow::LdiTier;
+use geolattice_common::fora_gov::{leading_zero_bits, VitalityPing, LDI_PROTECTED_POW_BITS};
+use geolattice_common::pow::{pow_digest, LdiTier};
 use geolattice_common::summary::BucketSummary;
-use geolattice_common::types::{AnnounceRecord, CounterClaim, H3Cell};
+use geolattice_common::types::{AnnounceRecord, AnnounceStatus, CounterClaim, H3Cell};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_SHARD_COUNT: u8 = 64;
@@ -75,6 +75,76 @@ pub struct LdiAnnounceState {
     /// without synthetic edits (`keep_last_n(MAX_VITALITY_PINGS)` -> exact semilattice).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub vitality_pings: BTreeMap<(u32, Hash32, [u8; 16]), VitalityPing>,
+}
+
+/// Intrinsic, immutable genesis creation PoW leading-zero bits for an `AnnounceRecord`.
+/// Because `genesis` is fixed forever per `layer_id`, ranking by `(pow_bits DESC, layer_id ASC)`
+/// inside disjoint Protected/Open buckets is strictly associative, commutative, and idempotent!
+pub fn record_genesis_pow_bits(rec: &AnnounceRecord) -> u8 {
+    let digest = pow_digest(&rec.genesis.pow_challenge(), rec.genesis.creation_pow.nonce);
+    leading_zero_bits(digest.as_bytes())
+}
+
+pub fn is_protected_record(rec: &AnnounceRecord) -> bool {
+    record_genesis_pow_bits(rec) >= LDI_PROTECTED_POW_BITS
+}
+
+/// Disjoint 2-bucket anti-Sybil caps (Fora pattern):
+/// - Protected bucket (`>= 22-bit` creation PoW): `max_entries / 2` slots.
+/// - Open bucket (`< 22-bit` creation PoW): `max_entries - protected_cap` slots.
+/// When `max_entries == 1`, falls back to `(1, 1)` single-slot mode.
+pub fn ldi_bucket_caps(max_entries: usize) -> (usize, usize) {
+    if max_entries <= 1 {
+        return (max_entries, max_entries);
+    }
+    let protected_cap = max_entries / 2;
+    let open_cap = max_entries - protected_cap;
+    (protected_cap, open_cap)
+}
+
+fn retain_two_bucket_entries(entries: &mut BTreeMap<Hash32, AnnounceRecord>, max_entries: usize) {
+    if max_entries == 0 {
+        entries.clear();
+        return;
+    }
+    let (protected_cap, open_cap) = ldi_bucket_caps(max_entries);
+    if max_entries == 1 {
+        if entries.len() <= 1 {
+            return;
+        }
+        let mut all: Vec<(u8, Hash32)> = entries
+            .iter()
+            .map(|(lid, rec)| (record_genesis_pow_bits(rec), *lid))
+            .collect();
+        all.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let keep = all[0].1;
+        entries.retain(|lid, _| *lid == keep);
+        return;
+    }
+
+    let mut protected_keys: Vec<(u8, Hash32)> = Vec::new();
+    let mut open_keys: Vec<(u8, Hash32)> = Vec::new();
+    for (lid, rec) in entries.iter() {
+        let bits = record_genesis_pow_bits(rec);
+        if bits >= LDI_PROTECTED_POW_BITS {
+            protected_keys.push((bits, *lid));
+        } else {
+            open_keys.push((bits, *lid));
+        }
+    }
+    if protected_keys.len() <= protected_cap && open_keys.len() <= open_cap {
+        return;
+    }
+    protected_keys.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    open_keys.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut keep = BTreeSet::new();
+    for (_, lid) in protected_keys.into_iter().take(protected_cap) {
+        keep.insert(lid);
+    }
+    for (_, lid) in open_keys.into_iter().take(open_cap) {
+        keep.insert(lid);
+    }
+    entries.retain(|lid, _| keep.contains(lid));
 }
 
 fn keep_last_n<K: Ord + Clone, V>(map: &mut BTreeMap<K, V>, max_len: usize) {
@@ -131,14 +201,23 @@ impl LdiAnnounceState {
     }
 
     pub fn validate(&self, params: &LdiAnnounceParams) -> bool {
-        if self.entries.len() > params.max_entries as usize
+        let max_entries = params.max_entries as usize;
+        if self.entries.len() > max_entries
             || self.counter_claims.len() > params.max_counter_claims as usize
             || self.vitality_pings.len() > MAX_VITALITY_PINGS
         {
             return false;
         }
+        let (protected_cap, open_cap) = ldi_bucket_caps(max_entries);
+        let mut protected_count = 0usize;
+        let mut open_count = 0usize;
         for (layer_id, rec) in &self.entries {
             if &rec.entry.layer_id != layer_id {
+                return false;
+            }
+            // Anti-censorship invariant: once announced publicly on LDI, not even the owner
+            // (or a coerced key) can delist the layer from public discovery.
+            if rec.entry.status == AnnounceStatus::Delisted {
                 return false;
             }
             if rec
@@ -157,6 +236,14 @@ impl LdiAnnounceState {
             {
                 return false;
             }
+            if is_protected_record(rec) {
+                protected_count += 1;
+            } else {
+                open_count += 1;
+            }
+        }
+        if max_entries > 1 && (protected_count > protected_cap || open_count > open_cap) {
+            return false;
         }
         for ((layer_id, challenger_pk), cc) in &self.counter_claims {
             if &cc.layer_id != layer_id || &cc.challenger_pk != challenger_pk {
@@ -185,17 +272,29 @@ impl LdiAnnounceState {
     /// Incremental validation for `#[contract(update_validates)]`: verifies only
     /// incoming entries, counter-claims, and vitality pings not already identical in `existing`.
     pub fn validate_incremental(&self, existing: &Self, params: &LdiAnnounceParams) -> bool {
-        if self.entries.len() > params.max_entries as usize
+        let max_entries = params.max_entries as usize;
+        if self.entries.len() > max_entries
             || self.counter_claims.len() > params.max_counter_claims as usize
             || self.vitality_pings.len() > MAX_VITALITY_PINGS
         {
             return false;
         }
+        let (protected_cap, open_cap) = ldi_bucket_caps(max_entries);
+        let mut protected_count = 0usize;
+        let mut open_count = 0usize;
         for (layer_id, rec) in &self.entries {
+            if is_protected_record(rec) {
+                protected_count += 1;
+            } else {
+                open_count += 1;
+            }
             if existing.entries.get(layer_id) == Some(rec) {
                 continue;
             }
             if &rec.entry.layer_id != layer_id {
+                return false;
+            }
+            if rec.entry.status == AnnounceStatus::Delisted {
                 return false;
             }
             if rec
@@ -214,6 +313,9 @@ impl LdiAnnounceState {
             {
                 return false;
             }
+        }
+        if max_entries > 1 && (protected_count > protected_cap || open_count > open_cap) {
+            return false;
         }
         for ((layer_id, challenger_pk), cc) in &self.counter_claims {
             if existing.counter_claims.get(&(*layer_id, *challenger_pk)) == Some(cc) {
@@ -247,6 +349,9 @@ impl LdiAnnounceState {
 
     pub fn merge_in_place(&mut self, other: Self, params: &LdiAnnounceParams) {
         for (lid, rec) in other.entries {
+            if rec.entry.status == AnnounceStatus::Delisted {
+                continue;
+            }
             match self.entries.get(&lid) {
                 Some(existing) if !announce_better(&rec, existing) => {}
                 _ => {
@@ -254,7 +359,7 @@ impl LdiAnnounceState {
                 }
             }
         }
-        keep_first_n(&mut self.entries, params.max_entries as usize);
+        retain_two_bucket_entries(&mut self.entries, params.max_entries as usize);
 
         for (key, cc) in other.counter_claims {
             match self.counter_claims.get(&key) {
@@ -698,8 +803,8 @@ mod tests {
         assert!(s_shard.validate(&p_right));
         assert!(!s_shard.validate(&p_wrong));
 
-        // Saturation associativity with max_entries = 2 + counter_claims retention!
-        let p_sat = make_params(0, 1, 2);
+        // Saturation associativity with max_entries = 4 (2 open + 2 protected) + counter_claims retention!
+        let p_sat = make_params(0, 1, 4);
         let mut a = LdiAnnounceState::empty();
         a.entries.insert(
             g1.layer_id(),
@@ -736,5 +841,39 @@ mod tests {
         assert_eq!(ab_c, a_bc_final);
         assert_eq!(ab_c.entries.len(), 2);
         assert!(ab_c.validate(&p_sat));
+    }
+
+    #[test]
+    fn delisted_rejected_and_protected_22bit_bucket_survives_low_pow_flood() {
+        let params = make_params(0, 1, 4); // 2 protected + 2 open
+
+        // 1. Delisted is strictly rejected even when signed by the legitimate owner!
+        let g_del = make_genesis(&OWNER_A, 0x77);
+        let rec_del = make_creator_record(&OWNER_A, &g_del, 2, AnnounceStatus::Delisted, None);
+        let mut s_del = LdiAnnounceState::empty();
+        s_del.entries.insert(g_del.layer_id(), rec_del);
+        assert!(!s_del.validate(&params), "Delisted must be rejected by LdiAnnounceContract v0.3");
+
+        // 2. A Protected (>= 22-bit) layer survives an open-bucket flood of low-PoW layers!
+        let mut g_prot = make_genesis(&OWNER_B, 0x99);
+        g_prot.creation_pow =
+            solve_pow(&g_prot.pow_challenge(), (LDI_PROTECTED_POW_BITS as u16) * 256, 0, 50_000_000)
+                .expect("22-bit protected pow");
+        g_prot.creator_sig = sign_ed25519(&OWNER_B, &g_prot.signing_bytes()).1;
+        let rec_prot = make_creator_record(&OWNER_B, &g_prot, 1, AnnounceStatus::Active, None);
+        assert!(is_protected_record(&rec_prot));
+
+        let mut state = LdiAnnounceState::empty();
+        state.entries.insert(g_prot.layer_id(), rec_prot);
+        for v in 10u8..16 {
+            let g_spam = make_genesis(&OWNER_A, v);
+            let rec_spam = make_creator_record(&OWNER_A, &g_spam, 1, AnnounceStatus::Active, None);
+            let mut inc = LdiAnnounceState::empty();
+            inc.entries.insert(g_spam.layer_id(), rec_spam);
+            state.merge_in_place(inc, &params);
+        }
+        assert!(state.entries.contains_key(&g_prot.layer_id()), "Protected 22-bit layer must never be evicted by low-PoW flood");
+        assert_eq!(state.entries.len(), 3, "1 protected + 2 open slots");
+        assert!(state.validate(&params));
     }
 }

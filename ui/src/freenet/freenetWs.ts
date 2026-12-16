@@ -283,6 +283,106 @@ export class FreenetWsClient {
   }
 
   private reconnectInFlight: Promise<boolean> | null = null;
+  /** Fail-open `freenet-bitcoin` oracle cache (official Freenet.org mainnet bridge). */
+  private btcTipAnchor: { height: number; hashPrefixHex: string; blockTime: number; tipHeight: number } | null = null;
+  private btcOracleLastCheckMs = 0;
+  private verifiedBtcBlocks = new Map<number, string>();
+
+  public static readonly FREENET_BITCOIN_MAINNET_BRIDGE_B58 =
+    "4MZnDAQWccEWXBUb1wt4iTEkDi6Z2MCcZ9WQN1umRsVL";
+  /** Previous LDI generation 3 code hash for seamless dual-read across v0.3 -> v0.4 upgrade. */
+  public static readonly LEGACY_LDI_GEN3_CODE_HASH_HEX =
+    "c73195c619e2c79a9f3e30f0f9223b082c002a83e362f9dbe8bc7691ce6c4aab";
+
+  public getBitcoinOracleStatus(): {
+    online: boolean;
+    tipHeight: number | null;
+    anchorHeight: number | null;
+    verifiedBlockCount: number;
+  } {
+    return {
+      online: Boolean(this.btcTipAnchor),
+      tipHeight: this.btcTipAnchor?.tipHeight ?? null,
+      anchorHeight: this.btcTipAnchor?.height ?? null,
+      verifiedBlockCount: this.verifiedBtcBlocks.size,
+    };
+  }
+
+  public getVerifiedBitcoinAnchors(): Array<{ height: number; hash_prefix_hex: string }> {
+    return Array.from(this.verifiedBtcBlocks.entries()).map(([height, hash_prefix_hex]) => ({
+      height,
+      hash_prefix_hex,
+    }));
+  }
+
+  /**
+   * Fail-open background read of `freenet-bitcoin` `BitcoinTipContract` via frozen pointer record.
+   * Zero hardcoded tip contract IDs: resolves `(bridge_vk, "freenet-bitcoin.tip")` at runtime and
+   * Ed25519-verifies both pointer & block headers. Returns `null` silently if offline/unreachable.
+   */
+  async fetchBitcoinTipAnchor(
+    forceRefresh = false
+  ): Promise<{ height: number; hashPrefixHex: string; blockTime: number; tipHeight: number } | null> {
+    const nowMs = Date.now();
+    if (!forceRefresh && nowMs - this.btcOracleLastCheckMs < 5 * 60_000) {
+      return this.btcTipAnchor;
+    }
+    this.btcOracleLastCheckMs = nowMs;
+    try {
+      await this.connect();
+      const bridge = FreenetWsClient.FREENET_BITCOIN_MAINNET_BRIDGE_B58;
+      const ptr = this.wasm.deriveFreenetBitcoinPointer(bridge);
+      const ptrReq = this.wasm.freenetEncodeGetContract(ptr.pointer_contract_id, false);
+      const ptrResp = await this.sendFrameSerialized(
+        ptrReq.frame_hex,
+        (m) => m.kind === "get_response" && m.contract_id === ptr.pointer_contract_id,
+        `get:btc-ptr:${ptr.pointer_contract_id.slice(0, 8)}`,
+        1_800
+      );
+      const ptrHex = String(ptrResp.state_hex ?? "");
+      if (!ptrHex) return this.btcTipAnchor;
+      const resolved = this.wasm.resolveFreenetBitcoinTipContract({
+        pointerStateHex: ptrHex,
+        bridgeVkB58: bridge,
+        network: "bitcoin",
+      });
+      const tipReq = this.wasm.freenetEncodeGetContract(resolved.tip_contract_id, false);
+      const tipResp = await this.sendFrameSerialized(
+        tipReq.frame_hex,
+        (m) => m.kind === "get_response" && m.contract_id === resolved.tip_contract_id,
+        `get:btc-tip:${resolved.tip_contract_id.slice(0, 8)}`,
+        1_800
+      );
+      const tipHex = String(tipResp.state_hex ?? "");
+      if (!tipHex) return this.btcTipAnchor;
+      const decoded = this.wasm.decodeFreenetBitcoinTipState({
+        stateHex: tipHex,
+        bridgeVkB58: bridge,
+        network: "bitcoin",
+      });
+      for (const blk of decoded.verified_blocks) {
+        this.verifiedBtcBlocks.set(blk.height, blk.hash_prefix_hex);
+      }
+      if (this.verifiedBtcBlocks.size > 200) {
+        const heights = Array.from(this.verifiedBtcBlocks.keys()).sort((a, b) => a - b);
+        for (const h of heights.slice(0, heights.length - 200)) {
+          this.verifiedBtcBlocks.delete(h);
+        }
+      }
+      if (decoded.anchor && decoded.tip_height) {
+        this.btcTipAnchor = {
+          height: decoded.anchor.height,
+          hashPrefixHex: decoded.anchor.hash_prefix_hex,
+          blockTime: decoded.anchor.block_time,
+          tipHeight: decoded.tip_height,
+        };
+      }
+      return this.btcTipAnchor;
+    } catch {
+      // Fail-open: never block voting or discovery when Bitcoin oracle is unreachable!
+      return this.btcTipAnchor;
+    }
+  }
 
   private isCachedNotFound(key: string): boolean {
     const exp = this.notFoundCache.get(key);
@@ -918,12 +1018,22 @@ export class FreenetWsClient {
       parentSnapshotTipsHex: validParentTips,
     });
 
-    opts?.onProgress?.(`Solving ${(minCreationPowQ8 / 256).toFixed(2)}-bit BLAKE3 genesis PoW…`);
+    const effectiveGenesisPowQ8 = layer.ldiProtectedSlot
+      ? Math.max(minCreationPowQ8, 22 * 256)
+      : minCreationPowQ8;
+    opts?.onProgress?.(
+      layer.ldiProtectedSlot
+        ? `Solving ${(effectiveGenesisPowQ8 / 256).toFixed(2)}-bit Protected Slot BLAKE3 genesis PoW…`
+        : `Solving ${(effectiveGenesisPowQ8 / 256).toFixed(2)}-bit BLAKE3 genesis PoW…`
+    );
     const powNonce = await solvePowAsync(
       this.wasm,
       prep1.pow_challenge_hex,
-      minCreationPowQ8,
-      (n) => opts?.onProgress?.(`Solving ${(minCreationPowQ8 / 256).toFixed(2)}-bit PoW (${n.toLocaleString()} hashes)…`)
+      effectiveGenesisPowQ8,
+      (n) =>
+        opts?.onProgress?.(
+          `Solving ${(effectiveGenesisPowQ8 / 256).toFixed(2)}-bit PoW (${n.toLocaleString()} hashes)…`
+        )
     );
 
     const prep2 = this.wasm.prepareLayerGenesis({
@@ -1262,7 +1372,13 @@ export class FreenetWsClient {
       actor_pk_hex: string;
       declared_ts: number;
     }>;
-    layerMeta: { name: string; description: string; packCid?: string; packName?: string } | null;
+    layerMeta: {
+      name: string;
+      description: string;
+      packCid?: string;
+      packName?: string;
+      contentRating?: "General" | "Spicy" | "NSFW";
+    } | null;
   }> {
     await this.connect();
     const modWasmHex = await this.fetchVerifiedContractWasmHex("mod-filter");
@@ -1301,7 +1417,13 @@ export class FreenetWsClient {
     const dec = this.wasm.decodeModFilterState(String(resp.state_hex ?? ""));
     const overlayNotes = dec.overlay_notes ?? [];
     const overlayRedactions = dec.overlay_redactions ?? [];
-    let layerMeta: { name: string; description: string; packCid?: string; packName?: string } | null = null;
+    let layerMeta: {
+      name: string;
+      description: string;
+      packCid?: string;
+      packName?: string;
+      contentRating?: "General" | "Spicy" | "NSFW";
+    } | null = null;
     let bestTs = -1;
     for (const n of overlayNotes) {
       if (
@@ -1316,14 +1438,18 @@ export class FreenetWsClient {
             d?: string;
             p?: string;
             pn?: string;
+            r?: string;
           };
           if (typeof parsed.n === "string" && parsed.n.trim().length > 0) {
             bestTs = n.declared_ts;
+            const rating =
+              parsed.r === "Spicy" || parsed.r === "NSFW" ? parsed.r : "General";
             layerMeta = {
               name: parsed.n.trim(),
               description: typeof parsed.d === "string" ? parsed.d.trim() : "",
               packCid: typeof parsed.p === "string" && parsed.p.trim().length > 8 ? parsed.p.trim() : undefined,
               packName: typeof parsed.pn === "string" && parsed.pn.trim().length > 0 ? parsed.pn.trim() : undefined,
+              contentRating: rating,
             };
           }
         } catch {
@@ -3335,73 +3461,136 @@ export class FreenetWsClient {
       epoch: 0,
     });
     const negKey = `ldi:${derived.contract_id}`;
+    const decodeEntriesToLayers = (
+      stateHex: string,
+      ldiContractId: string,
+      ldiKeyHex: string,
+      fromLegacyGen: boolean
+    ): CivicLayer[] => {
+      const dec = this.wasm.decodeLdiAnnounceState(stateHex, layerWasmHex);
+      const tierNames = ["Global", "Res0", "Res1", "Res2"];
+      return dec.entries
+        .filter((e) => e.status === 0)
+        .map((e) => ({
+          layerId: e.layer_id_hex,
+          name: `Freenet Layer ${e.layer_id_hex.slice(0, 8)}… (${tierNames[e.tier] ?? "Res2"} · ${e.area_km2.toFixed(0)} km²)`,
+          description: `Discovered live from Freenet LDI${fromLegacyGen ? " (legacy gen3)" : ""} (${ldiContractId.slice(0, 12)}…) · owner pk:${e.creator_pk_hex.slice(0, 10)}…`,
+          weightClass: e.weight_class,
+          ldiTier: e.tier as 0 | 1 | 2 | 3,
+          areaKm2: Math.max(1, e.area_km2),
+          pointPowFloorQ8: e.point_pow_floor_q8,
+          genesisPointPowFloorQ8: e.point_pow_floor_q8,
+          ldiProtectedSlot: Boolean(e.protected_slot),
+          ownerPk: e.active_owner_pk_hex || e.creator_pk_hex,
+          genesisOwnerPk: e.creator_pk_hex,
+          ownerCanaryTs: e.last_activity_day && e.last_activity_day > 0 ? e.last_activity_day * 86_400 : 0,
+          ownerCanaryCadenceDays: 14,
+          parentSnapshotTips: [],
+          recentArrivals: 1,
+          center: { lat: e.center_lat, lon: e.center_lon },
+          defaultZoom: e.tier === 3 ? 12 : e.tier === 2 ? 7 : 4,
+          points: [],
+          modEvents: [],
+          vitality: {
+            layerVotes: e.vitality_score,
+            pointConfirmations: 0,
+            favoritePings: 0,
+            lastPingTs: e.last_activity_day && e.last_activity_day > 0 ? e.last_activity_day * 86_400 : 0,
+          },
+          freenetLayerContractId: e.layer_contract_id ?? undefined,
+          freenetLayerKeyHex: e.layer_contract_key_hex ?? undefined,
+          freenetH3Cell: e.cell_u64,
+          freenetLdiContractId: fromLegacyGen ? undefined : ldiContractId,
+          freenetLdiKeyHex: fromLegacyGen ? undefined : ldiKeyHex,
+          freenetLdiRecordCborHex: e.record_cbor_hex,
+          freenetGenesisCborHex: e.genesis_cbor_hex || undefined,
+          discoveredFromLdi: true,
+        }));
+    };
+
+    const mergedById = new Map<string, CivicLayer>();
+    let gen4Err: unknown = null;
     if (opts?.forceRefresh) {
       this.clearNotFound(negKey);
-    } else if (this.isCachedNotFound(negKey)) {
-      return { ldiContractId: derived.contract_id, ldiKeyHex: derived.contract_key_hex, layers: [] };
     }
-    const req = this.wasm.freenetEncodeGetContract(derived.contract_id, true);
-    let resp: Record<string, unknown>;
-    try {
-      resp = await this.sendFrameSerialized(
-        req.frame_hex,
-        (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
-        `get:ldi:${derived.contract_id.slice(0, 8)}`,
-        opts?.timeoutMs ?? 3_500
-      );
-      this.clearNotFound(negKey);
-      this.trackContractSubscription(derived.contract_id);
-    } catch (err) {
-      const msg = String((err as Error)?.message ?? "").toLowerCase();
-      if (msg.includes("not found") || msg.includes("notfound") || msg.includes("missing")) {
-        this.markNotFound(negKey, 45_000);
+    if (!this.isCachedNotFound(negKey)) {
+      const req = this.wasm.freenetEncodeGetContract(derived.contract_id, true);
+      try {
+        const resp = await this.sendFrameSerialized(
+          req.frame_hex,
+          (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
+          `get:ldi:${derived.contract_id.slice(0, 8)}`,
+          opts?.timeoutMs ?? 3_500
+        );
+        this.clearNotFound(negKey);
+        this.trackContractSubscription(derived.contract_id);
+        for (const l of decodeEntriesToLayers(
+          String(resp.state_hex ?? ""),
+          derived.contract_id,
+          derived.contract_key_hex,
+          false
+        )) {
+          mergedById.set(l.layerId, l);
+        }
+      } catch (err) {
+        gen4Err = err;
+        const msg = String((err as Error)?.message ?? "").toLowerCase();
+        if (msg.includes("not found") || msg.includes("notfound") || msg.includes("missing")) {
+          this.markNotFound(negKey, 45_000);
+        }
       }
-      throw err;
     }
-    const dec = this.wasm.decodeLdiAnnounceState(String(resp.state_hex ?? ""), layerWasmHex);
-    const tierNames = ["Global", "Res0", "Res1", "Res2"];
-    const discovered: CivicLayer[] = dec.entries
-      .filter((e) => e.status === 0)
-      .map((e) => ({
-        layerId: e.layer_id_hex,
-        name: `Freenet Layer ${e.layer_id_hex.slice(0, 8)}… (${tierNames[e.tier] ?? "Res2"} · ${e.area_km2.toFixed(0)} km²)`,
-        description: `Discovered live from Freenet LDI (${derived.contract_id.slice(0, 12)}…) · owner pk:${e.creator_pk_hex.slice(0, 10)}…`,
-        weightClass: e.weight_class,
-        ldiTier: e.tier as 0 | 1 | 2 | 3,
-        areaKm2: Math.max(1, e.area_km2),
-        pointPowFloorQ8: e.point_pow_floor_q8,
-        genesisPointPowFloorQ8: e.point_pow_floor_q8,
-        ownerPk: e.active_owner_pk_hex || e.creator_pk_hex,
-        genesisOwnerPk: e.creator_pk_hex,
-        // Honest canary clock: initialize from LDI record's last_activity_day (or 0), NEVER Date.now(),
-        // so LayerContract sync can honestly detect stale/abandoned canaries!
-        ownerCanaryTs: e.last_activity_day && e.last_activity_day > 0 ? e.last_activity_day * 86_400 : 0,
-        ownerCanaryCadenceDays: 14,
-        parentSnapshotTips: [],
-        recentArrivals: 1,
-        center: { lat: e.center_lat, lon: e.center_lon },
-        defaultZoom: e.tier === 3 ? 12 : e.tier === 2 ? 7 : 4,
-        points: [],
-        modEvents: [],
-        vitality: {
-          layerVotes: e.vitality_score,
-          pointConfirmations: 0,
-          favoritePings: 0,
-          lastPingTs: e.last_activity_day && e.last_activity_day > 0 ? e.last_activity_day * 86_400 : 0,
-        },
-        freenetLayerContractId: e.layer_contract_id ?? undefined,
-        freenetLayerKeyHex: e.layer_contract_key_hex ?? undefined,
-        freenetH3Cell: e.cell_u64,
-        freenetLdiContractId: derived.contract_id,
-        freenetLdiKeyHex: derived.contract_key_hex,
-        freenetLdiRecordCborHex: e.record_cbor_hex,
-        freenetGenesisCborHex: e.genesis_cbor_hex || undefined,
-        discoveredFromLdi: true,
-      }));
+
+    // Dual-Read legacy LDI generation 3 (`c73195c6...`) so pre-upgrade layers remain discoverable!
+    try {
+      const legacyDerived = this.wasm.deriveLdiAnnounceContract({
+        codeHashHex: FreenetWsClient.LEGACY_LDI_GEN3_CODE_HASH_HEX,
+        tier,
+        centerLatE7: Math.round(centerLat * 1e7),
+        centerLonE7: Math.round(centerLon * 1e7),
+        cellU64Override: cellOverride,
+        epoch: 0,
+      });
+      const legacyNegKey = `ldi:${legacyDerived.contract_id}`;
+      if (opts?.forceRefresh) this.clearNotFound(legacyNegKey);
+      if (legacyDerived.contract_id !== derived.contract_id && !this.isCachedNotFound(legacyNegKey)) {
+        const lReq = this.wasm.freenetEncodeGetContract(legacyDerived.contract_id, false);
+        try {
+          const lResp = await this.sendFrameSerialized(
+            lReq.frame_hex,
+            (m) => m.kind === "get_response" && m.contract_id === legacyDerived.contract_id,
+            `get:ldi-v3:${legacyDerived.contract_id.slice(0, 8)}`,
+            Math.min(1_400, opts?.timeoutMs ?? 1_400)
+          );
+          this.clearNotFound(legacyNegKey);
+          for (const l of decodeEntriesToLayers(
+            String(lResp.state_hex ?? ""),
+            legacyDerived.contract_id,
+            legacyDerived.contract_key_hex,
+            true
+          )) {
+            if (!mergedById.has(l.layerId)) {
+              mergedById.set(l.layerId, l);
+            }
+          }
+        } catch (lErr) {
+          const msg = String((lErr as Error)?.message ?? "").toLowerCase();
+          if (msg.includes("not found") || msg.includes("notfound") || msg.includes("missing")) {
+            this.markNotFound(legacyNegKey, 60_000);
+          }
+        }
+      }
+    } catch {
+      // ignore legacy dual-read errors
+    }
+
+    if (mergedById.size === 0 && gen4Err) {
+      throw gen4Err;
+    }
     return {
       ldiContractId: derived.contract_id,
       ldiKeyHex: derived.contract_key_hex,
-      layers: discovered,
+      layers: Array.from(mergedById.values()),
     };
   }
 
@@ -3448,30 +3637,47 @@ export class FreenetWsClient {
     return { weight: fin.weight ?? 1, ldiContractId: layer.freenetLdiContractId };
   }
 
-  /** Publish a live 72-hour epoch `PowSignalBallot` (`Deboost` / `Defend`) to ownerless `PowSignalContract`. */
+  /** Publish a live 72-hour epoch `PowSignalBallot` (`Deboost` / `Defend`) to ownerless `PowSignalContract` v0.2.
+   * Automatically attaches a fail-open `freenet-bitcoin` `tip - 2` anti-premining commitment when reachable! */
   async publishPowSignalBallot(
     layer: CivicLayer,
     direction: "Deboost" | "Defend",
-    nowTs: number
-  ): Promise<{ ballotIdHex: string; workUnits: number; signalContractId: string }> {
+    nowTs: number,
+    targetPowBits = 18
+  ): Promise<{ ballotIdHex: string; workUnits: number; signalContractId: string; btcAnchorHeight?: number }> {
     await this.connect();
     const signalWasmHex = await this.fetchVerifiedContractWasmHex("pow-signal");
     const epoch72h = Math.floor(nowTs / (72 * 3600));
     const dirCode: 1 | 2 = direction === "Deboost" ? 1 : 2;
     const ballotSalt = Math.floor(Math.random() * 1_000_000_000) + 1;
+    const clampedBits = Math.max(18, Math.min(24, Math.floor(targetPowBits)));
+    const btcAnchor = await this.fetchBitcoinTipAnchor(false);
     const prep = this.wasm.buildPowSignalBallot({
       epoch72h,
       targetLayerIdHex: layer.layerId,
       direction: dirCode,
       ballotSalt,
+      ...(btcAnchor
+        ? {
+            btcAnchorHeight: btcAnchor.height,
+            btcAnchorHashPrefixHex: btcAnchor.hashPrefixHex,
+          }
+        : {}),
     });
-    const nonce = await solvePowAsync(this.wasm, prep.pow_challenge_hex!, prep.min_pow_q8!);
+    const targetQ8 = Math.max(prep.min_pow_q8 ?? 18 * 256, clampedBits * 256);
+    const nonce = await solvePowAsync(this.wasm, prep.pow_challenge_hex!, targetQ8);
     const fin = this.wasm.buildPowSignalBallot({
       epoch72h,
       targetLayerIdHex: layer.layerId,
       direction: dirCode,
       ballotSalt,
       powNonce: nonce,
+      ...(btcAnchor
+        ? {
+            btcAnchorHeight: btcAnchor.height,
+            btcAnchorHashPrefixHex: btcAnchor.hashPrefixHex,
+          }
+        : {}),
     });
     const put = this.wasm.freenetEncodePutContract({
       wasmHex: signalWasmHex,
@@ -3488,30 +3694,121 @@ export class FreenetWsClient {
       ballotIdHex: fin.ballot_id_hex!,
       workUnits: fin.work_units ?? 1,
       signalContractId: String(resp.contract_id ?? put.contract_id),
+      btcAnchorHeight: btcAnchor?.height,
     };
   }
 
-  /** Fetch live 72h `PowSignalContract` Deboost/Defend totals from Freenet. */
+  /** Fetch live 72h `PowSignalContract` Deboost/Defend totals for a single epoch. */
   async fetchPowSignalTotals(
-    nowTs: number
-  ): Promise<Map<string, { deboostUnits: number; defendUnits: number }>> {
+    nowTs: number,
+    epochOverride?: number,
+    timeoutMs = 2_500
+  ): Promise<Map<string, { deboostUnits: number; defendUnits: number; btcAnchoredDeboostUnits?: number; btcAnchoredDefendUnits?: number }>> {
     await this.connect();
     const signalWasmHex = await this.fetchVerifiedContractWasmHex("pow-signal");
-    const epoch72h = Math.floor(nowTs / (72 * 3600));
+    const epoch72h = epochOverride ?? Math.floor(nowTs / (72 * 3600));
     const derived = this.wasm.derivePowSignalContract({ powSignalWasmHex: signalWasmHex, epoch72h });
     const req = this.wasm.freenetEncodeGetContract(derived.contract_id, false);
     const resp = await this.sendFrameSerialized(
       req.frame_hex,
       (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
       `get:pow-signal:${derived.contract_id.slice(0, 8)}`,
-      3_000
+      timeoutMs
     );
-    const dec = this.wasm.decodePowSignalState(String(resp.state_hex ?? ""), epoch72h);
-    const map = new Map<string, { deboostUnits: number; defendUnits: number }>();
+    const dec = this.wasm.decodePowSignalState(
+      String(resp.state_hex ?? ""),
+      epoch72h,
+      this.getVerifiedBitcoinAnchors()
+    );
+    const map = new Map<
+      string,
+      { deboostUnits: number; defendUnits: number; btcAnchoredDeboostUnits?: number; btcAnchoredDefendUnits?: number }
+    >();
     for (const t of dec.targets) {
-      map.set(t.target_id_hex, { deboostUnits: t.deboost_units, defendUnits: t.defend_units });
+      map.set(t.target_id_hex, {
+        deboostUnits: t.deboost_units,
+        defendUnits: t.defend_units,
+        btcAnchoredDeboostUnits: t.btc_anchored_deboost_units,
+        btcAnchoredDefendUnits: t.btc_anchored_defend_units,
+      });
     }
     return map;
+  }
+
+  /**
+   * Fetch the full 4-epoch sliding window (`E, E-1, E-2, E-3` = 12 days) from `PowSignalContract`
+   * so client-side decay `(8, 4, 2, 1)/8` and 3-epoch anti-ambush limbo (`E-2, E-1, E`) work live!
+   */
+  async fetchPowSignalEpochWindow(
+    nowTs: number,
+    epochCount = 4
+  ): Promise<
+    Map<
+      string,
+      Array<{
+        epoch72h: number;
+        deboostUnits: number;
+        defendUnits: number;
+        btcAnchoredDeboostUnits?: number;
+        btcAnchoredDefendUnits?: number;
+      }>
+    >
+  > {
+    const curEpoch = Math.floor(nowTs / (72 * 3600));
+    const epochs: number[] = [];
+    for (let i = 0; i < Math.max(1, Math.min(4, epochCount)); i++) {
+      if (curEpoch >= i) epochs.push(curEpoch - i);
+    }
+    const perEpochMaps = await Promise.all(
+      epochs.map((ep, idx) =>
+        this.fetchPowSignalTotals(nowTs, ep, idx === 0 ? 2_200 : 1_400).catch(
+          () =>
+            new Map<
+              string,
+              {
+                deboostUnits: number;
+                defendUnits: number;
+                btcAnchoredDeboostUnits?: number;
+                btcAnchoredDefendUnits?: number;
+              }
+            >()
+        )
+      )
+    );
+    const allTargetIds = new Set<string>();
+    for (const m of perEpochMaps) {
+      for (const tid of m.keys()) allTargetIds.add(tid);
+    }
+    const result = new Map<
+      string,
+      Array<{
+        epoch72h: number;
+        deboostUnits: number;
+        defendUnits: number;
+        btcAnchoredDeboostUnits?: number;
+        btcAnchoredDefendUnits?: number;
+      }>
+    >();
+    for (const tid of allTargetIds) {
+      result.set(
+        tid,
+        epochs.map((ep, idx) => {
+          const hit = perEpochMaps[idx].get(tid);
+          return {
+            epoch72h: ep,
+            deboostUnits: hit?.deboostUnits ?? 0,
+            defendUnits: hit?.defendUnits ?? 0,
+            ...(hit?.btcAnchoredDeboostUnits !== undefined
+              ? { btcAnchoredDeboostUnits: hit.btcAnchoredDeboostUnits }
+              : {}),
+            ...(hit?.btcAnchoredDefendUnits !== undefined
+              ? { btcAnchoredDefendUnits: hit.btcAnchoredDefendUnits }
+              : {}),
+          };
+        })
+      );
+    }
+    return result;
   }
 
   // =========================================================================
