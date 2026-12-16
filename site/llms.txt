@@ -3,7 +3,8 @@
 > Decentralized, censorship-resistant collaborative maps running natively on Freenet P2P.
 
 - Website: https://geolattice.org/
-- Source Code: https://github.com/HostFat/geolattice (LGPL-3.0-or-later)
+- Source Code (GitHub): https://github.com/HostFat/geolattice (LGPL-3.0-or-later)
+- Source Code (Hive on Freenet): http://127.0.0.1:7509/v1/contract/web/AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/geolattice (`hive://EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/geolattice`)
 - Freenet Web Container ID: `757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN`
 - Local Node URL: http://127.0.0.1:7509/v1/contract/web/757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/
 - Universal Freenet Link: https://freenet.org/open/#757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/
