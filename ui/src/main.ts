@@ -11,6 +11,7 @@ import {
 import { buildPqExifMetadataJson, sanitizeAndPreparePhoto } from "./media/photoPipeline";
 import { extractVideoMetadataAndCoverFrame, MAX_HEAVY_MEDIA_BYTES } from "./media/videoHelper";
 import { probeFreenetNode, resolveConfiguredNodeUrl } from "./freenet/nodeClient";
+import { buildViewportLdiProbes } from "./geo/ldiProbes";
 import {
   createInitialGpsState,
   GPS_ROUNDING_SPECS,
@@ -1231,18 +1232,41 @@ async function bootstrap(): Promise<void> {
   function syncMapLayerHubs(): void {
     if (!mapInstance) return;
     const activeId = layers[activeLayerIdx]?.layerId ?? null;
-    const hubs = layers
-      .filter((l) => !hiddenLayerIds.has(l.layerId) && l.center && l.ldiTier !== 0)
-      .map((l) => ({
+    const hubs: Array<{
+      layerId: string;
+      name: string;
+      center: Coord;
+      areaKm2: number;
+      weightClass: "Light" | "Heavy";
+      pointCount: number;
+      isActive: boolean;
+      isSample: boolean;
+    }> = [];
+    for (const l of layers) {
+      if (hiddenLayerIds.has(l.layerId)) continue;
+      let hubCenter: Coord | null = l.ldiTier !== 0 ? (l.center ?? null) : null;
+      if (l.ldiTier === 0 && l.points.length > 0) {
+        let sumLat = 0;
+        let sumLon = 0;
+        for (const p of l.points) {
+          const c = geometryCentroid(p.geometry);
+          sumLat += c.lat;
+          sumLon += c.lon;
+        }
+        hubCenter = { lat: sumLat / l.points.length, lon: sumLon / l.points.length };
+      }
+      if (!hubCenter) continue;
+      hubs.push({
         layerId: l.layerId,
         name: l.name,
-        center: l.center!,
+        center: hubCenter,
         areaKm2: l.areaKm2,
         weightClass: l.weightClass,
         pointCount: l.points.length,
         isActive: l.layerId === activeId,
         isSample: DEFAULT_DEMO_LAYER_IDS.has(l.layerId) && !l.freenetLayerContractId,
-      }));
+      });
+    }
     mapInstance.setLayerHubs(hubs);
     btnToggleHubs.classList.toggle("hub-active", forceShowHubs || mapInstance.isLayerHubsVisible());
   }
@@ -2230,7 +2254,11 @@ async function bootstrap(): Promise<void> {
         setDraftCoord(exact);
       },
       onMapContextMenu: (c, clientX, clientY) => {
+        userHasMovedMap = true;
         openMapContextMenu({ lat: Number(c.lat.toFixed(5)), lon: Number(c.lon.toFixed(5)) }, clientX, clientY);
+      },
+      onUserInteract: () => {
+        userHasMovedMap = true;
       },
       onSelectLayerHub: (cluster) => {
         if (cluster.layers.length === 1) {
@@ -2506,6 +2534,7 @@ async function bootstrap(): Promise<void> {
     }
     renderLayerRecommendedPackBanner(layer);
     renderNearbyFeed(layer, filteredVisible);
+    renderComposerTargetBanner(layer);
   }
 
   function centerOnActiveLayer(): void {
@@ -3225,8 +3254,74 @@ async function bootstrap(): Promise<void> {
   const mapContextHintWrapEl = document.getElementById("map-context-hint-wrap") as HTMLElement | null;
   const mapContextHintTextEl = document.getElementById("map-context-hint-text") as HTMLElement | null;
   const btnMapContextHintClose = document.getElementById("btn-map-context-hint-close") as HTMLButtonElement | null;
+  const mapActionToastWrapEl = document.getElementById("map-action-toast-wrap") as HTMLElement | null;
+  const mapActionToastEl = document.getElementById("map-action-toast") as HTMLElement | null;
+  const mapActionToastTextEl = document.getElementById("map-action-toast-text") as HTMLElement | null;
+  const btnMapToastShare = document.getElementById("btn-map-toast-share") as HTMLButtonElement | null;
+  const btnMapToastClose = document.getElementById("btn-map-toast-close") as HTMLButtonElement | null;
+  const composerTargetBannerEl = document.getElementById("composer-target-banner") as HTMLElement | null;
   let mapContextHintAutoTimer: number | null = null;
   let mapContextHintShownThisBoot = false;
+  let mapActionToastTimer: number | null = null;
+  let mapActionToastShareCtx: { layerId: string; pointId: string } | null = null;
+
+  function renderComposerTargetBanner(layer: CivicLayer | undefined): void {
+    if (!composerTargetBannerEl) return;
+    if (!layer) {
+      composerTargetBannerEl.className = "composer-target-banner local";
+      composerTargetBannerEl.textContent = "⚠ No active layer — create or unhide a layer first.";
+      return;
+    }
+    const isSample = DEFAULT_DEMO_LAYER_IDS.has(layer.layerId) && !layer.freenetLayerContractId;
+    if (layer.freenetLayerContractId && freenetWs?.delegateReady) {
+      composerTargetBannerEl.className = "composer-target-banner live";
+      composerTargetBannerEl.textContent = `🟢 Publishing LIVE to Freenet in "${layer.name}"`;
+    } else if (isSample) {
+      composerTargetBannerEl.className = "composer-target-banner local";
+      composerTargetBannerEl.textContent = `⚠ Sample layer ("${layer.name}") — pins save locally only. Create (+ New) & Publish Layer to go live on Freenet.`;
+    } else if (!layer.freenetLayerContractId) {
+      composerTargetBannerEl.className = "composer-target-banner local";
+      composerTargetBannerEl.textContent = `⚠ Local draft ("${layer.name}") — click Publish Layer below to make it public on Freenet.`;
+    } else {
+      composerTargetBannerEl.className = "composer-target-banner local";
+      composerTargetBannerEl.textContent = `⚠ Offline preview ("${layer.name}") — connect to a Freenet node to publish live.`;
+    }
+  }
+
+  function showMapActionToast(opts: {
+    live: boolean;
+    text: string;
+    shareCtx?: { layerId: string; pointId: string };
+  }): void {
+    if (!mapActionToastWrapEl || !mapActionToastEl || !mapActionToastTextEl) return;
+    dismissMapContextHint(false);
+    mapActionToastEl.className = `map-action-toast ${opts.live ? "live" : "local"}`;
+    mapActionToastTextEl.textContent = opts.text;
+    mapActionToastShareCtx = opts.shareCtx ?? null;
+    if (btnMapToastShare) {
+      btnMapToastShare.style.display = opts.live && opts.shareCtx ? "inline-flex" : "none";
+    }
+    mapActionToastWrapEl.style.display = "flex";
+    if (mapActionToastTimer !== null) window.clearTimeout(mapActionToastTimer);
+    mapActionToastTimer = window.setTimeout(() => {
+      mapActionToastTimer = null;
+      if (mapActionToastWrapEl) mapActionToastWrapEl.style.display = "none";
+    }, 6_500);
+  }
+
+  btnMapToastClose?.addEventListener("click", () => {
+    if (mapActionToastTimer !== null) {
+      window.clearTimeout(mapActionToastTimer);
+      mapActionToastTimer = null;
+    }
+    if (mapActionToastWrapEl) mapActionToastWrapEl.style.display = "none";
+  });
+  btnMapToastShare?.addEventListener("click", () => {
+    if (!mapActionToastShareCtx) return;
+    const layer = layers.find((l) => l.layerId === mapActionToastShareCtx!.layerId);
+    const pt = layer?.points.find((p) => p.pointId === mapActionToastShareCtx!.pointId);
+    if (layer) openShareModal(layer, pt);
+  });
 
   function dismissMapContextHint(persist = false): void {
     if (mapContextHintAutoTimer !== null) {
@@ -3262,6 +3357,12 @@ async function bootstrap(): Promise<void> {
   });
   const quickPinModalEl = document.getElementById("quick-pin-modal") as HTMLElement | null;
   const qpCoordsBadgeEl = document.getElementById("qp-coords-badge") as HTMLElement | null;
+  const qpLayerBadgeEl = document.getElementById("qp-layer-badge") as HTMLElement | null;
+  const qpTargetSelectEl = document.getElementById("qp-target-select") as HTMLSelectElement | null;
+  const qpNewLayerFieldsEl = document.getElementById("qp-new-layer-fields") as HTMLElement | null;
+  const qpNewLayerNameEl = document.getElementById("qp-new-layer-name") as HTMLInputElement | null;
+  const qpNewLayerTierEl = document.getElementById("qp-new-layer-tier") as HTMLSelectElement | null;
+  const btnQpPublishEl = document.getElementById("btn-qp-publish") as HTMLButtonElement | null;
   const qpVocabEl = document.getElementById("qp-vocab") as HTMLSelectElement | null;
   const qpBodyEl = document.getElementById("qp-body") as HTMLTextAreaElement | null;
   const qpFileEl = document.getElementById("qp-file") as HTMLInputElement | null;
@@ -3347,15 +3448,129 @@ async function bootstrap(): Promise<void> {
     if (mapContextMenuEl) mapContextMenuEl.style.display = "none";
   }
 
+  function syncQuickPinTargetUi(): void {
+    const val = qpTargetSelectEl?.value ?? "__new__";
+    const isNew = val === "__new__";
+    const isPublishActive = val === "__publish_active__";
+    const isLocalDraft = val === "__local__";
+    const isNodeLive = Boolean(freenetWs?.delegateReady);
+
+    if (qpNewLayerFieldsEl) qpNewLayerFieldsEl.style.display = isNew ? "block" : "none";
+    if (qpLayerBadgeEl) {
+      if (isNew) {
+        qpLayerBadgeEl.className = isNodeLive ? "denylist-box note" : "denylist-box soft";
+        qpLayerBadgeEl.textContent = isNodeLive
+          ? "✨ Creates a new public layer on Freenet and publishes this pin inside it (1 tap)."
+          : "⚠ Offline preview: creates a local layer (publish it once connected to a Freenet node).";
+      } else if (isPublishActive) {
+        const cur = layers[activeLayerIdx];
+        qpLayerBadgeEl.className = "denylist-box note";
+        qpLayerBadgeEl.textContent = `🚀 Will publish "${cur?.name ?? "draft"}" to Freenet first, then publish this pin LIVE.`;
+      } else if (isLocalDraft) {
+        const cur = layers[activeLayerIdx];
+        qpLayerBadgeEl.className = "denylist-box soft";
+        qpLayerBadgeEl.textContent = `⚠ Local only: saved inside "${cur?.name ?? "sample"}" on this device — NOT visible on Freenet yet.`;
+      } else {
+        const picked = layers.find((l) => l.layerId === val);
+        qpLayerBadgeEl.className = isNodeLive ? "denylist-box note" : "denylist-box soft";
+        qpLayerBadgeEl.textContent = isNodeLive
+          ? `🟢 LIVE on Freenet: pin will be published publicly into "${picked?.name ?? "layer"}".`
+          : `⚠ Offline preview: pin will be saved locally in "${picked?.name ?? "layer"}".`;
+      }
+    }
+    if (btnQpPublishEl) {
+      if (isNew) {
+        btnQpPublishEl.textContent = isNodeLive ? "Create Layer & Publish Pin" : "Create Local Layer & Save";
+      } else if (isPublishActive) {
+        btnQpPublishEl.textContent = "Publish Layer & Pin to Freenet";
+      } else if (isLocalDraft || !isNodeLive) {
+        btnQpPublishEl.textContent = "Save Local Draft Only";
+      } else {
+        btnQpPublishEl.textContent = "Publish Pin to Freenet";
+      }
+    }
+  }
+
+  qpTargetSelectEl?.addEventListener("change", () => syncQuickPinTargetUi());
+
+  function populateQuickPinModal(coord: Coord): void {
+    const active = layers[activeLayerIdx];
+    const isActiveSample = Boolean(active && DEFAULT_DEMO_LAYER_IDS.has(active.layerId) && !active.freenetLayerContractId);
+    const isActiveLive = Boolean(active && active.freenetLayerContractId);
+    const isNodeLive = Boolean(freenetWs?.delegateReady);
+
+    const nearestPlace = findNearestPlaceName(
+      coord.lat,
+      coord.lon,
+      map.getWorldMap(),
+      basemapTiles.getGlobalSearchEntries()
+    );
+    if (qpCoordsBadgeEl) {
+      qpCoordsBadgeEl.textContent = `Location: ${nearestPlace} (${coord.lat.toFixed(5)}, ${coord.lon.toFixed(5)})`;
+    }
+    if (qpNewLayerNameEl) {
+      qpNewLayerNameEl.value = `${nearestPlace} — Field Notes`;
+    }
+
+    if (qpTargetSelectEl) {
+      const opts: Array<{ value: string; label: string }> = [];
+      if (active && isActiveLive) {
+        opts.push({ value: active.layerId, label: `🟢 Active: ${active.name} (LIVE on Freenet)` });
+      }
+      if (active && !isActiveLive && !isActiveSample && isNodeLive) {
+        opts.push({
+          value: "__publish_active__",
+          label: `🚀 Publish "${active.name}" to Freenet & add pin`,
+        });
+      }
+      opts.push({ value: "__new__", label: "✨ Create a NEW public layer here…" });
+
+      // Other LIVE Freenet layers the user can publish into
+      for (const l of layers) {
+        if (!l.freenetLayerContractId || hiddenLayerIds.has(l.layerId)) continue;
+        if (active && l.layerId === active.layerId) continue;
+        opts.push({ value: l.layerId, label: `🟢 ${l.name} (LIVE on Freenet)` });
+      }
+      if (active && !isActiveLive) {
+        opts.push({
+          value: "__local__",
+          label: `📝 Save local draft only in "${active.name}"${isActiveSample ? " (Sample)" : ""}`,
+        });
+      }
+
+      qpTargetSelectEl.innerHTML = "";
+      for (const o of opts) {
+        const optEl = document.createElement("option");
+        optEl.value = o.value;
+        optEl.textContent = o.label;
+        qpTargetSelectEl.appendChild(optEl);
+      }
+
+      // Smart anti-confusion default:
+      // - Already on a LIVE Freenet layer -> stay on it
+      // - On an unpublished user draft (not a sample) with node connected -> publish that draft + pin
+      // - On a built-in Sample (e.g. London) or no layer -> prompt to create a NEW public layer here!
+      if (active && isActiveLive) {
+        qpTargetSelectEl.value = active.layerId;
+      } else if (active && !isActiveSample && isNodeLive) {
+        qpTargetSelectEl.value = "__publish_active__";
+      } else {
+        qpTargetSelectEl.value = "__new__";
+      }
+    }
+    syncQuickPinTargetUi();
+  }
+
   document.getElementById("ctx-pin-here")?.addEventListener("click", () => {
     const c = contextMenuCoord;
     closeMapContextMenu();
     if (!c || !quickPinModalEl) return;
     setDraftCoord(c);
-    if (qpCoordsBadgeEl) qpCoordsBadgeEl.textContent = `Location: ${c.lat.toFixed(5)}, ${c.lon.toFixed(5)} · Layer: ${layers[activeLayerIdx]?.name ?? "—"}`;
+    populateQuickPinModal(c);
     if (qpBodyEl) qpBodyEl.value = "";
     if (qpFileEl) qpFileEl.value = "";
     if (qpStatusEl) qpStatusEl.textContent = "EXIF/GPS metadata is stripped locally before upload.";
+    if (btnQpPublishEl) btnQpPublishEl.disabled = false;
     quickPinModalEl.style.display = "flex";
     qpBodyEl?.focus();
   });
@@ -3394,27 +3609,104 @@ async function bootstrap(): Promise<void> {
     if (window.innerWidth <= 860) setSheetOpen(true);
     newTextEl.focus();
   });
-  document.getElementById("btn-qp-publish")?.addEventListener("click", () => {
-    if (!layers[activeLayerIdx]) {
-      if (qpStatusEl) qpStatusEl.textContent = "Create or select a layer first.";
-      return;
-    }
-    draftGeomKind = "Point";
-    draftVertices = [];
-    updateDraftGeometryUi();
-    if (qpVocabEl) newPointVocabEl.value = qpVocabEl.value;
-    newTextEl.value = qpBodyEl?.value.trim() || "Field observation";
-    if (qpFileEl?.files && qpFileEl.files.length > 0 && typeof DataTransfer !== "undefined") {
-      try {
-        const dt = new DataTransfer();
-        dt.items.add(qpFileEl.files[0]);
-        newPointMediaEl.files = dt.files;
-      } catch {
-        // fallback if DataTransfer assignment unsupported
+  document.getElementById("btn-qp-publish")?.addEventListener("click", async () => {
+    if (!wasm) return;
+    const choice = qpTargetSelectEl?.value ?? "__new__";
+    const pinCoord: Coord = { ...draftCoord };
+    if (btnQpPublishEl) btnQpPublishEl.disabled = true;
+
+    try {
+      if (choice === "__new__") {
+        const layerTitle = qpNewLayerNameEl?.value.trim() || "New GeoLattice Map";
+        const tierNum = (Number(qpNewLayerTierEl?.value ?? "2") as 0 | 1 | 2 | 3);
+        const defaultArea = tierNum === 0 ? 1_000_000 : tierNum === 1 ? 50_000 : tierNum === 2 ? 500 : 25;
+        if (qpStatusEl) qpStatusEl.textContent = `Creating "${layerTitle}" (solving genesis PoW)…`;
+        const created = await createNewLayer(
+          {
+            name: layerTitle,
+            description: "",
+            topic: "Civic",
+            weightClass: "Light",
+            ldiTier: tierNum,
+            areaKm2: defaultArea,
+            center: pinCoord,
+            nowTs: liveNowTs(),
+          },
+          wasm,
+          (checked) => {
+            if (qpStatusEl) qpStatusEl.textContent = `Creating "${layerTitle}" · ${checked} hashes…`;
+          }
+        );
+        layers.push(created.layer);
+        activeLayerIdx = layers.length - 1;
+        await persistWorkspace();
+        rebuildLayerDropdown();
+        if (freenetWs?.delegateReady) {
+          if (qpStatusEl) qpStatusEl.textContent = `Publishing "${layerTitle}" to Freenet P2P…`;
+          const ok = await publishLayerToFreenetNow(created.layer, (msg) => {
+            if (qpStatusEl) qpStatusEl.textContent = msg;
+          });
+          if (!ok) {
+            if (qpStatusEl) qpStatusEl.textContent = `Layer publish failed: ${freenetSyncStatus.textContent}`;
+            return;
+          }
+        }
+      } else if (choice === "__publish_active__") {
+        const active = layers[activeLayerIdx];
+        if (!active) {
+          if (qpStatusEl) qpStatusEl.textContent = "No active layer to publish.";
+          return;
+        }
+        if (freenetWs?.delegateReady && !active.freenetLayerContractId) {
+          if (qpStatusEl) qpStatusEl.textContent = `Publishing "${active.name}" to Freenet P2P…`;
+          const ok = await publishLayerToFreenetNow(active, (msg) => {
+            if (qpStatusEl) qpStatusEl.textContent = msg;
+          });
+          if (!ok) {
+            if (qpStatusEl) qpStatusEl.textContent = `Layer publish failed: ${freenetSyncStatus.textContent}`;
+            return;
+          }
+        }
+      } else if (choice !== "__local__") {
+        const pickedIdx = layers.findIndex((l) => l.layerId === choice);
+        if (pickedIdx >= 0) {
+          activeLayerIdx = pickedIdx;
+          rebuildLayerDropdown();
+        }
       }
+
+      if (!layers[activeLayerIdx]) {
+        if (qpStatusEl) qpStatusEl.textContent = "Create or select a layer first.";
+        return;
+      }
+
+      setDraftCoord(pinCoord);
+      draftGeomKind = "Point";
+      draftVertices = [];
+      updateDraftGeometryUi();
+      if (qpVocabEl) newPointVocabEl.value = qpVocabEl.value;
+      newTextEl.value = qpBodyEl?.value.trim() || "Field observation";
+      if (qpFileEl?.files && qpFileEl.files.length > 0 && typeof DataTransfer !== "undefined") {
+        try {
+          const dt = new DataTransfer();
+          dt.items.add(qpFileEl.files[0]);
+          newPointMediaEl.files = dt.files;
+        } catch {
+          // fallback if DataTransfer assignment unsupported
+        }
+      }
+      if (qpStatusEl) {
+        qpStatusEl.textContent = layers[activeLayerIdx]?.freenetLayerContractId
+          ? "Signing & publishing pin to Freenet…"
+          : "Signing local draft pin…";
+      }
+      await handleAddPoint();
+      if (quickPinModalEl) quickPinModalEl.style.display = "none";
+    } catch (err) {
+      if (qpStatusEl) qpStatusEl.textContent = `Error: ${(err as Error).message}`;
+    } finally {
+      if (btnQpPublishEl) btnQpPublishEl.disabled = false;
     }
-    if (quickPinModalEl) quickPinModalEl.style.display = "none";
-    document.getElementById("btn-add-point")?.click();
   });
 
   function renderLayerRecommendedPackBanner(layer: CivicLayer): void {
@@ -3539,6 +3831,7 @@ async function bootstrap(): Promise<void> {
   });
 
   function jumpToOfflinePlace(place: OfflinePlaceResult): void {
+    userHasMovedMap = true;
     if (place.kind === "layer" && place.layerId) {
       const idx = layers.findIndex((l) => l.layerId === place.layerId);
       if (idx >= 0) {
@@ -4518,9 +4811,18 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  document.getElementById("zoom-in")?.addEventListener("click", () => map.zoomBy(1.2));
-  document.getElementById("zoom-out")?.addEventListener("click", () => map.zoomBy(-1.2));
-  document.getElementById("reset-view")?.addEventListener("click", () => centerOnActiveLayer());
+  document.getElementById("zoom-in")?.addEventListener("click", () => {
+    userHasMovedMap = true;
+    map.zoomBy(1.2);
+  });
+  document.getElementById("zoom-out")?.addEventListener("click", () => {
+    userHasMovedMap = true;
+    map.zoomBy(-1.2);
+  });
+  document.getElementById("reset-view")?.addEventListener("click", () => {
+    userHasMovedMap = true;
+    centerOnActiveLayer();
+  });
 
   tmSlider.addEventListener("input", () => {
     cutoffTs = Number(tmSlider.value);
@@ -4603,7 +4905,7 @@ async function bootstrap(): Promise<void> {
 
   function applyGpsReading(
     reading: RoundedGpsReading,
-    opts: { centerMap: boolean; applyZoom: boolean; updateDraft: boolean; persistChange: boolean }
+    opts: { centerMap: boolean; applyZoom: boolean; updateDraft: boolean; persistChange: boolean; autoRestore?: boolean }
   ): void {
     const spec = GPS_ROUNDING_SPECS[reading.mode];
     const prevRounded = gpsState.reading?.rounded ?? null;
@@ -4618,7 +4920,10 @@ async function bootstrap(): Promise<void> {
       setDraftCoord(reading.rounded);
     }
     map.setGpsReading(reading);
-    if (opts.centerMap && (opts.applyZoom || moved)) {
+    // Respect manual map panning: if the user already moved the map away (e.g. exploring another city
+    // while a slow GPS auto-restore or live-watch update arrives), show the GPS dot without yanking the camera!
+    const suppressAutoYank = Boolean((opts.autoRestore || !opts.applyZoom) && userHasMovedMap);
+    if (opts.centerMap && !suppressAutoYank && (opts.applyZoom || moved)) {
       map.setViewport(
         opts.applyZoom
           ? {
@@ -4661,6 +4966,10 @@ async function bootstrap(): Promise<void> {
     if (gpsRequestInFlight) return;
     const centerMap = opts?.centerMap ?? true;
     const autoRestore = opts?.autoRestore ?? false;
+    if (!autoRestore && centerMap) {
+      // Explicit user tap on "Enable GPS & Center Map" re-engages camera centering
+      userHasMovedMap = false;
+    }
     gpsState.mode = opts?.overrideMode ?? (gpsMode.value as GpsRoundingMode);
     gpsMode.value = gpsState.mode;
     const wantWatch = opts?.overrideWatch ?? Boolean(gpsLiveWatch?.checked);
@@ -4691,6 +5000,7 @@ async function bootstrap(): Promise<void> {
               applyZoom: isFirst,
               updateDraft: isFirst,
               persistChange: isFirst && !autoRestore,
+              autoRestore,
             });
             if (isFirst) {
               gpsModal.style.display = "none";
@@ -4730,6 +5040,7 @@ async function bootstrap(): Promise<void> {
         applyZoom: true,
         updateDraft: true,
         persistChange: !autoRestore,
+        autoRestore,
       });
       gpsModal.style.display = "none";
     } catch (err) {
@@ -4753,6 +5064,8 @@ async function bootstrap(): Promise<void> {
   /** Automatically re-enable GPS on page load ONLY if the user previously opted in and kept it ON. */
   let gpsAutoRestoreAttempted = false;
   let bootViewportInitialized = false;
+  let userHasMovedMap = false;
+  let initialDelegateRestoreCompleted = false;
   async function maybeRestorePersistedGps(
     prefs: PersistedGpsPrefs | null,
     centerMap: boolean
@@ -4834,7 +5147,7 @@ async function bootstrap(): Promise<void> {
   });
 
   // Add signed feature (Point / LineString / Polygon + Category/Provenance/Tags/DAG + Image/PDF/Audio + Real UTC clock)
-  document.getElementById("btn-add-point")?.addEventListener("click", async () => {
+  async function handleAddPoint(): Promise<void> {
     if (!wasm) return;
     const text = newTextEl.value.trim() || "New civic observation";
     const layer = layers[activeLayerIdx];
@@ -5139,6 +5452,11 @@ async function bootstrap(): Promise<void> {
         refreshLayerView();
         map.setSelectedPoint(createdHeavy.pointId);
         renderInspector(createdHeavy);
+        showMapActionToast({
+          live: true,
+          text: `✅ Published LIVE on Freenet in "${layer.name}"`,
+          shareCtx: { layerId: layer.layerId, pointId: createdHeavy.pointId },
+        });
       } catch (err) {
         powStatusEl.textContent = `Heavy publish error: ${(err as Error).message}`;
       }
@@ -5458,6 +5776,11 @@ async function bootstrap(): Promise<void> {
         refreshLayerView();
         map.setSelectedPoint(created.pointId);
         renderInspector(created);
+        showMapActionToast({
+          live: true,
+          text: `✅ Published LIVE on Freenet in "${layer.name}"`,
+          shareCtx: { layerId: layer.layerId, pointId: created.pointId },
+        });
       } catch (err) {
         powStatusEl.textContent = `Bucket publish error: ${(err as Error).message}`;
       }
@@ -5587,6 +5910,13 @@ async function bootstrap(): Promise<void> {
     refreshLayerView();
     map.setSelectedPoint(created.pointId);
     renderInspector(created);
+    showMapActionToast({
+      live: false,
+      text: `⚠ Saved locally only in "${layer.name}" (not on Freenet yet)`,
+    });
+  }
+  document.getElementById("btn-add-point")?.addEventListener("click", () => {
+    void handleAddPoint();
   });
 
   // PQ EXIF self-test
@@ -6554,19 +6884,12 @@ async function bootstrap(): Promise<void> {
     lastLdiSearchCenter = { lat: vp.centerLat, lon: vp.centerLon };
     btnSearchThisArea.style.display = "none";
     const activeCenter = layers[activeLayerIdx]?.center ?? { lat: vp.centerLat, lon: vp.centerLon };
-    const rawProbes: Array<{ tier: 0 | 1 | 2 | 3; lat: number; lon: number }> = [
-      { tier: 3, lat: activeCenter.lat, lon: activeCenter.lon },
-      { tier: 3, lat: vp.centerLat, lon: vp.centerLon },
-      { tier: 2, lat: activeCenter.lat, lon: activeCenter.lon },
-      { tier: 1, lat: activeCenter.lat, lon: activeCenter.lon },
-      { tier: 0, lat: 0, lon: 0 },
-    ];
-    const probeKeys = new Set<string>();
-    const probes = rawProbes.filter((p) => {
-      const k = `${p.tier}:${Math.round(p.lat * 2)}:${Math.round(p.lon * 2)}`;
-      if (probeKeys.has(k)) return false;
-      probeKeys.add(k);
-      return true;
+    const probes = buildViewportLdiProbes({
+      activeCenter,
+      viewportCenter: { lat: vp.centerLat, lon: vp.centerLon },
+      zoom: vp.zoom,
+      bounds: map.getVisibleBounds(0),
+      explicitAreaSearch: forceRefresh,
     });
     const seenLdiIds = new Set<string>();
     let discoveredCount = 0;
@@ -6581,9 +6904,23 @@ async function bootstrap(): Promise<void> {
       // no signals in current 72h epoch yet
     }
 
-    for (const pr of probes) {
+    // Fetch LDI cells in parallel batches of 4 for fast continental/regional viewport sweeps
+    const ldiResults: Array<Awaited<ReturnType<FreenetWsClient["discoverLayersFromLdi"]>> | null> = [];
+    for (let i = 0; i < probes.length; i += 4) {
+      const batch = probes.slice(i, i + 4);
+      const settled = await Promise.all(
+        batch.map((pr) =>
+          freenetWs!
+            .discoverLayersFromLdi(pr.tier, pr.lat, pr.lon, undefined, { forceRefresh })
+            .catch(() => null)
+        )
+      );
+      ldiResults.push(...settled);
+    }
+
+    for (const res of ldiResults) {
+      if (!res) continue;
       try {
-        const res = await freenetWs.discoverLayersFromLdi(pr.tier, pr.lat, pr.lon, undefined, { forceRefresh });
         if (seenLdiIds.has(res.ldiContractId)) continue;
         seenLdiIds.add(res.ldiContractId);
         for (const remoteLayer of res.layers) {
@@ -6726,6 +7063,16 @@ async function bootstrap(): Promise<void> {
       freenetIdentityStatus.title = `Full Ed25519 public key: ${init.publicKeyHex}`;
       updatePersistenceNotice();
 
+      // Reconnect after transient node restart (e.g. Android background restart):
+      // Keep the user's current viewport, GPS state, and active edits untouched — sync silently in background!
+      if (initialDelegateRestoreCompleted) {
+        const active = layers[activeLayerIdx];
+        const syncedPts = active ? await syncAllLayerContractsFromNode(active, true) : 0;
+        refreshLayerView();
+        freenetSyncStatus.textContent = `Reconnected LIVE + user-delegate v0.4 (pk:${init.publicKeyHex.slice(0, 12)}…) · synced ${syncedPts} live pts (viewport preserved)`;
+        return;
+      }
+
       // Restore durable workspace from user-delegate with strict schema validation (v1 & compact v2)
       let restoredNote = "";
       let bootPreferredPt: CivicPoint | undefined;
@@ -6816,7 +7163,7 @@ async function bootstrap(): Promise<void> {
             deduplicateLayersInPlace();
             syncTimeMachineRangeForLayer(layers[activeLayerIdx]);
             rebuildLayerDropdown();
-            if (!gpsState.reading && !gpsAutoRestoreAttempted) {
+            if (!gpsState.reading && !gpsAutoRestoreAttempted && !userHasMovedMap) {
               centerOnActiveLayer();
               bootViewportInitialized = true;
             }
@@ -6885,6 +7232,7 @@ async function bootstrap(): Promise<void> {
       }
 
       freenetSyncStatus.textContent = `Live WS + user-delegate v0.4 verified (pk:${init.publicKeyHex.slice(0, 12)}…) · BLAKE3 OK${restoredNote}${ldiNote}`;
+      initialDelegateRestoreCompleted = true;
 
       // If opened via a shared deep link (?l=... or #l=...), resolve it from Freenet LDI / ShardManifest now!
       let resolvedDeepLink = false;
@@ -7256,15 +7604,17 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  document.getElementById("btn-freenet-put-layer")?.addEventListener("click", async () => {
+  async function publishLayerToFreenetNow(
+    layer: CivicLayer,
+    onStatus?: (msg: string) => void
+  ): Promise<boolean> {
+    const report = (msg: string) => {
+      freenetSyncStatus.textContent = msg;
+      onStatus?.(msg);
+    };
     if (!freenetWs?.delegateReady) {
-      freenetSyncStatus.textContent = "Connect via live Freenet node with verified user-delegate first.";
-      return;
-    }
-    const layer = layers[activeLayerIdx];
-    if (!layer) {
-      freenetSyncStatus.textContent = "Create or unhide a layer first before publishing.";
-      return;
+      report("Connect via live Freenet node with verified user-delegate first.");
+      return false;
     }
     // Guard against overwriting another owner's already-published layer
     if (
@@ -7273,17 +7623,19 @@ async function bootstrap(): Promise<void> {
       freenetWs.identityPublicKeyHex &&
       layer.ownerPk !== freenetWs.identityPublicKeyHex
     ) {
-      freenetSyncStatus.textContent = `Publish refused: this layer belongs to pk:${layer.ownerPk.slice(0, 12)}…. Use 1-Click Hard Fork to publish your own copy.`;
-      return;
+      report(
+        `Publish refused: this layer belongs to pk:${layer.ownerPk.slice(0, 12)}…. Use 1-Click Hard Fork to publish your own copy.`
+      );
+      return false;
     }
     const prevLayerId = layer.layerId;
     const nowTs = liveNowTs();
-    freenetSyncStatus.textContent = "Solving curve PoW & signing LayerContract v0.2 + OwnerCanary seq=1…";
+    report("Solving curve PoW & signing LayerContract v0.2 + OwnerCanary seq=1…");
     try {
       const res = await freenetWs.publishLayerContract(layer, {
         declaredTs: nowTs,
         onProgress: (msg) => {
-          freenetSyncStatus.textContent = msg;
+          report(msg);
         },
       });
       layer.layerId = res.layerIdHex;
@@ -7312,7 +7664,7 @@ async function bootstrap(): Promise<void> {
       // Multi-user discovery: announce layer into public ownerless LdiAnnounceContract!
       let ldiNote = "";
       try {
-        freenetSyncStatus.textContent = "Announcing layer in public Freenet LdiAnnounceContract…";
+        report("Announcing layer in public Freenet LdiAnnounceContract…");
         const ldi = await freenetWs.announceLayerToLdi(layer, res.genesisCborHex, nowTs);
         layer.freenetLdiContractId = ldi.ldiContractId;
         layer.freenetLdiKeyHex = ldi.ldiKeyHex;
@@ -7325,7 +7677,7 @@ async function bootstrap(): Promise<void> {
       // Multi-user title & description: publish signed LAYER_META into Owner's ModFilterContract v0.2!
       let metaNote = "";
       try {
-        freenetSyncStatus.textContent = "Publishing signed layer title & description to Owner ModFilterContract…";
+        report("Publishing signed layer title & description to Owner ModFilterContract…");
         const bundled = resolveBundledPackForShare(layer, layer.center);
         if (bundled) {
           layer.recommendedTierCPackCid = bundled.cid;
@@ -7357,8 +7709,7 @@ async function bootstrap(): Promise<void> {
         /^[0-9a-f]{64}$/i.test(layer.parentLayerId)
       ) {
         try {
-          freenetSyncStatus.textContent =
-            "Publishing signed + PoW ForkNotice to parent layer's JoinContract…";
+          report("Publishing signed + PoW ForkNotice to parent layer's JoinContract…");
           const parentLayer = layers.find((l) => l.layerId === layer.parentLayerId);
           const fn = await freenetWs.publishForkNotice(
             layer.parentLayerId,
@@ -7404,10 +7755,23 @@ async function bootstrap(): Promise<void> {
       syncTimeMachineRangeForLayer(layer);
       await persistWorkspace();
       refreshLayerView();
-      freenetSyncStatus.textContent = `Published LIVE on Freenet! ContractId=${res.contractId} · layerId=${res.layerIdHex.slice(0, 12)}… · PoW=${res.creationPowBits.toFixed(2)} bits · Canary seq=${res.initialCanarySeq}${ldiNote}${metaNote}${forkNoticeNote} · persisted in delegate.`;
+      report(
+        `Published LIVE on Freenet! ContractId=${res.contractId} · layerId=${res.layerIdHex.slice(0, 12)}… · PoW=${res.creationPowBits.toFixed(2)} bits · Canary seq=${res.initialCanarySeq}${ldiNote}${metaNote}${forkNoticeNote} · persisted in delegate.`
+      );
+      return true;
     } catch (err) {
-      freenetSyncStatus.textContent = `PUT error: ${(err as Error).message}`;
+      report(`PUT error: ${(err as Error).message}`);
+      return false;
     }
+  }
+
+  document.getElementById("btn-freenet-put-layer")?.addEventListener("click", async () => {
+    const layer = layers[activeLayerIdx];
+    if (!layer) {
+      freenetSyncStatus.textContent = "Create or unhide a layer first before publishing.";
+      return;
+    }
+    await publishLayerToFreenetNow(layer);
   });
 
   document.getElementById("btn-freenet-get-contract")?.addEventListener("click", async () => {
@@ -7542,7 +7906,7 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  if (!gpsState.reading && !gpsAutoRestoreAttempted && !bootViewportInitialized) {
+  if (!gpsState.reading && !gpsAutoRestoreAttempted && !bootViewportInitialized && !userHasMovedMap) {
     centerOnActiveLayer();
   }
   refreshLayerView();

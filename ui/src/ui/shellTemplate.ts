@@ -62,6 +62,15 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
         </div>
       </div>
 
+      <!-- NON-BLOCKING MAP ACTION CONFIRMATION TOAST (LIVE FREENET VS LOCAL DRAFT) -->
+      <div id="map-action-toast-wrap" class="map-action-toast-wrap" style="display:none;" role="status" aria-live="polite">
+        <div id="map-action-toast" class="map-action-toast">
+          <span id="map-action-toast-text"></span>
+          <button type="button" id="btn-map-toast-share" class="map-toast-share-btn" style="display:none;" title="Share Freenet link & QR">🔗 Share</button>
+          <button type="button" id="btn-map-toast-close" class="map-context-hint-close" aria-label="Dismiss" title="Dismiss">✕</button>
+        </div>
+      </div>
+
       <!-- FLOATING MAP CONTEXT MENU (LONG-PRESS MOBILE / RIGHT-CLICK DESKTOP) -->
       <div id="map-context-menu" class="map-context-menu" style="display:none;" role="menu">
         <div id="map-context-coords" class="mono map-context-coords"></div>
@@ -73,12 +82,30 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
 
       <!-- QUICK-PIN MINI-COMPOSER (1-TAP FROM MAP LONG-PRESS / RIGHT-CLICK) -->
       <div id="quick-pin-modal" class="modal-backdrop">
-        <div class="card modal-card" style="max-width:420px;">
+        <div class="card modal-card" style="max-width:440px;">
           <div class="row" style="margin-bottom:6px;">
             <h3 style="margin:0;">📍 Quick Pin Here</h3>
             <button type="button" id="btn-qp-close">Close ✕</button>
           </div>
           <div id="qp-coords-badge" class="mono" style="margin-bottom:6px;color:#7dd3fc;"></div>
+          <div id="qp-layer-badge" class="denylist-box note" style="margin:0 0 6px 0;"></div>
+          <div class="row" style="margin-bottom:6px;">
+            <select id="qp-target-select" style="flex:1;font-size:11.5px;" title="Choose which map layer receives this pin"></select>
+          </div>
+          <div id="qp-new-layer-fields" class="qp-new-layer-box" style="display:none;">
+            <div class="mono" style="font-size:10.5px;color:#bae6fd;margin-bottom:4px;">New public Freenet layer details:</div>
+            <div class="row" style="margin-bottom:5px;">
+              <input type="text" id="qp-new-layer-name" placeholder="Map / Layer name (e.g. Paris — Field Notes)" style="flex:1;font-size:12px;" />
+            </div>
+            <div class="row" style="margin-bottom:0;">
+              <select id="qp-new-layer-tier" style="flex:1;font-size:11px;" title="Discovery scope on Freenet">
+                <option value="3">📍 City / Neighborhood (Res2 · ~55 km · instant)</option>
+                <option value="2" selected>🏙 Metro / Region (Res1 · ~220 km · ~1s PoW)</option>
+                <option value="1">🗺 Large Region / Continent (Res0 · ~1,100 km · ~3s PoW)</option>
+                <option value="0">🌍 Worldwide (Global · visible everywhere · ~8–12s PoW)</option>
+              </select>
+            </div>
+          </div>
           <div class="row">
             <select id="qp-vocab" style="flex:1;">
               <option value="1" selected>${VOCAB_LABELS[1]}</option>
@@ -278,11 +305,11 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             ${helpIconHtml("new-layer-weight")}
           </div>
           <div class="row">
-            <select id="nl-tier">
-              <option value="3" selected>LDI Tier: Res2 (Neighborhood / City — 18.0-bit floor)</option>
-              <option value="2">LDI Tier: Res1 (Region / Country — 20.0-bit floor)</option>
-              <option value="1">LDI Tier: Res0 (Continent — 21.5-bit floor)</option>
-              <option value="0">LDI Tier: Global (Worldwide — 23.0-bit floor, mod 8)</option>
+            <select id="nl-tier" title="Where other users can discover this layer on Freenet">
+              <option value="3" selected>📍 City / Neighborhood (Res2 · ~55 km · instant PoW)</option>
+              <option value="2">🏙 Metro / Region (Res1 · ~220 km · ~1s PoW)</option>
+              <option value="1">🗺 Large Region / Continent (Res0 · ~1,100 km · ~3s PoW)</option>
+              <option value="0">🌍 Worldwide (Global · visible everywhere · ~8–12s PoW)</option>
             </select>
           </div>
           <div class="row">
@@ -594,6 +621,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               ${helpIconHtml("feature-composer")}
             </div>
             <div class="composer-tip muted">Tip: press &amp; hold (mobile) or right-click (desktop) anywhere on the map for Quick Pin &amp; Measure.</div>
+            <div id="composer-target-banner" class="composer-target-banner"></div>
             <div class="row" style="margin-bottom:4px;">
               <div class="bucket-bar" id="geom-mode-bar" title="Choose geometry type">
                 <button type="button" data-geom="Point" class="active">● Point</button>

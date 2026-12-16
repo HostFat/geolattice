@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { buildViewportLdiProbes } from "../src/geo/ldiProbes";
 import {
   formatArea,
   formatDistance,
@@ -149,7 +150,44 @@ describe("Build #73 — Blocco 1 (Measure, Unified Layer+Pack Share, Layer Searc
     const html = renderAppShellHtml(1700000000, 1700000000);
     expect(html).toContain('id="map-context-hint-wrap"');
     expect(html).toContain('id="btn-map-context-hint-close"');
+    expect(html).toContain('id="map-action-toast-wrap"');
+    expect(html).toContain('id="qp-target-select"');
+    expect(html).toContain('id="qp-new-layer-name"');
+    expect(html).toContain('id="composer-target-banner"');
     expect(html).toContain("Quick Map Actions:");
     expect(html).toContain("press &amp; hold (mobile) or right-click (desktop)");
+  });
+
+  it("sweeps multiple Res0/Res1/Res2 viewport cells on explicit Search this area while keeping boot probes compact", () => {
+    const bootProbes = buildViewportLdiProbes({
+      activeCenter: { lat: 48.8566, lon: 2.3522 },
+      viewportCenter: { lat: 48.8566, lon: 2.3522 },
+      zoom: 4.5,
+      bounds: { minLat: 35, maxLat: 60, minLon: -10, maxLon: 30 },
+      explicitAreaSearch: false,
+    });
+    expect(bootProbes.length).toBeLessThanOrEqual(5);
+    expect(bootProbes.some((p) => p.tier === 0)).toBe(true);
+
+    const europeSearchProbes = buildViewportLdiProbes({
+      activeCenter: { lat: 48.8566, lon: 2.3522 },
+      viewportCenter: { lat: 48.8566, lon: 10.0 },
+      zoom: 4.5,
+      bounds: { minLat: 35, maxLat: 60, minLon: -10, maxLon: 30 },
+      explicitAreaSearch: true,
+    });
+    const res0Probes = europeSearchProbes.filter((p) => p.tier === 1);
+    expect(res0Probes.length).toBeGreaterThanOrEqual(6);
+    expect(europeSearchProbes.some((p) => p.tier === 0)).toBe(true);
+
+    const regionalProbes = buildViewportLdiProbes({
+      activeCenter: { lat: 48.8566, lon: 2.3522 },
+      viewportCenter: { lat: 48.8566, lon: 2.3522 },
+      zoom: 8.2,
+      bounds: { minLat: 46.5, maxLat: 51.0, minLon: -1.5, maxLon: 6.5 },
+      explicitAreaSearch: true,
+    });
+    const res1Probes = regionalProbes.filter((p) => p.tier === 2);
+    expect(res1Probes.length).toBeGreaterThanOrEqual(4);
   });
 });

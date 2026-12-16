@@ -54,6 +54,7 @@ export interface MapCallbacks {
   onMapClickCoord: (coord: Coord) => void;
   onMapContextMenu?: (coord: Coord, clientX: number, clientY: number) => void;
   onSelectLayerHub?: (cluster: LayerHubCluster) => void;
+  onUserInteract?: () => void;
 }
 
 const TILE_SIZE = 256;
@@ -2020,7 +2021,10 @@ export class OfflineVectorMap {
       if (!this.dragging) return;
       const dx = e.clientX - this.lastMouseX;
       const dy = e.clientY - this.lastMouseY;
-      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) this.dragMoved = true;
+      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+        this.dragMoved = true;
+        this.callbacks.onUserInteract?.();
+      }
       this.lastMouseX = e.clientX;
       this.lastMouseY = e.clientY;
 
@@ -2041,6 +2045,7 @@ export class OfflineVectorMap {
         e.preventDefault();
         const dz = computeWheelZoomDelta(e.deltaY, e.deltaMode, e.ctrlKey);
         if (dz === 0) return;
+        this.callbacks.onUserInteract?.();
         const rect = this.canvas.getBoundingClientRect();
         this.pendingWheelX = e.clientX - rect.left;
         this.pendingWheelY = e.clientY - rect.top;
@@ -2221,6 +2226,7 @@ export class OfflineVectorMap {
           const dy = t.clientY - this.lastMouseY;
           if (Math.hypot(t.clientX - this.touchStartX, t.clientY - this.touchStartY) > 8) {
             this.touchMoved = true;
+            this.callbacks.onUserInteract?.();
             clearLongPress();
           }
           this.lastMouseX = t.clientX;
@@ -2240,6 +2246,7 @@ export class OfflineVectorMap {
           if (this.pinchDist > 0 && dist > 0) {
             const ratio = dist / this.pinchDist;
             if (Math.abs(ratio - 1) > 0.015) {
+              this.callbacks.onUserInteract?.();
               const rect = this.canvas.getBoundingClientRect();
               const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2 - rect.left;
               const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2 - rect.top;

@@ -1464,13 +1464,87 @@ details.collapsible-section[open] > summary {
   line-height: 1.35;
   margin: -2px 0 6px 0;
 }
+.composer-target-banner {
+  font-size: 11px;
+  line-height: 1.35;
+  padding: 5px 8px;
+  border-radius: 6px;
+  margin-bottom: 6px;
+  border: 1px solid var(--panel-border);
+  background: rgba(15, 23, 42, 0.72);
+  color: #cbd5e1;
+}
+.composer-target-banner.live {
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(6, 78, 59, 0.28);
+  color: #a7f3d0;
+}
+.composer-target-banner.local {
+  border-color: rgba(251, 191, 36, 0.5);
+  background: rgba(120, 53, 15, 0.28);
+  color: #fde68a;
+}
+.qp-new-layer-box {
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  background: rgba(14, 116, 144, 0.14);
+  margin-bottom: 8px;
+}
+.map-action-toast-wrap {
+  position: absolute;
+  left: 12px;
+  right: 368px;
+  bottom: 102px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 18;
+}
+.map-action-toast {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(94%, 460px);
+  padding: 7px 10px 7px 13px;
+  border-radius: 999px;
+  background: rgba(11, 21, 38, 0.95);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #f1f5f9;
+  font-size: 12px;
+  line-height: 1.25;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.52);
+  backdrop-filter: blur(8px);
+}
+.map-action-toast.live {
+  border-color: rgba(52, 211, 153, 0.65);
+  color: #d1fae5;
+}
+.map-action-toast.local {
+  border-color: rgba(251, 191, 36, 0.65);
+  color: #fef3c7;
+}
+.map-toast-share-btn {
+  padding: 3px 8px !important;
+  min-height: 24px !important;
+  font-size: 11px !important;
+  border-radius: 999px !important;
+  background: #0284c7 !important;
+  border-color: #38bdf8 !important;
+  color: #ffffff !important;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
 @media (max-width: 860px) {
-  .map-context-hint-wrap {
+  .map-context-hint-wrap,
+  .map-action-toast-wrap {
     left: 8px;
     right: 8px;
     bottom: calc(118px + env(safe-area-inset-bottom));
   }
-  .map-context-hint {
+  .map-context-hint,
+  .map-action-toast {
     font-size: 11px;
     padding: 5px 8px 5px 11px;
   }
