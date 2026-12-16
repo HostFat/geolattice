@@ -213,6 +213,10 @@ describe("Build #60 — Tier C City Street Packs (Scenario A + B) & Freenet v0.2
     expect(html).toContain("<noscript>");
     expect(html).toContain("Content-Security-Policy");
     expect(html).toContain("Open with Chrome");
+    expect(html).toContain("out tags geom qt;");
+    expect(html).toContain("overpass.private.coffee");
+    expect(html).toContain("prog-bar");
+    expect(html).toContain("getReader");
     expect(html).toContain("-34.6037");
     expect(html).toContain("-58.3816");
     // Must contain ZERO literal https:// URLs so ui/dist passes Zero-CDN gate cleanly

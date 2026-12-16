@@ -5,9 +5,10 @@
  * strictly blocks web apps from contacting external Internet servers (such as OpenStreetMap).
  * When a user explicitly clicks "Download Street Pack Builder (.html)", GeoLattice generates
  * this self-contained HTML tool locally in memory so the user can open it OUTSIDE Freenet
- * (in Chrome/Firefox on PC or Android), fetch OpenStreetMap street data for their city, and
- * import the downloaded file back into GeoLattice to compile into Tier C `GLT2` tiles and
- * optionally publish to Freenet.
+ * (in Chrome/Firefox/Brave on PC or Android), fetch OpenStreetMap street data for their city
+ * with automatic multi-mirror failover, fast `out tags geom qt;` queries, 2x2 quadrant split
+ * for large radii, and a live streaming download progress bar — then import the downloaded
+ * file back into GeoLattice to compile into Tier C `GLT2` tiles and optionally publish to Freenet.
  */
 
 function escapeHtmlAttr(s: string): string {
@@ -68,6 +69,37 @@ export function buildStandalonePackBuilderHtml(prefill?: {
     .btn-sec {
       margin-top: 8px; cursor: pointer; background: #1e293b; border-color: #475569;
     }
+    .prog-wrap {
+      display: none; margin-top: 12px;
+    }
+    .prog-head {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 0.78rem; color: #bae6fd; margin-bottom: 5px;
+      font-family: ui-monospace, SFMono-Regular, monospace;
+    }
+    .prog-track {
+      width: 100%; height: 10px; border-radius: 999px; overflow: hidden;
+      background: #09101d; border: 1px solid #1e293b;
+    }
+    .prog-bar {
+      height: 100%; width: 0%; border-radius: 999px;
+      background: linear-gradient(90deg, #0284c7, #38bdf8, #34d399);
+      background-size: 200% 100%;
+      transition: width 180ms ease-out;
+    }
+    .prog-bar.pulse {
+      animation: prog-shimmer 1.4s linear infinite;
+    }
+    .prog-bar.done {
+      background: #10b981;
+    }
+    .prog-bar.err {
+      background: #f43f5e;
+    }
+    @keyframes prog-shimmer {
+      0% { background-position: 200% 0; }
+      100% { background-position: 0% 0; }
+    }
     .status {
       margin-top: 10px; padding: 10px; border-radius: 8px;
       background: #09101d; border: 1px solid #1e293b;
@@ -83,7 +115,7 @@ export function buildStandalonePackBuilderHtml(prefill?: {
       <div class="warn">
         <strong>JavaScript is disabled!</strong> On Android, tapping an HTML file often opens the built-in
         <em>HTML Viewer</em> which disables scripts. Tap the menu (⋮) or share icon and choose
-        <strong>Open with Chrome</strong> or <strong>Firefox</strong>.
+        <strong>Open with Chrome / Brave / Firefox</strong>.
       </div>
     </noscript>
 
@@ -121,8 +153,8 @@ export function buildStandalonePackBuilderHtml(prefill?: {
           <select id="radius">
             <option value="2">2 km (neighborhood · fast, ~0.3 MB)</option>
             <option value="4" selected>4 km (city center · ~1–2 MB)</option>
-            <option value="7">7 km (large urban area · ~2–4 MB)</option>
-            <option value="10">10 km (metro core · slower query)</option>
+            <option value="7">7 km (large area · auto 2×2 split)</option>
+            <option value="10">10 km (metro core · auto 2×2 split)</option>
           </select>
         </div>
         <div>
@@ -136,21 +168,34 @@ export function buildStandalonePackBuilderHtml(prefill?: {
 
       <label for="mirror">OpenStreetMap Overpass Mirror</label>
       <select id="mirror">
+        <option value="auto" selected>Auto (smart failover across 4 mirrors — recommended)</option>
         <option value="overpass-api.de/api/interpreter">overpass-api.de (Main OSM)</option>
         <option value="overpass.kumi.systems/api/interpreter">overpass.kumi.systems (Mirror)</option>
+        <option value="overpass.private.coffee/api/interpreter">overpass.private.coffee (Community Mirror)</option>
         <option value="maps.mail.ru/osm/tools/overpass/api/interpreter">maps.mail.ru (Mirror)</option>
       </select>
 
       <button id="btn-use-gps" class="btn-sec" type="button">📍 Fill Coordinates from Browser GPS (optional)</button>
       <button id="btn-build" class="btn" type="button">⬇ Fetch OpenStreetMap Streets &amp; Save Pack File</button>
+
+      <div id="prog-wrap" class="prog-wrap">
+        <div class="prog-head">
+          <span id="prog-label">Preparing query…</span>
+          <span id="prog-pct">0%</span>
+        </div>
+        <div class="prog-track">
+          <div id="prog-bar" class="prog-bar"></div>
+        </div>
+      </div>
+
       <div id="status" class="status">Ready. Adjust coordinates/radius and tap Fetch.</div>
     </div>
 
     <div class="card">
       <h2>2. Import Back Into GeoLattice</h2>
       <ol>
-        <li>Open GeoLattice on Freenet and click the <strong>🏙 Packs</strong> button on the map (or sidebar).</li>
-        <li>Click <strong>Import .glpack / OSM JSON</strong> and select the downloaded <code>.osm.json</code> file.</li>
+        <li>Open GeoLattice on Freenet and click the <strong>🏙</strong> button on the map (below HD).</li>
+        <li>Click <strong>Import .glpack / OSM JSON / GeoJSON</strong> and select the downloaded <code>.osm.json</code> file.</li>
         <li>GeoLattice compiles it offline into compressed <code>GLT2</code> tiles (saved in local IndexedDB) and lets you optionally click <strong>Publish to Freenet</strong> to share it via <code>#pack=...</code> link &amp; QR!</li>
       </ol>
       <p class="small">Data source: OpenStreetMap contributors (ODbL 1.0). No API key or account required.</p>
@@ -163,9 +208,165 @@ export function buildStandalonePackBuilderHtml(prefill?: {
       const statusEl = $("status");
       const btnBuild = $("btn-build");
       const btnGps = $("btn-use-gps");
+      const progWrap = $("prog-wrap");
+      const progBar = $("prog-bar");
+      const progLabel = $("prog-label");
+      const progPct = $("prog-pct");
+
+      const ALL_MIRRORS = [
+        "overpass-api.de/api/interpreter",
+        "overpass.kumi.systems/api/interpreter",
+        "overpass.private.coffee/api/interpreter",
+        "maps.mail.ru/osm/tools/overpass/api/interpreter",
+      ];
 
       function setStatus(msg) {
         statusEl.textContent = msg;
+      }
+
+      function setProgress(pct, label, state) {
+        progWrap.style.display = "block";
+        const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+        progBar.style.width = clamped + "%";
+        progLabel.textContent = label;
+        progPct.textContent = clamped + "%";
+        progBar.classList.toggle("pulse", state === "pulse");
+        progBar.classList.toggle("done", state === "done");
+        progBar.classList.toggle("err", state === "err");
+      }
+
+      function fmtBytes(n) {
+        if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + " MB";
+        return Math.max(1, Math.round(n / 1024)) + " KB";
+      }
+
+      function sleep(ms) {
+        return new Promise((r) => setTimeout(r, ms));
+      }
+
+      function buildOverpassQuery(bbox, detail) {
+        const hwFilter =
+          detail === "major"
+            ? '["highway"~"^(motorway|trunk|primary|secondary|tertiary)$"]'
+            : '["highway"~"^(motorway|trunk|primary|secondary|tertiary|residential|unclassified|living_street|pedestrian|cycleway)$"]';
+        return (
+          "[out:json][timeout:30][maxsize:16777216];(" +
+          "way" + hwFilter + "(" + bbox + ");" +
+          'way["railway"~"^(rail|subway|light_rail|tram)$"](' + bbox + ");" +
+          'way["waterway"~"^(river|canal)$"](' + bbox + ");" +
+          'way["natural"="water"](' + bbox + ");" +
+          'way["leisure"="park"](' + bbox + ");" +
+          'node["railway"~"^(station|halt)$"](' + bbox + ");" +
+          'node["station"="subway"](' + bbox + ");" +
+          ");out tags geom qt;"
+        );
+      }
+
+      async function fetchBoxWithFailover(bbox, detail, mirrors, stepIdx, totalSteps) {
+        const query = buildOverpassQuery(bbox, detail);
+        const basePct = (stepIdx / totalSteps) * 92;
+        const stepSpan = 92 / totalSteps;
+        let lastErr = "All Overpass mirrors failed";
+
+        for (let mi = 0; mi < mirrors.length; mi++) {
+          const mirrorPath = mirrors[mi];
+          const host = mirrorPath.split("/")[0];
+          const endpoint = "https" + "://" + mirrorPath;
+          const startedAt = Date.now();
+          const stepTag = totalSteps > 1 ? "Tile " + (stepIdx + 1) + "/" + totalSteps + " · " : "";
+
+          let timerId = setInterval(() => {
+            const sec = ((Date.now() - startedAt) / 1000).toFixed(0);
+            const waitFrac = Math.min(0.32, (Date.now() - startedAt) / 35000);
+            setProgress(
+              basePct + stepSpan * waitFrac,
+              stepTag + "Querying " + host + " (" + sec + "s)…",
+              "pulse"
+            );
+          }, 350);
+
+          setProgress(basePct + stepSpan * 0.06, stepTag + "Querying " + host + "…", "pulse");
+          setStatus(
+            stepTag + "Requesting OpenStreetMap streets from " + host + " (mirror " + (mi + 1) + "/" + mirrors.length + ")…"
+          );
+
+          const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+          const abortTimer = controller ? setTimeout(() => controller.abort(), 38000) : null;
+
+          try {
+            const resp = await fetch(endpoint, {
+              method: "POST",
+              headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+              body: "data=" + encodeURIComponent(query),
+              signal: controller ? controller.signal : undefined,
+            });
+            clearInterval(timerId);
+            timerId = null;
+
+            if (!resp.ok) {
+              const retryable = resp.status === 429 || resp.status === 502 || resp.status === 503 || resp.status === 504;
+              lastErr = host + " returned HTTP " + resp.status;
+              if (retryable && mi + 1 < mirrors.length) {
+                setStatus(stepTag + host + " busy (HTTP " + resp.status + ") — switching to mirror " + (mi + 2) + "/" + mirrors.length + "…");
+                await sleep(1000);
+                continue;
+              }
+              throw new Error(lastErr);
+            }
+
+            // Stream response body so the user sees live KB/MB download progress!
+            const totalLen = Number(resp.headers.get("content-length") || "0");
+            let jsonText = "";
+            if (resp.body && typeof resp.body.getReader === "function") {
+              const reader = resp.body.getReader();
+              const chunks = [];
+              let received = 0;
+              while (true) {
+                const part = await reader.read();
+                if (part.done) break;
+                chunks.push(part.value);
+                received += part.value.byteLength;
+                const dlFrac =
+                  totalLen > 0
+                    ? Math.min(0.98, 0.32 + 0.66 * (received / totalLen))
+                    : Math.min(0.95, 0.35 + 0.60 * (1 - Math.exp(-received / 900000)));
+                setProgress(
+                  basePct + stepSpan * dlFrac,
+                  stepTag + "Downloading " + fmtBytes(received) + (totalLen > 0 ? " / " + fmtBytes(totalLen) : "") + "…",
+                  "pulse"
+                );
+              }
+              const merged = new Uint8Array(received);
+              let off = 0;
+              for (const ch of chunks) {
+                merged.set(ch, off);
+                off += ch.byteLength;
+              }
+              jsonText = new TextDecoder().decode(merged);
+            } else {
+              setProgress(basePct + stepSpan * 0.75, stepTag + "Downloading response…", "pulse");
+              jsonText = await resp.text();
+            }
+
+            if (abortTimer) clearTimeout(abortTimer);
+            const parsed = JSON.parse(jsonText);
+            if (!parsed || !Array.isArray(parsed.elements)) {
+              throw new Error(host + " returned unexpected payload");
+            }
+            setProgress(basePct + stepSpan, stepTag + "Downloaded " + parsed.elements.length + " features (" + fmtBytes(jsonText.length) + ")", "pulse");
+            return { elements: parsed.elements, host };
+          } catch (err) {
+            if (timerId) clearInterval(timerId);
+            if (abortTimer) clearTimeout(abortTimer);
+            lastErr = err && err.name === "AbortError" ? host + " timed out (38s)" : (err && err.message ? err.message : String(err));
+            if (mi + 1 < mirrors.length) {
+              setStatus(stepTag + lastErr + " — automatically trying mirror " + (mi + 2) + "/" + mirrors.length + "…");
+              await sleep(1000);
+              continue;
+            }
+          }
+        }
+        throw new Error(lastErr + " — try a smaller radius or 'Main roads' detail.");
       }
 
       btnGps.addEventListener("click", () => {
@@ -191,59 +392,67 @@ export function buildStandalonePackBuilderHtml(prefill?: {
         const lon = Number($("lon").value);
         const radiusKm = Number($("radius").value) || 4;
         const detail = $("detail").value;
-        const mirrorPath = $("mirror").value;
+        const mirrorChoice = $("mirror").value;
         if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -85 || lat > 85 || lon < -180 || lon > 180) {
           setStatus("Invalid latitude/longitude.");
           return;
         }
 
+        const mirrors =
+          mirrorChoice === "auto"
+            ? ALL_MIRRORS
+            : [mirrorChoice, ...ALL_MIRRORS.filter((m) => m !== mirrorChoice)];
+
         const dLat = radiusKm / 111.0;
         const dLon = radiusKm / (111.0 * Math.max(0.2, Math.cos((lat * Math.PI) / 180)));
-        const s = (lat - dLat).toFixed(5);
-        const n = (lat + dLat).toFixed(5);
-        const w = (lon - dLon).toFixed(5);
-        const e = (lon + dLon).toFixed(5);
-        const bbox = s + "," + w + "," + n + "," + e;
+        const minLat = lat - dLat;
+        const maxLat = lat + dLat;
+        const minLon = lon - dLon;
+        const maxLon = lon + dLon;
 
-        const hwFilter =
-          detail === "major"
-            ? '["highway"~"^(motorway|trunk|primary|secondary|tertiary)$"]'
-            : '["highway"~"^(motorway|trunk|primary|secondary|tertiary|residential|unclassified|living_street|pedestrian|cycleway)$"]';
+        // For large radii (>= 7 km), auto-split into 2x2 quadrants to prevent Overpass 502/504 timeouts!
+        const split = radiusKm >= 7 ? 2 : 1;
+        const boxes = [];
+        for (let gy = 0; gy < split; gy++) {
+          for (let gx = 0; gx < split; gx++) {
+            const s = (minLat + (gy * (maxLat - minLat)) / split).toFixed(5);
+            const n = (minLat + ((gy + 1) * (maxLat - minLat)) / split).toFixed(5);
+            const w = (minLon + (gx * (maxLon - minLon)) / split).toFixed(5);
+            const e = (minLon + ((gx + 1) * (maxLon - minLon)) / split).toFixed(5);
+            boxes.push(s + "," + w + "," + n + "," + e);
+          }
+        }
 
-        const query =
-          "[out:json][timeout:45];(" +
-          "way" + hwFilter + "(" + bbox + ");" +
-          'way["railway"~"^(rail|subway|light_rail|tram)$"](' + bbox + ");" +
-          'way["waterway"~"^(river|canal)$"](' + bbox + ");" +
-          'way["natural"="water"](' + bbox + ");" +
-          'way["leisure"="park"](' + bbox + ");" +
-          'node["railway"~"^(station|halt)$"](' + bbox + ");" +
-          'node["station"="subway"](' + bbox + ");" +
-          ");out body geom;";
-
-        const endpoint = "https" + "://" + mirrorPath;
         btnBuild.disabled = true;
-        setStatus("Querying OpenStreetMap Overpass (" + mirrorPath.split("/")[0] + ") for bbox " + bbox + "…\\nThis can take 5–25 seconds.");
+        setProgress(3, "Starting Overpass download…", "pulse");
 
         try {
-          const resp = await fetch(endpoint, {
-            method: "POST",
-            headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
-            body: "data=" + encodeURIComponent(query),
-          });
-          if (!resp.ok) {
-            throw new Error("Overpass HTTP " + resp.status + " — try another mirror or smaller radius.");
+          const seenKeys = new Set();
+          const mergedElements = [];
+          let usedHost = "";
+
+          for (let i = 0; i < boxes.length; i++) {
+            const res = await fetchBoxWithFailover(boxes[i], detail, mirrors, i, boxes.length);
+            usedHost = res.host;
+            for (const el of res.elements) {
+              const key = el.type + ":" + el.id;
+              if (!seenKeys.has(key)) {
+                seenKeys.add(key);
+                mergedElements.push(el);
+              }
+            }
+            if (i + 1 < boxes.length) await sleep(600);
           }
-          const jsonText = await resp.text();
-          const parsed = JSON.parse(jsonText);
-          const count = Array.isArray(parsed.elements) ? parsed.elements.length : 0;
-          if (count === 0) {
+
+          if (mergedElements.length === 0) {
             throw new Error("No roads/features returned for this area. Check coordinates or increase radius.");
           }
 
+          setProgress(96, "Packaging .osm.json file…", "pulse");
+          const finalJson = JSON.stringify({ elements: mergedElements });
           const safeSlug = city.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 36) || "city";
           const fileName = safeSlug + ".osm.json";
-          const blob = new Blob([jsonText], { type: "application/json" });
+          const blob = new Blob([finalJson], { type: "application/json" });
           const url = URL.createObjectURL(blob);
           const a = document.createElement("a");
           a.href = url;
@@ -253,14 +462,17 @@ export function buildStandalonePackBuilderHtml(prefill?: {
           setTimeout(() => {
             a.remove();
             URL.revokeObjectURL(url);
-          }, 1500);
+          }, 1800);
 
+          setProgress(100, "Saved " + fileName + " (" + fmtBytes(blob.size) + ")", "done");
           setStatus(
-            "SUCCESS! Downloaded " + fileName + " (" + (blob.size / 1024).toFixed(0) + " KB, " + count + " OSM elements).\\n" +
-            "Now return to GeoLattice -> City Street Packs -> Import .glpack / OSM JSON!"
+            "✓ SUCCESS! Downloaded " + fileName + " (" + fmtBytes(blob.size) + ", " + mergedElements.length + " streets/features via " + usedHost + ").\\n" +
+            "Now return to GeoLattice -> 🏙 City Street Packs -> Import .glpack / OSM JSON / GeoJSON!"
           );
         } catch (err) {
-          setStatus("Error: " + (err && err.message ? err.message : String(err)));
+          const msg = err && err.message ? err.message : String(err);
+          setProgress(100, "Failed: " + msg.slice(0, 48), "err");
+          setStatus("Error: " + msg);
         } finally {
           btnBuild.disabled = false;
         }
