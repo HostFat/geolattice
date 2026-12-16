@@ -1391,6 +1391,71 @@ details.collapsible-section[open] > summary {
   transition: width 140ms ease-out;
 }
 
+.tierc-modal-card {
+  display: flex;
+  flex-direction: column;
+  max-height: 88dvh;
+  overflow: hidden;
+  padding: 0;
+}
+
+.tierc-modal-sticky-top {
+  flex: 0 0 auto;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--panel-border);
+  background: #0f172a;
+  z-index: 2;
+}
+
+.tierc-modal-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 10px 14px 14px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.tierc-status-bar {
+  margin-top: 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  background: rgba(14, 165, 233, 0.14);
+  color: #bae6fd;
+  font-size: 11px;
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.tierc-status-bar:empty {
+  display: none;
+}
+
+.tierc-status-bar.is-ok {
+  border-color: rgba(52, 211, 153, 0.5);
+  background: rgba(16, 185, 129, 0.14);
+  color: #a7f3d0;
+}
+
+.tierc-status-bar.is-warn {
+  border-color: rgba(251, 191, 36, 0.5);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fde68a;
+}
+
+.tierc-status-bar.is-err {
+  border-color: rgba(251, 113, 133, 0.55);
+  background: rgba(244, 63, 94, 0.14);
+  color: #fecdd3;
+}
+
+.tierc-details summary {
+  list-style: none;
+}
+
+.tierc-details summary::-webkit-details-marker {
+  display: none;
+}
+
 .tierc-section {
   padding: 8px 10px;
   border-radius: 8px;

@@ -452,81 +452,88 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
 
       <!-- CITY STREET PACKS (TIER C — ON-DEMAND LOCAL & FREENET URBAN MAPS) -->
       <div id="tierc-modal" class="modal-backdrop">
-        <div class="card modal-card about-modal-card" style="max-width:540px;">
-          <div class="row" style="margin-bottom:6px;">
-            <h3 style="margin:0;">🏙 City Street Packs (Tier C)</h3>
-            <button type="button" id="btn-tierc-close">Close ✕</button>
-          </div>
-          <p class="muted" style="margin:0 0 8px 0;font-size:12px;">
-            Urban street names, parks, and transit stops (<code>z &gt;= 11</code>) for any city worldwide. Community street tiles load <strong>automatically from Freenet P2P</strong> when available, and you can also import &amp; contribute canonical grid tiles for any uncovered area.
-          </p>
-
-          <div class="tierc-section" style="background:rgba(52,211,153,0.08);border-color:rgba(52,211,153,0.34);">
-            <div class="row" style="margin-bottom:5px;align-items:center;gap:6px;">
-              <span class="mono" style="color:#6ee7b7;font-weight:600;">🌐 Community Street Lattice (P2P Auto-Load)</span>
-              <button type="button" id="btn-tierc-community-refresh" style="font-size:11px;padding:3px 8px;">↻ Refresh Here</button>
-            </div>
-            <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;margin-bottom:5px;cursor:pointer;">
-              <input type="checkbox" id="tierc-community-auto" checked />
-              <span>Auto-load community street tiles on zoom (<code>z &gt;= 11</code>, synced with <code>HD</code>)</span>
-            </label>
-            <div id="tierc-community-list" class="tierc-packs-list" style="max-height:175px;"></div>
-          </div>
-
-          <div class="tierc-section" style="background:rgba(56,189,248,0.08);border-color:rgba(56,189,248,0.32);">
-            <div class="mono" style="margin-bottom:4px;color:#7dd3fc;font-weight:600;">How to add &amp; contribute a city street pack (3 quick steps)</div>
-            <ol class="muted" style="margin:0;padding-left:18px;font-size:11px;line-height:1.45;">
-              <li>Center the map on your target city (or wait for GPS) and choose a canonical grid preset below.</li>
-              <li>Tap <strong>Open Overpass Turbo (Auto-Run)</strong>, wait ~3–5s for results, then tap <strong>Export → download as GeoJSON</strong> <em>(not "Save")</em>.</li>
-              <li>Return here and tap <strong>Import Street File</strong> — it works immediately for you, and you can optionally click <strong>🌐 Contribute P2P</strong> to share canonical cells with everyone on Freenet.</li>
-            </ol>
-          </div>
-
-          <div class="tierc-section">
-            <div class="mono" style="margin-bottom:5px;color:#bae6fd;font-weight:600;">1. Download Streets Here (Grid-Aligned — Overpass Turbo)</div>
-            <div class="row" style="margin-bottom:5px;flex-wrap:wrap;gap:6px;">
-              <select id="tierc-direct-radius" title="Canonical grid cell size and street detail level around current map center" style="flex:1 1 175px;min-width:0;font-size:11.5px;">
-                <option value="1.5" selected>~2 km (1× z14 cell) — All streets</option>
-                <option value="4">~4 km (2×2 z14 = z13) — All streets</option>
-                <option value="8">~9 km (1× z12 cell) — Major arteries</option>
-              </select>
-              <a id="btn-tierc-turbo-open" class="tierc-download-link" href="#" target="_blank" rel="noopener noreferrer" style="flex:1 1 190px;min-width:0;">🗺 Open Overpass Turbo (Auto-Run)</a>
-            </div>
-            <div id="tierc-direct-hint" class="mono" style="font-size:10.5px;color:#e2e8f0;margin-bottom:3px;">Centering on current map viewport…</div>
-            <div id="tierc-radius-info" class="mono" style="font-size:10.5px;color:var(--muted);line-height:1.4;">Grid-aligned 1× z14 cell (~2 km) — ALL streets (motorways down to residential), parks, water, rail/metro &amp; stations. Ideal for megacities &amp; 100% clean P2P sharing.</div>
-          </div>
-
-          <div class="tierc-section">
-            <div class="mono" style="margin-bottom:4px;color:#bae6fd;font-weight:600;">2. Import Street File (Scenario B — Auto-Saved)</div>
-            <div class="row" style="margin-bottom:4px;">
-              <input type="file" id="tierc-file-input" style="display:none;" />
-              <button type="button" id="btn-tierc-import-file" class="primary" style="flex:1;">📂 Import Street File (.geojson / .osm / .glpack)</button>
-            </div>
-            <div class="mono" style="font-size:10.5px;color:var(--muted);">Accepts Overpass Turbo exports (<code>export.geojson</code> / <code>.osm</code>), direct XML (<code>interpreter</code>), native <code>.glpack</code>, or OSM <code>.json</code>. Auto-tiled into &lt;= 384 KiB <code>GLT2</code> chunks.</div>
-          </div>
-
-          <div class="tierc-section">
-            <div class="mono" style="margin-bottom:4px;color:#bae6fd;font-weight:600;">Subscribe from Freenet (Scenario A — P2P On-Demand)</div>
+        <div class="card modal-card tierc-modal-card" style="max-width:540px;">
+          <div class="tierc-modal-sticky-top">
             <div class="row" style="margin-bottom:0;">
-              <input type="text" id="tierc-freenet-cid" placeholder="Paste Tier C Pack Manifest Contract ID…" style="flex:1;font-size:11.5px;" />
-              <button type="button" id="btn-tierc-subscribe" class="primary">Load Pack</button>
+              <h3 style="margin:0;">🏙 City Street Packs (Tier C)</h3>
+              <button type="button" id="btn-tierc-close">Close ✕</button>
             </div>
+            <div id="tierc-status" class="mono tierc-status-bar" role="status" aria-live="polite"></div>
           </div>
 
-          <div class="tierc-section tierc-why-box">
-            <div class="mono" style="margin-bottom:4px;color:#fde68a;font-weight:600;">Advanced Fallback: Offline .html Builder</div>
-            <p class="muted" style="margin:0 0 6px 0;font-size:11px;line-height:1.45;">
-              Freenet's security sandbox (<code>Content-Security-Policy</code>) blocks background fetches to external servers (Zero-CDN privacy). Overpass Turbo above is the recommended global flow; if you want an offline standalone helper with custom mirror support (opened outside Freenet in Chrome/Firefox):
+          <div class="tierc-modal-body">
+            <p class="muted" style="margin:0 0 8px 0;font-size:11.5px;">
+              Urban street names, parks, and transit stops (<code>z &gt;= 11</code>). Community street tiles auto-load from Freenet P2P when available; import &amp; contribute canonical cells for any city.
             </p>
-            <div class="row" style="margin-bottom:0;flex-wrap:wrap;gap:6px;">
-              <button type="button" id="btn-tierc-download-builder" style="flex:1 1 165px;min-width:0;">⬇ Download Builder (.html)</button>
-              <button type="button" id="btn-tierc-copy-center" style="flex:0 1 auto;min-width:0;" title="Copy current map center & nearest city name to paste into an already-downloaded builder HTML">📋 Copy Center</button>
-            </div>
-          </div>
 
-          <div id="tierc-status" class="mono" style="margin:6px 0;color:#7dd3fc;"></div>
-          <div class="mono" style="margin:6px 0 4px;font-weight:600;">Installed &amp; Subscribed City Packs</div>
-          <div id="tierc-packs-list" class="tierc-packs-list"></div>
+            <div class="tierc-section" style="background:rgba(52,211,153,0.08);border-color:rgba(52,211,153,0.34);">
+              <div class="row" style="margin-bottom:5px;align-items:center;gap:6px;">
+                <span class="mono" style="color:#6ee7b7;font-weight:600;">🌐 Community Street Lattice (P2P Auto-Load)</span>
+                <button type="button" id="btn-tierc-community-refresh" style="font-size:11px;padding:3px 8px;">↻ Refresh Here</button>
+              </div>
+              <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;margin-bottom:5px;cursor:pointer;">
+                <input type="checkbox" id="tierc-community-auto" checked />
+                <span>Auto-load community street tiles on zoom (<code>z &gt;= 11</code>, synced with <code>HD</code>)</span>
+              </label>
+              <div id="tierc-community-list" class="tierc-packs-list" style="max-height:175px;"></div>
+            </div>
+
+            <div class="tierc-section">
+              <div class="mono" style="margin-bottom:5px;color:#e2e8f0;font-weight:600;">Installed &amp; Subscribed City Packs</div>
+              <div id="tierc-packs-list" class="tierc-packs-list"></div>
+            </div>
+
+            <div class="tierc-section">
+              <div class="mono" style="margin-bottom:5px;color:#bae6fd;font-weight:600;">1. Download Streets Here (Grid-Aligned — Overpass Turbo)</div>
+              <div class="row" style="margin-bottom:5px;flex-wrap:wrap;gap:6px;">
+                <select id="tierc-direct-radius" title="Canonical grid cell size and street detail level around current map center" style="flex:1 1 175px;min-width:0;font-size:11.5px;">
+                  <option value="1.5" selected>~2 km (1× z14 cell) — All streets</option>
+                  <option value="4">~4 km (2×2 z14 = z13) — City center</option>
+                  <option value="8">~9 km (1× z12 cell) — Major arteries</option>
+                </select>
+                <a id="btn-tierc-turbo-open" class="tierc-download-link" href="#" target="_blank" rel="noopener noreferrer" style="flex:1 1 190px;min-width:0;">🗺 Open Overpass Turbo (Auto-Run)</a>
+              </div>
+              <div id="tierc-direct-hint" class="mono" style="font-size:10.5px;color:#e2e8f0;margin-bottom:3px;">Centering on current map viewport…</div>
+              <div id="tierc-radius-info" class="mono" style="font-size:10.5px;color:var(--muted);line-height:1.4;">Grid-aligned 1× z14 cell (~2 km) — ALL streets (motorways down to residential), parks, water, rail/metro &amp; stations. Ideal for megacities &amp; 100% clean P2P sharing.</div>
+            </div>
+
+            <div class="tierc-section">
+              <div class="mono" style="margin-bottom:4px;color:#bae6fd;font-weight:600;">2. Import Street File (Scenario B — Auto-Saved)</div>
+              <div class="row" style="margin-bottom:4px;">
+                <input type="file" id="tierc-file-input" style="display:none;" />
+                <button type="button" id="btn-tierc-import-file" class="primary" style="flex:1;">📂 Import Street File (.geojson / .osm / .glpack)</button>
+              </div>
+              <div class="mono" style="font-size:10.5px;color:var(--muted);">Accepts Overpass Turbo exports (<code>export.geojson</code> / <code>.osm</code>), direct XML (<code>interpreter</code>), native <code>.glpack</code>, or OSM <code>.json</code>. Auto-tiled into &lt;= 384 KiB <code>GLT2</code> chunks.</div>
+            </div>
+
+            <div class="tierc-section">
+              <div class="mono" style="margin-bottom:4px;color:#bae6fd;font-weight:600;">Subscribe from Freenet (Scenario A — #pack ID)</div>
+              <div class="row" style="margin-bottom:0;">
+                <input type="text" id="tierc-freenet-cid" placeholder="Paste Tier C Pack Manifest Contract ID…" style="flex:1;font-size:11.5px;" />
+                <button type="button" id="btn-tierc-subscribe" class="primary">Load Pack</button>
+              </div>
+            </div>
+
+            <details class="tierc-section tierc-details" style="background:rgba(56,189,248,0.08);border-color:rgba(56,189,248,0.32);">
+              <summary class="mono" style="color:#7dd3fc;font-weight:600;cursor:pointer;">ℹ How to add &amp; contribute a city street pack (3 quick steps)</summary>
+              <ol class="muted" style="margin:6px 0 0 0;padding-left:18px;font-size:11px;line-height:1.45;">
+                <li>Center the map on your target city (or wait for GPS) and choose a canonical grid preset above.</li>
+                <li>Tap <strong>Open Overpass Turbo (Auto-Run)</strong>, wait ~3–5s for results, then tap <strong>Export → download as GeoJSON</strong> <em>(not "Save")</em>.</li>
+                <li>Return here and tap <strong>Import Street File</strong> — it works immediately for you, and you can optionally click <strong>🌐 Contribute P2P</strong> to share canonical cells with everyone on Freenet.</li>
+              </ol>
+            </details>
+
+            <details class="tierc-section tierc-details tierc-why-box">
+              <summary class="mono" style="color:#fde68a;font-weight:600;cursor:pointer;">⚙ Advanced Fallback: Offline .html Builder</summary>
+              <p class="muted" style="margin:6px 0;font-size:11px;line-height:1.45;">
+                Freenet's security sandbox (<code>Content-Security-Policy</code>) blocks background fetches to external servers (Zero-CDN privacy). Overpass Turbo above is the recommended global flow; if you want an offline standalone helper with custom mirror support (opened outside Freenet in Chrome/Firefox):
+              </p>
+              <div class="row" style="margin-bottom:0;flex-wrap:wrap;gap:6px;">
+                <button type="button" id="btn-tierc-download-builder" style="flex:1 1 165px;min-width:0;">⬇ Download Builder (.html)</button>
+                <button type="button" id="btn-tierc-copy-center" style="flex:0 1 auto;min-width:0;" title="Copy current map center & nearest city name to paste into an already-downloaded builder HTML">📋 Copy Center</button>
+              </div>
+            </details>
+          </div>
         </div>
       </div>
 

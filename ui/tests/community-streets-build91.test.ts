@@ -277,5 +277,41 @@ describe("Build #91 — Community Street Lattice (Canonical z14/z12 Grid & P2P A
     expect(summary[0].tileKey).toBe(streetTileKeyString(14, cell.x, cell.y));
     expect(summary[0].coveredByLocalPack).toBe(true);
     expect(slippyTilesInBounds(bounds.minLon, bounds.minLat, bounds.maxLon, bounds.maxLat, 10, 4).length).toBeGreaterThan(0);
+
+    // Wide viewport spanning ~10 deg must STILL put the center z10 tile first when capped at maxTiles=4!
+    const centerZ10 = lonLatToSlippyTile(-57.647, -25.2867, 10);
+    const wideZ10 = slippyTilesInBounds(-62.647, -30.2867, -52.647, -20.2867, 10, 4);
+    expect(wideZ10).toHaveLength(4);
+    expect(wideZ10[0].x).toBe(centerZ10.x);
+    expect(wideZ10[0].y).toBe(centerZ10.y);
+
+    // Optimistic ingestPublishedEntry surfaces newly published entry immediately
+    const freshMgr = new CommunityStreetManager(() => {});
+    freshMgr.ingestPublishedEntry(centerZ10.x, centerZ10.y, {
+      zoom: 14,
+      x: cell.x,
+      y: cell.y,
+      chunk_blake3_hex: "ef".repeat(32),
+      chunk_contract_id: "ChunkContract2",
+      publisher_pk_hex: "cc".repeat(32),
+      created_day: 20501,
+      road_count: 12,
+      size_bytes: 2048,
+      detail_level: 2,
+      pow_bits: 19,
+      is_protected: false,
+      endorse_count: 0,
+      contest_count: 0,
+      weighted_votes: 0,
+    });
+    const optSummary = freshMgr.getTilesInViewportSummary(
+      bounds.minLon,
+      bounds.minLat,
+      bounds.maxLon,
+      bounds.maxLat,
+      []
+    );
+    expect(optSummary).toHaveLength(1);
+    expect(optSummary[0].activeEntry?.road_count).toBe(12);
   });
 });

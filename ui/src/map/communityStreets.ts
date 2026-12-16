@@ -150,14 +150,28 @@ export function slippyTilesInBounds(
   const clampedMaxLat = Math.max(-MAX_MERC_LAT, Math.min(MAX_MERC_LAT, maxLat));
   const tl = lonLatToSlippyTile(clampedMinLon, clampedMaxLat, zoom);
   const br = lonLatToSlippyTile(clampedMaxLon, clampedMinLat, zoom);
-  const out: SlippyTileCoord[] = [];
-  for (let x = tl.x; x <= br.x; x++) {
-    for (let y = tl.y; y <= br.y; y++) {
-      out.push({ zoom, x, y });
-      if (out.length >= maxTiles) return out;
+  const centerLon = (clampedMinLon + clampedMaxLon) / 2;
+  const centerLat = (clampedMinLat + clampedMaxLat) / 2;
+  const centerTile = lonLatToSlippyTile(centerLon, centerLat, zoom);
+  const all: SlippyTileCoord[] = [];
+  // Guard huge spans (e.g. world zoom) by clamping iteration window around centerTile before sorting
+  const maxSpan = Math.max(4, Math.ceil(Math.sqrt(maxTiles)) + 2);
+  const xMin = Math.max(tl.x, centerTile.x - maxSpan);
+  const xMax = Math.min(br.x, centerTile.x + maxSpan);
+  const yMin = Math.max(tl.y, centerTile.y - maxSpan);
+  const yMax = Math.min(br.y, centerTile.y + maxSpan);
+  for (let x = xMin; x <= xMax; x++) {
+    for (let y = yMin; y <= yMax; y++) {
+      all.push({ zoom, x, y });
     }
   }
-  return out;
+  // Sort by distance from viewport center so center tiles are ALWAYS fetched first!
+  all.sort((a, b) => {
+    const da = (a.x - centerTile.x) ** 2 + (a.y - centerTile.y) ** 2;
+    const db = (b.x - centerTile.x) ** 2 + (b.y - centerTile.y) ** 2;
+    return da - db || a.x - b.x || a.y - b.y;
+  });
+  return all.slice(0, maxTiles);
 }
 
 /**
@@ -493,6 +507,28 @@ export class CommunityStreetManager {
   ingestIndex(index: DecodedStreetIndex): void {
     const k = `${index.z10_x}_${index.z10_y}`;
     this.indices.set(k, index);
+    this.indexNotFoundUntil.delete(k);
+    this.onUpdate();
+  }
+
+  /**
+   * Optimistically merge a newly Freenet-acknowledged tile entry into our local z10 index cache
+   * so the publisher immediately sees their contributed cell in the list even if a remote DHT GET lags.
+   */
+  ingestPublishedEntry(z10_x: number, z10_y: number, entry: CommunityStreetEntry): void {
+    const k = `${z10_x}_${z10_y}`;
+    const existing = this.indices.get(k) ?? { z10_x, z10_y, tiles: [], vote_count: 0 };
+    const tiles = existing.tiles.map((t) => ({ ...t, entries: [...t.entries] }));
+    let tileRec = tiles.find((t) => t.zoom === entry.zoom && t.x === entry.x && t.y === entry.y);
+    if (!tileRec) {
+      tileRec = { zoom: entry.zoom, x: entry.x, y: entry.y, entries: [] };
+      tiles.push(tileRec);
+    }
+    const pubLower = entry.publisher_pk_hex.toLowerCase();
+    const idx = tileRec.entries.findIndex((e) => e.publisher_pk_hex.toLowerCase() === pubLower);
+    if (idx >= 0) tileRec.entries[idx] = entry;
+    else tileRec.entries.push(entry);
+    this.indices.set(k, { ...existing, tiles });
     this.indexNotFoundUntil.delete(k);
     this.onUpdate();
   }

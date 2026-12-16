@@ -2407,6 +2407,25 @@ export class FreenetWsClient {
     }
   }
 
+  private resetPublicChunkWs(): void {
+    if (this.publicChunkWs) {
+      try {
+        this.publicChunkWs.onmessage = null;
+        this.publicChunkWs.close();
+      } catch {
+        // ignore
+      }
+      this.publicChunkWs = null;
+    }
+  }
+
+  /** Detect delayed Freenet host errors explicitly referencing a different contract ID from an earlier timed-out GET. */
+  private isForeignContractError(errMsg: string, expectedCid: string): boolean {
+    const matches = errMsg.match(/[1-9A-HJ-NP-Za-km-z]{42,46}/g);
+    if (!matches || matches.length === 0) return false;
+    return !matches.includes(expectedCid);
+  }
+
   private async ensurePublicChunkWs(timeoutMs = 5_000): Promise<WebSocket | null> {
     if (!this.connected) return null;
     if (this.publicChunkWs && this.publicChunkWs.readyState === WebSocket.OPEN) {
@@ -2489,7 +2508,9 @@ export class FreenetWsClient {
         sock.addEventListener("close", onSocketDrop, { once: true });
         sock.addEventListener("error", onSocketDrop, { once: true });
         const timer = setTimeout(() => {
-          // Timeouts are transient (NOT NotFound) so the automatic retry runs and doesn't poison notFoundCache for 120s.
+          // Timeouts are transient (NOT NotFound) — recycle the socket so a delayed response/error
+          // from this timed-out GET can never poison the next queued chunk or StreetIndex fetch!
+          this.resetPublicChunkWs();
           finish({ stateHex: null, notFound: false, retryable: true });
         }, timeoutMs);
         sock.onmessage = (ev) => {
@@ -2500,7 +2521,11 @@ export class FreenetWsClient {
             if (decoded.kind === "get_response" && decoded.contract_id === cid) {
               finish({ stateHex: String(decoded.state_hex ?? ""), notFound: false, retryable: false });
             } else if (decoded.kind === "error") {
-              const msg = String(decoded.message ?? "").toLowerCase();
+              const rawMsg = String(decoded.message ?? "");
+              if (this.isForeignContractError(rawMsg, cid)) {
+                return;
+              }
+              const msg = rawMsg.toLowerCase();
               const nf =
                 msg.includes("not found") ||
                 msg.includes("notfound") ||
@@ -3929,64 +3954,70 @@ export class FreenetWsClient {
   // =========================================================================
 
   /**
-   * Fetch live `StreetIndexContract` for a `z10` macro-cell (`~28-39 km`) on the dedicated background
-   * read-only WebSocket (`publicChunkChain`) so panning/auto-discovery NEVER blocks main RPC writes.
+   * Detailed fetch of live `StreetIndexContract` for a `z10` macro-cell (`~28-39 km`) on the dedicated
+   * background read-only WebSocket (`publicChunkChain`). Distinguishes `ok`, `not_found`, and `timeout`
+   * so manual `Refresh Here` gives accurate diagnostics and never poisons adjacent cells after a timeout.
    */
-  async fetchStreetIndex(
+  async fetchStreetIndexDetailed(
     z10X: number,
     z10Y: number,
     nowTs: number,
-    timeoutMs = 3_500,
+    timeoutMs = 5_000,
     bypassNegativeCache = false
   ): Promise<{
-    z10_x: number;
-    z10_y: number;
-    tiles: Array<{
-      zoom: number;
-      x: number;
-      y: number;
-      entries: Array<{
+    status: "ok" | "not_found" | "timeout" | "offline";
+    contractId: string;
+    index: {
+      z10_x: number;
+      z10_y: number;
+      tiles: Array<{
         zoom: number;
         x: number;
         y: number;
-        chunk_blake3_hex: string;
-        chunk_contract_id: string;
-        publisher_pk_hex: string;
-        created_day: number;
-        road_count: number;
-        size_bytes: number;
-        detail_level: number;
-        pow_bits: number;
-        is_protected: boolean;
-        endorse_count: number;
-        contest_count: number;
-        weighted_votes: number;
+        entries: Array<{
+          zoom: number;
+          x: number;
+          y: number;
+          chunk_blake3_hex: string;
+          chunk_contract_id: string;
+          publisher_pk_hex: string;
+          created_day: number;
+          road_count: number;
+          size_bytes: number;
+          detail_level: number;
+          pow_bits: number;
+          is_protected: boolean;
+          endorse_count: number;
+          contest_count: number;
+          weighted_votes: number;
+        }>;
       }>;
-    }>;
-    vote_count: number;
-  } | null> {
-    if (!this.connected) return null;
-    const negKey = `streetIdx:${z10X}_${z10Y}`;
-    if (!bypassNegativeCache && this.isCachedNotFound(negKey)) {
-      return null;
-    }
+      vote_count: number;
+    } | null;
+  }> {
     const codeHash = EXPECTED_CONTRACT_HASHES["street-index"];
-    if (!codeHash) return null;
+    if (!this.connected || !codeHash) {
+      return { status: "offline", contractId: "", index: null };
+    }
     const derived = this.wasm.deriveStreetIndexContract({
       codeHashHex: codeHash,
       z10X,
       z10Y,
     });
     const cid = derived.contract_id;
-    const fetchOnce = async (): Promise<{ stateHex: string | null; notFound: boolean }> => {
-      const sock = await this.ensurePublicChunkWs(3_500);
+    const negKey = `streetIdx:${z10X}_${z10Y}`;
+    if (!bypassNegativeCache && this.isCachedNotFound(negKey)) {
+      return { status: "not_found", contractId: cid, index: null };
+    }
+    const fetchOnce = async (): Promise<{ stateHex: string | null; notFound: boolean; timedOut: boolean }> => {
+      const sock = await this.ensurePublicChunkWs(4_000);
       if (!sock || sock.readyState !== WebSocket.OPEN) {
-        return { stateHex: null, notFound: false };
+        return { stateHex: null, notFound: false, timedOut: true };
       }
       const req = this.wasm.freenetEncodeGetContract(cid, false);
       return new Promise((resolve) => {
         let done = false;
-        const finish = (val: { stateHex: string | null; notFound: boolean }) => {
+        const finish = (val: { stateHex: string | null; notFound: boolean; timedOut: boolean }) => {
           if (done) return;
           done = true;
           clearTimeout(timer);
@@ -3995,26 +4026,33 @@ export class FreenetWsClient {
           sock.removeEventListener("error", onDrop);
           resolve(val);
         };
-        const onDrop = () => finish({ stateHex: null, notFound: false });
+        const onDrop = () => finish({ stateHex: null, notFound: false, timedOut: true });
         sock.addEventListener("close", onDrop, { once: true });
         sock.addEventListener("error", onDrop, { once: true });
-        const timer = setTimeout(() => finish({ stateHex: null, notFound: false }), timeoutMs);
+        const timer = setTimeout(() => {
+          this.resetPublicChunkWs();
+          finish({ stateHex: null, notFound: false, timedOut: true });
+        }, timeoutMs);
         sock.onmessage = (ev) => {
           const buf = ev.data instanceof ArrayBuffer ? new Uint8Array(ev.data) : null;
           if (!buf) return;
           try {
             const decoded = this.wasm.freenetDecodeHostResponse(bytesToHex(buf));
             if (decoded.kind === "get_response" && decoded.contract_id === cid) {
-              finish({ stateHex: String(decoded.state_hex ?? ""), notFound: false });
+              finish({ stateHex: String(decoded.state_hex ?? ""), notFound: false, timedOut: false });
             } else if (decoded.kind === "error") {
-              const msg = String(decoded.message ?? "").toLowerCase();
+              const rawMsg = String(decoded.message ?? "");
+              if (this.isForeignContractError(rawMsg, cid)) {
+                return;
+              }
+              const msg = rawMsg.toLowerCase();
               const nf =
                 msg.includes("not found") ||
                 msg.includes("notfound") ||
                 msg.includes("missing") ||
                 msg.includes("get failed") ||
                 msg.includes("failed to get");
-              finish({ stateHex: null, notFound: nf });
+              finish({ stateHex: null, notFound: nf, timedOut: !nf });
             }
           } catch {
             // ignore unrelated frame
@@ -4023,28 +4061,46 @@ export class FreenetWsClient {
         try {
           sock.send(hexToBytes(req.frame_hex));
         } catch {
-          finish({ stateHex: null, notFound: false });
+          finish({ stateHex: null, notFound: false, timedOut: true });
         }
       });
     };
 
     const task = this.publicChunkChain.then(async () => {
-      const res = await fetchOnce();
+      let res = await fetchOnce();
+      if (!res.stateHex && res.timedOut && bypassNegativeCache) {
+        await new Promise((r) => setTimeout(r, 300));
+        res = await fetchOnce();
+      }
       if (!res.stateHex || res.stateHex.length === 0) {
         if (res.notFound) {
           this.markNotFound(negKey, 90_000);
+          return { status: "not_found" as const, contractId: cid, index: null };
         }
-        return null;
+        return { status: "timeout" as const, contractId: cid, index: null };
       }
       this.clearNotFound(negKey);
       const nowEpoch72h = Math.floor(nowTs / (72 * 3600));
-      return this.wasm.decodeStreetIndexState(res.stateHex, z10X, z10Y, nowEpoch72h);
+      const index = this.wasm.decodeStreetIndexState(res.stateHex, z10X, z10Y, nowEpoch72h);
+      return { status: "ok" as const, contractId: cid, index };
     });
     this.publicChunkChain = task.then(
       () => null,
       () => null
     );
     return task;
+  }
+
+  /** Fetch live `StreetIndexContract` for a `z10` macro-cell (`~28-39 km`). */
+  async fetchStreetIndex(
+    z10X: number,
+    z10Y: number,
+    nowTs: number,
+    timeoutMs = 5_000,
+    bypassNegativeCache = false
+  ) {
+    const res = await this.fetchStreetIndexDetailed(z10X, z10Y, nowTs, timeoutMs, bypassNegativeCache);
+    return res.index;
   }
 
   /** Publish one canonical `z14` / `z12` Tier C street tile chunk + signed PoW entry into `StreetIndexContract`. */
@@ -4113,7 +4169,7 @@ export class FreenetWsClient {
       wasmHex,
       paramsHex: fin.params_hex,
       stateHex: fin.state_hex!,
-      subscribe: false,
+      subscribe: true,
     });
     opts?.onProgress?.(`Publishing z${candidate.zoom}/${candidate.x}/${candidate.y} to StreetIndexContract…`);
     await this.sendFrameSerialized(
@@ -4180,7 +4236,7 @@ export class FreenetWsClient {
       wasmHex,
       paramsHex: fin.params_hex,
       stateHex: fin.state_hex!,
-      subscribe: false,
+      subscribe: true,
     });
     await this.sendFrameSerialized(
       put.frame_hex,

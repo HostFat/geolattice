@@ -3405,23 +3405,49 @@ async function bootstrap(): Promise<void> {
   tierCPacksRef = tierCPacks;
   void tierCPacks.initFromIndexedDb();
 
-  async function refreshCommunityStreetsForViewport(forceBypassCache = false): Promise<void> {
+  function setTierCStatus(msg: string, tone?: "info" | "ok" | "warn" | "err"): void {
+    if (!tierCStatusEl) return;
+    tierCStatusEl.textContent = msg;
+    const inferred =
+      tone ??
+      (msg.startsWith("✓")
+        ? "ok"
+        : /error|failed/i.test(msg)
+          ? "err"
+          : /timed out|timeout|not reachable|cancelled|⚠/i.test(msg)
+            ? "warn"
+            : "info");
+    tierCStatusEl.classList.toggle("is-ok", inferred === "ok");
+    tierCStatusEl.classList.toggle("is-warn", inferred === "warn");
+    tierCStatusEl.classList.toggle("is-err", inferred === "err");
+  }
+
+  async function refreshCommunityStreetsForViewport(forceBypassCache = false): Promise<{
+    foundTiles: number;
+    checkedZ10: number;
+    timedOutZ10: number;
+  }> {
     if (!freenetWs?.connected || !communityStreets.isEnabled()) {
       renderCommunityStreetsList();
-      return;
+      return { foundTiles: 0, checkedZ10: 0, timedOutZ10: 0 };
     }
     const vp = map.getViewport();
     const b = map.getVisibleBounds(0.02);
+    let checkedZ10 = 0;
+    let timedOutZ10 = 0;
     if (forceBypassCache) {
       freenetWs.clearPublicChunkNegativeCache();
       communityStreets.clearNegativeCaches();
       const z10Cells = slippyTilesInBounds(b.minLon, b.minLat, b.maxLon, b.maxLat, 10, 4);
-      await Promise.all(
-        z10Cells.map(async (z10) => {
-          const idx = await freenetWs!.fetchStreetIndex(z10.x, z10.y, liveNowTs(), 7_000, true);
-          if (idx) communityStreets.ingestIndex(idx);
-        })
-      );
+      checkedZ10 = z10Cells.length;
+      for (const z10 of z10Cells) {
+        const res = await freenetWs.fetchStreetIndexDetailed(z10.x, z10.y, liveNowTs(), 12_000, true);
+        if (res.index) {
+          communityStreets.ingestIndex(res.index);
+        } else if (res.status === "timeout") {
+          timedOutZ10++;
+        }
+      }
     }
     await communityStreets.refreshViewportNow(
       b.minLon,
@@ -3432,6 +3458,14 @@ async function bootstrap(): Promise<void> {
       tierCPacks.getEnabledPackBounds()
     );
     renderCommunityStreetsList();
+    const foundTiles = communityStreets.getTilesInViewportSummary(
+      b.minLon,
+      b.minLat,
+      b.maxLon,
+      b.maxLat,
+      tierCPacks.getEnabledPackBounds()
+    ).length;
+    return { foundTiles, checkedZ10, timedOutZ10 };
   }
 
   renderCommunityStreetsList = (): void => {
@@ -3651,26 +3685,25 @@ async function bootstrap(): Promise<void> {
 
   btnTierCCommunityRefresh?.addEventListener("click", async () => {
     if (!freenetWs?.connected) {
-      if (tierCStatusEl) tierCStatusEl.textContent = "Connect to your Freenet node first to refresh Community Street tiles.";
+      setTierCStatus("Connect to your Freenet node first to refresh Community Street tiles.", "warn");
       return;
     }
     btnTierCCommunityRefresh.disabled = true;
     try {
-      if (tierCStatusEl) tierCStatusEl.textContent = "Checking Freenet StreetIndexContract for this viewport…";
-      await refreshCommunityStreetsForViewport(true);
-      const b = map.getVisibleBounds(0.02);
-      const count = communityStreets.getTilesInViewportSummary(
-        b.minLon,
-        b.minLat,
-        b.maxLon,
-        b.maxLat,
-        tierCPacks.getEnabledPackBounds()
-      ).length;
-      if (tierCStatusEl) {
-        tierCStatusEl.textContent =
-          count > 0
-            ? `✓ Found ${count} Community Street tile(s) in this viewport!`
-            : "Checked Freenet — no Community Street tiles published in this area yet.";
+      setTierCStatus("Checking Freenet StreetIndexContract for this viewport…", "info");
+      const res = await refreshCommunityStreetsForViewport(true);
+      if (res.foundTiles > 0) {
+        setTierCStatus(`✓ Found ${res.foundTiles} Community Street tile(s) in this viewport!`, "ok");
+      } else if (res.timedOutZ10 > 0) {
+        setTierCStatus(
+          `⚠ Freenet DHT timed out on ${res.timedOutZ10}/${res.checkedZ10} z10 cell(s) — tap ↻ Refresh Here again in a few seconds.`,
+          "warn"
+        );
+      } else {
+        setTierCStatus(
+          `Checked Freenet (${res.checkedZ10} z10 cell(s)) — no Community Street tiles published in this area yet.`,
+          "info"
+        );
       }
     } finally {
       btnTierCCommunityRefresh.disabled = false;
@@ -3946,33 +3979,54 @@ async function bootstrap(): Promise<void> {
           }
           const affectedZ10 = new Set<string>();
           let publishedCount = 0;
+          let lastIndexCid = "";
+          const pubDay = Math.max(1, Math.floor(liveNowTs() / 86_400));
           for (let i = 0; i < sliced.candidates.length; i++) {
             const cand = sliced.candidates[i];
-            await freenetWs.publishStreetTileEntry(cand, liveNowTs(), {
+            const pubRes = await freenetWs.publishStreetTileEntry(cand, liveNowTs(), {
               onProgress: (msg) => {
-                if (tierCStatusEl) {
-                  tierCStatusEl.textContent = `[${i + 1}/${sliced.candidates.length}] ${msg}`;
-                }
+                setTierCStatus(`[${i + 1}/${sliced.candidates.length}] ${msg}`, "info");
               },
+            });
+            lastIndexCid = pubRes.indexContractId;
+            // Optimistically merge the Freenet-acknowledged tile into our local index cache right away
+            // so it appears immediately in Community Street Lattice even if remote DHT GET lags!
+            communityStreets.ingestPublishedEntry(cand.z10_x, cand.z10_y, {
+              zoom: cand.zoom,
+              x: cand.x,
+              y: cand.y,
+              chunk_blake3_hex: pubRes.chunkBlake3Hex,
+              chunk_contract_id: pubRes.chunkContractId,
+              publisher_pk_hex: freenetWs.identityPublicKeyHex,
+              created_day: pubDay,
+              road_count: cand.roadCount,
+              size_bytes: cand.sizeBytes,
+              detail_level: cand.detailLevel,
+              pow_bits: pubRes.powBits,
+              is_protected: pubRes.powBits >= 22,
+              endorse_count: 0,
+              contest_count: 0,
+              weighted_votes: 0,
             });
             affectedZ10.add(`${cand.z10_x}_${cand.z10_y}`);
             publishedCount++;
           }
           for (const z10Key of affectedZ10) {
             const [zx, zy] = z10Key.split("_").map(Number);
-            const idx = await freenetWs.fetchStreetIndex(zx, zy, liveNowTs(), 8_000, true);
-            if (idx) communityStreets.ingestIndex(idx);
+            const liveIdx = await freenetWs.fetchStreetIndexDetailed(zx, zy, liveNowTs(), 10_000, true);
+            if (liveIdx.index) communityStreets.ingestIndex(liveIdx.index);
           }
           renderCommunityStreetsList();
-          if (tierCStatusEl) {
-            tierCStatusEl.textContent = `✓ Contributed ${publishedCount} canonical ${zoomLabel} tile(s) (${totalRoads} roads, ~${totalKb} KB) to Freenet Community Street Lattice!`;
-          }
+          setTierCStatus(
+            `✓ Contributed ${publishedCount} canonical ${zoomLabel} tile(s) (${totalRoads} roads, ~${totalKb} KB${lastIndexCid ? ` · Index=${lastIndexCid.slice(0, 10)}…` : ""}) to Freenet Community Street Lattice!`,
+            "ok"
+          );
           showMapActionToast({
             live: true,
             text: `🌐 Contributed ${publishedCount} community street tile(s) to Freenet`,
           });
         } catch (err) {
-          if (tierCStatusEl) tierCStatusEl.textContent = `Contribute error: ${(err as Error).message}`;
+          setTierCStatus(`Contribute error: ${(err as Error).message}`, "err");
         } finally {
           b.disabled = false;
         }
