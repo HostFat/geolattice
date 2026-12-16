@@ -282,28 +282,37 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <button type="button" id="btn-tierc-close">Close ✕</button>
           </div>
           <p class="muted" style="margin:0 0 8px 0;font-size:12px;">
-            Add detailed urban street names, parks, and transit stops (<code>z &gt;= 11</code>) for your city. Imported packs auto-persist as immutable <code>&lt;= 384 KiB</code> Freenet chunks so they survive page reloads.
+            Add urban street names, parks, and transit stops (<code>z &gt;= 11</code>) for any city worldwide. You can keep <strong>multiple packs active at once</strong> (e.g. two cities, or a wide ±8 km arteries pack + ±1.5 km neighborhood packs); inside Freenet they auto-save so they survive reloads.
           </p>
+
+          <div class="tierc-section" style="background:rgba(56,189,248,0.08);border-color:rgba(56,189,248,0.32);">
+            <div class="mono" style="margin-bottom:4px;color:#7dd3fc;font-weight:600;">How to add a city street pack (3 quick steps)</div>
+            <ol class="muted" style="margin:0;padding-left:18px;font-size:11px;line-height:1.45;">
+              <li>Center the map on your target city (or wait for GPS) and choose a radius below.</li>
+              <li>Tap <strong>Open Overpass Turbo (Auto-Run)</strong>, wait ~3–5s for results, then tap <strong>Export → download as GeoJSON</strong> <em>(not "Save")</em>.</li>
+              <li>Return here and tap <strong>Import Street File</strong> — GeoLattice compiles it into <code>GLT2</code> tiles and persists it on Freenet automatically.</li>
+            </ol>
+          </div>
 
           <div class="tierc-section">
             <div class="mono" style="margin-bottom:5px;color:#bae6fd;font-weight:600;">1. Download Streets Here (Global — Overpass Turbo)</div>
             <div class="row" style="margin-bottom:5px;flex-wrap:wrap;gap:6px;">
-              <select id="tierc-direct-radius" title="Download radius around current map center" style="flex:0 0 auto;min-width:86px;font-size:11.5px;">
-                <option value="2">±2 km</option>
-                <option value="4" selected>±4 km</option>
-                <option value="6">±6 km</option>
-                <option value="8">±8 km</option>
+              <select id="tierc-direct-radius" title="Download radius and street detail level around current map center" style="flex:1 1 175px;min-width:0;font-size:11.5px;">
+                <option value="1.5" selected>±1.5 km — All streets</option>
+                <option value="4">±4 km — Main &amp; local arteries</option>
+                <option value="8">±8 km — Major arteries only</option>
               </select>
-              <a id="btn-tierc-turbo-open" class="tierc-download-link" href="#" target="_blank" rel="noopener noreferrer" style="flex:1 1 200px;min-width:0;">🗺 Open Overpass Turbo (Auto-Run)</a>
+              <a id="btn-tierc-turbo-open" class="tierc-download-link" href="#" target="_blank" rel="noopener noreferrer" style="flex:1 1 190px;min-width:0;">🗺 Open Overpass Turbo (Auto-Run)</a>
             </div>
-            <div id="tierc-direct-hint" class="mono" style="font-size:10.5px;color:var(--muted);">Opens <code>overpass-turbo.eu</code> pre-filled &amp; auto-running for your current map center (avoids <code>overpass-api.de</code> 406 Referer block). Tap <strong>Export → GeoJSON</strong> (or raw OSM), then import below.</div>
+            <div id="tierc-direct-hint" class="mono" style="font-size:10.5px;color:#e2e8f0;margin-bottom:3px;">Centering on current map viewport…</div>
+            <div id="tierc-radius-info" class="mono" style="font-size:10.5px;color:var(--muted);line-height:1.4;">Includes ALL streets (motorways down to residential), parks, water, rail/metro &amp; stations (~0.5–3 MB even in dense megacities).</div>
           </div>
 
           <div class="tierc-section">
             <div class="mono" style="margin-bottom:4px;color:#bae6fd;font-weight:600;">2. Import Street File (Scenario B — Auto-Saved)</div>
             <div class="row" style="margin-bottom:4px;">
               <input type="file" id="tierc-file-input" style="display:none;" />
-              <button type="button" id="btn-tierc-import-file" class="primary" style="flex:1;">📂 Import File (.geojson / .osm / .xml / .json / .glpack)</button>
+              <button type="button" id="btn-tierc-import-file" class="primary" style="flex:1;">📂 Import Street File (.geojson / .osm / .glpack)</button>
             </div>
             <div class="mono" style="font-size:10.5px;color:var(--muted);">Accepts Overpass Turbo exports (<code>export.geojson</code> / <code>.osm</code>), direct XML (<code>interpreter</code>), native <code>.glpack</code>, or OSM <code>.json</code>. Auto-tiled into &lt;= 384 KiB <code>GLT2</code> chunks.</div>
           </div>

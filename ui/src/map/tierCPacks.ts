@@ -690,15 +690,61 @@ function computeOverpassBbox(lat: number, lon: number, radiusKm: number): {
   };
 }
 
-function buildOverpassQueryBody(bbox: { south: number; west: number; north: number; east: number }, format: "json" | "xml"): string {
+export function describeTierCRadiusDetail(radiusKm: number): string {
+  if (radiusKm <= 2) {
+    return "Includes ALL streets (motorways down to residential), parks, water, rail/metro & stations (~0.5–3 MB even in dense megacities).";
+  }
+  if (radiusKm <= 5) {
+    return "Includes main, secondary & tertiary roads, parks, rivers & transit (omits residential side streets to stay fast on phones).";
+  }
+  return "Includes major arteries only (motorway, trunk, primary, secondary), metro/tram, rivers & stations (keeps 256 km² megacities under ~5 MB). Tip: combine with ±1.5 km packs for full neighborhood streets.";
+}
+
+function buildOverpassQueryBody(
+  bbox: { south: number; west: number; north: number; east: number },
+  format: "json" | "xml",
+  radiusKm = 1.5
+): string {
   const b = `${bbox.south},${bbox.west},${bbox.north},${bbox.east}`;
+  // Scale road & feature hierarchy by radius so Overpass Turbo stays fast & freeze-free
+  // on mobile browsers ANYWHERE on Earth (from rural towns to London / Tokyo / NYC):
+  //   <= 2 km : full neighborhood (motorway..tertiary + residential/unclassified + parks + water + rail/transit)
+  //   <= 5 km : city center (motorway..tertiary + parks + rivers + rail/transit; no residential)
+  //   >  5 km : metro corridors (motorway..secondary + metro/tram + rivers + stations; no tertiary/parks/ponds/rail yards)
+  if (radiusKm > 5) {
+    const hwMajor = "^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link)$";
+    return (
+      `[out:${format}][timeout:60];(` +
+      `way["highway"~"${hwMajor}"](${b});` +
+      `way["railway"~"^(subway|light_rail|tram)$"](${b});` +
+      `way["waterway"~"^(river|canal)$"](${b});` +
+      `node["railway"~"^(station|halt)$"](${b});` +
+      `node["public_transport"="station"](${b});` +
+      `);out tags geom qt;`
+    );
+  }
+  if (radiusKm > 2) {
+    const hwCity = "^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link)$";
+    return (
+      `[out:${format}][timeout:60];(` +
+      `way["highway"~"${hwCity}"](${b});` +
+      `way["railway"~"^(rail|subway|light_rail|tram)$"](${b});` +
+      `way["waterway"~"^(river|canal)$"](${b});` +
+      `way["leisure"="park"](${b});` +
+      `node["railway"~"^(station|halt)$"](${b});` +
+      `node["public_transport"="station"](${b});` +
+      `);out tags geom qt;`
+    );
+  }
+  const hwFull =
+    "^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|residential|unclassified)$";
   return (
     `[out:${format}][timeout:60];(` +
-    `way["highway"~"^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|residential|unclassified|living_street|pedestrian|cycleway)$"](${b});` +
+    `way["highway"~"${hwFull}"](${b});` +
     `way["railway"~"^(rail|subway|light_rail|tram)$"](${b});` +
     `way["waterway"~"^(river|canal)$"](${b});` +
     `way["natural"="water"](${b});` +
-    `way["leisure"~"^(park|garden)$"](${b});` +
+    `way["leisure"="park"](${b});` +
     `node["railway"~"^(station|halt)$"](${b});` +
     `node["public_transport"="station"](${b});` +
     `);out tags geom qt;`
@@ -710,7 +756,7 @@ function buildOverpassQueryBody(bbox: { south: number; west: number; north: numb
  * centered on the map viewport, and set to auto-run (`&R`).
  * Why: `overpass-api.de`'s nginx rejects direct browser requests lacking a valid `Referer` header
  * with HTTP 406 (which affects Freenet's opaque `origin: "null"` sandbox). Opening Overpass Turbo
- * lets it submit the query with its own HTTPS `Referer`, then the user taps Export -> GeoJSON.
+ * lets it submit the query with its own HTTPS `Referer`, then the user taps Export -> download as GeoJSON.
  * Zero-CDN invariant: scheme is assembled dynamically and NO request is sent unless clicked.
  */
 export function buildOverpassTurboUrl(opts: {
@@ -719,7 +765,7 @@ export function buildOverpassTurboUrl(opts: {
   radiusKm: number;
 }): { url: string; bbox: { south: number; west: number; north: number; east: number } } {
   const bbox = computeOverpassBbox(opts.lat, opts.lon, opts.radiusKm);
-  const query = buildOverpassQueryBody(bbox, "json");
+  const query = buildOverpassQueryBody(bbox, "json", opts.radiusKm);
   const zoom = opts.radiusKm <= 2 ? 14 : opts.radiusKm <= 5 ? 13 : 12;
   const proto = ["ht", "tps://"].join("");
   const center = `${opts.lat.toFixed(4)};${opts.lon.toFixed(4)};${zoom}`;
@@ -738,7 +784,7 @@ export function buildDirectOverpassXmlUrl(opts: {
   mirrorId?: string;
 }): { url: string; mirror: TierCOverpassMirror; bbox: { south: number; west: number; north: number; east: number } } {
   const bbox = computeOverpassBbox(opts.lat, opts.lon, opts.radiusKm);
-  const query = buildOverpassQueryBody(bbox, "xml");
+  const query = buildOverpassQueryBody(bbox, "xml", opts.radiusKm);
   const mirror =
     TIER_C_OVERPASS_MIRRORS.find((m) => m.id === opts.mirrorId) ?? TIER_C_OVERPASS_MIRRORS[0];
   const proto = ["ht", "tps://"].join("");

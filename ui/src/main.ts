@@ -46,6 +46,7 @@ import { buildStandalonePackBuilderHtml } from "./map/tierCBuilderHtml";
 import {
   buildDirectOverpassXmlUrl,
   buildOverpassTurboUrl,
+  describeTierCRadiusDetail,
   parseTierCImportFile,
   PersistedTierCPackRef,
   TierCPackManager,
@@ -2885,10 +2886,11 @@ async function bootstrap(): Promise<void> {
   const tierCTurboLinkEl = document.getElementById("btn-tierc-turbo-open") as HTMLAnchorElement | null;
   const tierCDirectLinkEl = document.getElementById("btn-tierc-direct-download") as HTMLAnchorElement | null;
   const tierCDirectHintEl = document.getElementById("tierc-direct-hint") as HTMLElement | null;
+  const tierCRadiusInfoEl = document.getElementById("tierc-radius-info") as HTMLElement | null;
 
   function refreshTierCDirectDownloadLink(): void {
     const vp = map.getViewport();
-    const radiusKm = Number(tierCDirectRadiusEl?.value || "4") || 4;
+    const radiusKm = Number(tierCDirectRadiusEl?.value || "1.5") || 1.5;
     const mirrorId = tierCDirectMirrorEl?.value || "private-coffee";
     const nearestCity = findNearestPlaceName(
       vp.centerLat,
@@ -2914,7 +2916,10 @@ async function bootstrap(): Promise<void> {
       tierCDirectLinkEl.href = built.url;
     }
     if (tierCDirectHintEl) {
-      tierCDirectHintEl.textContent = `Center: ${nearestCity} (${vp.centerLat.toFixed(4)}, ${vp.centerLon.toFixed(4)}) · ±${radiusKm} km — opens Overpass Turbo & runs automatically (global, avoids 406). Tap Export → GeoJSON (or raw OSM), then Import below.`;
+      tierCDirectHintEl.textContent = `Target area: ${nearestCity} (${vp.centerLat.toFixed(4)}, ${vp.centerLon.toFixed(4)}) · ±${radiusKm} km`;
+    }
+    if (tierCRadiusInfoEl) {
+      tierCRadiusInfoEl.textContent = describeTierCRadiusDetail(radiusKm);
     }
   }
 
@@ -4149,6 +4154,9 @@ async function bootstrap(): Promise<void> {
     gpsOutput.textContent = `${gpsState.watching ? "Live follow" : "Centered"} @ ${reading.rounded.lat}, ${reading.rounded.lon} (${reading.coarseCellLabel}, r≈${reading.radiusMeters}m${accNote}, z${spec.recommendedZoom})`;
     renderGpsPermBadge("granted");
     syncGpsModalUi();
+    if (tierCModal && tierCModal.style.display === "flex") {
+      refreshTierCDirectDownloadLink();
+    }
     if (opts.persistChange) {
       persistGpsPrefsNow();
     }

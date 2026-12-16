@@ -12,6 +12,7 @@ import {
   convertGeoJsonToGlPack,
   convertOsmXmlToGlPack,
   convertOverpassJsonToGlPack,
+  describeTierCRadiusDetail,
   encodeGlVectorTile,
   exportGlPackFile,
   parseTierCImportFile,
@@ -281,12 +282,32 @@ describe("Build #60 — Tier C City Street Packs (Scenario A + B) & Freenet v0.2
     const turbo = buildOverpassTurboUrl({
       lat: -25.2867,
       lon: -57.647,
-      radiusKm: 4,
+      radiusKm: 1.5,
     });
     expect(turbo.url).toContain("overpass-turbo.eu/?Q=");
     expect(turbo.url).toContain("&R");
-    expect(decodeURIComponent(turbo.url)).toContain("[out:json][timeout:60];");
-    expect(decodeURIComponent(turbo.url)).toContain("-25.2867;-57.6470;13");
+    const decodedTurbo = decodeURIComponent(turbo.url);
+    expect(decodedTurbo).toContain("[out:json][timeout:60];");
+    expect(decodedTurbo).toContain("-25.2867;-57.6470;14");
+    expect(decodedTurbo).toContain('["leisure"="park"]');
+    expect(decodedTurbo).not.toContain("garden");
+    expect(decodedTurbo).toContain("residential");
+
+    // Medium radius (4 km) drops residential while keeping tertiary & parks
+    const turboMid = decodeURIComponent(buildOverpassTurboUrl({ lat: 51.5074, lon: -0.1278, radiusKm: 4 }).url);
+    expect(turboMid).toContain("tertiary");
+    expect(turboMid).not.toContain("residential");
+
+    // Large radius (8 km) switches to major arteries only (no tertiary/residential/parks/ponds) for megacity safety
+    const turboLarge = decodeURIComponent(buildOverpassTurboUrl({ lat: 51.5074, lon: -0.1278, radiusKm: 8 }).url);
+    expect(turboLarge).toContain("primary");
+    expect(turboLarge).toContain("secondary");
+    expect(turboLarge).not.toContain("tertiary");
+    expect(turboLarge).not.toContain("residential");
+    expect(turboLarge).not.toContain('["leisure"="park"]');
+    expect(describeTierCRadiusDetail(1.5)).toContain("ALL streets");
+    expect(describeTierCRadiusDetail(4)).toContain("tertiary");
+    expect(describeTierCRadiusDetail(8)).toContain("major arteries");
 
     const built = buildDirectOverpassXmlUrl({
       lat: -25.2867,
