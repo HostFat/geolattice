@@ -88,6 +88,24 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
         </div>
       </div>
 
+      <!-- IN-APP CONFIRM / RENAME DIALOG (WORKS RELIABLY INSIDE FREENET SANDBOX IFRAME) -->
+      <div id="app-dialog-modal" class="modal-backdrop" style="z-index:95;">
+        <div class="card modal-card" style="max-width:390px;">
+          <div class="row" style="margin-bottom:6px;">
+            <h3 id="app-dialog-title" style="margin:0;">Confirm</h3>
+            <button type="button" id="btn-app-dialog-cancel-x">✕</button>
+          </div>
+          <p id="app-dialog-message" class="muted" style="margin:0 0 8px 0;font-size:12.5px;line-height:1.45;color:#e2e8f0;"></p>
+          <div id="app-dialog-input-row" class="row" style="display:none;margin-bottom:8px;">
+            <input type="text" id="app-dialog-input" style="flex:1;font-size:12.5px;" />
+          </div>
+          <div class="row" style="margin-bottom:0;justify-content:flex-end;gap:6px;">
+            <button type="button" id="btn-app-dialog-cancel">Cancel</button>
+            <button type="button" id="btn-app-dialog-ok" class="primary">OK</button>
+          </div>
+        </div>
+      </div>
+
       <!-- FLOATING MAP CONTEXT MENU (LONG-PRESS MOBILE / RIGHT-CLICK DESKTOP) -->
       <div id="map-context-menu" class="map-context-menu" style="display:none;" role="menu">
         <div id="map-context-coords" class="mono map-context-coords"></div>

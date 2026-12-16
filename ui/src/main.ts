@@ -1062,6 +1062,7 @@ async function bootstrap(): Promise<void> {
     if (tierCEl && tierCEl.style.display === "flex") tierCEl.style.display = "none";
     const qpEl = document.getElementById("quick-pin-modal");
     if (qpEl && qpEl.style.display === "flex") qpEl.style.display = "none";
+    if (appDialogModalEl && appDialogModalEl.style.display === "flex") closeAppDialog(null);
     const ctxEl = document.getElementById("map-context-menu");
     if (ctxEl && ctxEl.style.display !== "none") ctxEl.style.display = "none";
     if (measureActive) setMeasureMode(false);
@@ -1632,12 +1633,13 @@ async function bootstrap(): Promise<void> {
         openEditLocalFeatureModal(pt);
       });
       inspector.querySelector("#btn-point-delete-local")?.addEventListener("click", async () => {
-        if (
-          typeof window !== "undefined" &&
-          !window.confirm(`Delete local ${pt.geometry.kind} "${pt.bodyText.slice(0, 48)}"?`)
-        ) {
-          return;
-        }
+        const confirmed = await openAppConfirm({
+          title: "Delete Local Feature",
+          message: `Delete local ${pt.geometry.kind} "${pt.bodyText.slice(0, 60)}" from "${layer.name}"?`,
+          confirmLabel: "🗑 Delete",
+          danger: true,
+        });
+        if (!confirmed) return;
         const idx = layer.points.findIndex((p) => p.pointId === pt.pointId);
         if (idx >= 0) {
           layer.points.splice(idx, 1);
@@ -2417,6 +2419,9 @@ async function bootstrap(): Promise<void> {
       successionListEl.innerHTML = "";
       scorePill.textContent = "S: —";
       powPill.textContent = "Genesis: —";
+      renderComposerTargetBanner(undefined);
+      if (layerPackBannerEl) layerPackBannerEl.style.display = "none";
+      if (nearbyFeedListEl) nearbyFeedListEl.innerHTML = `<div class="muted" style="padding:4px;">No active layer.</div>`;
       return;
     }
     ensureLayerGovDefaults(layer, cutoffTs);
@@ -3392,19 +3397,102 @@ async function bootstrap(): Promise<void> {
     return Boolean(layer && !layer.freenetLayerContractId && !DEFAULT_DEMO_LAYER_IDS.has(layer.layerId));
   }
 
+  const appDialogModalEl = document.getElementById("app-dialog-modal") as HTMLElement | null;
+  const appDialogTitleEl = document.getElementById("app-dialog-title") as HTMLElement | null;
+  const appDialogMessageEl = document.getElementById("app-dialog-message") as HTMLElement | null;
+  const appDialogInputRowEl = document.getElementById("app-dialog-input-row") as HTMLElement | null;
+  const appDialogInputEl = document.getElementById("app-dialog-input") as HTMLInputElement | null;
+  const btnAppDialogOk = document.getElementById("btn-app-dialog-ok") as HTMLButtonElement | null;
+  const btnAppDialogCancel = document.getElementById("btn-app-dialog-cancel") as HTMLButtonElement | null;
+  const btnAppDialogCancelX = document.getElementById("btn-app-dialog-cancel-x") as HTMLButtonElement | null;
+  let activeDialogResolve: ((val: string | boolean | null) => void) | null = null;
+
+  function closeAppDialog(result: string | boolean | null): void {
+    if (appDialogModalEl) appDialogModalEl.style.display = "none";
+    const fn = activeDialogResolve;
+    activeDialogResolve = null;
+    fn?.(result);
+  }
+
+  btnAppDialogCancel?.addEventListener("click", () => closeAppDialog(null));
+  btnAppDialogCancelX?.addEventListener("click", () => closeAppDialog(null));
+  appDialogModalEl?.addEventListener("click", (ev) => {
+    if (ev.target === appDialogModalEl) closeAppDialog(null);
+  });
+  btnAppDialogOk?.addEventListener("click", () => {
+    const isPrompt = appDialogInputRowEl?.style.display !== "none";
+    closeAppDialog(isPrompt ? (appDialogInputEl?.value ?? "") : true);
+  });
+  appDialogInputEl?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      closeAppDialog(appDialogInputEl.value);
+    }
+  });
+
+  function openAppConfirm(opts: {
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    danger?: boolean;
+  }): Promise<boolean> {
+    if (!appDialogModalEl || !appDialogTitleEl || !appDialogMessageEl || !btnAppDialogOk) {
+      return Promise.resolve(true);
+    }
+    if (activeDialogResolve) closeAppDialog(null);
+    appDialogTitleEl.textContent = opts.title;
+    appDialogMessageEl.textContent = opts.message;
+    if (appDialogInputRowEl) appDialogInputRowEl.style.display = "none";
+    btnAppDialogOk.textContent = opts.confirmLabel ?? "Confirm";
+    btnAppDialogOk.className = opts.danger ? "" : "primary";
+    btnAppDialogOk.style.borderColor = opts.danger ? "rgba(251,113,133,0.7)" : "";
+    btnAppDialogOk.style.background = opts.danger ? "rgba(190,18,60,0.85)" : "";
+    btnAppDialogOk.style.color = opts.danger ? "#fff1f2" : "";
+    appDialogModalEl.style.display = "flex";
+    return new Promise((resolve) => {
+      activeDialogResolve = (v) => resolve(v === true);
+    });
+  }
+
+  function openAppPrompt(opts: {
+    title: string;
+    message: string;
+    initialValue: string;
+    confirmLabel?: string;
+  }): Promise<string | null> {
+    if (!appDialogModalEl || !appDialogTitleEl || !appDialogMessageEl || !appDialogInputEl || !btnAppDialogOk) {
+      return Promise.resolve(null);
+    }
+    if (activeDialogResolve) closeAppDialog(null);
+    appDialogTitleEl.textContent = opts.title;
+    appDialogMessageEl.textContent = opts.message;
+    if (appDialogInputRowEl) appDialogInputRowEl.style.display = "flex";
+    appDialogInputEl.value = opts.initialValue;
+    btnAppDialogOk.textContent = opts.confirmLabel ?? "Save";
+    btnAppDialogOk.className = "primary";
+    btnAppDialogOk.style.borderColor = "";
+    btnAppDialogOk.style.background = "";
+    btnAppDialogOk.style.color = "";
+    appDialogModalEl.style.display = "flex";
+    appDialogInputEl.focus();
+    appDialogInputEl.select();
+    return new Promise((resolve) => {
+      activeDialogResolve = (v) => resolve(typeof v === "string" ? v : null);
+    });
+  }
+
   async function deleteLocalDraftLayerById(layerId: string): Promise<void> {
     const idx = layers.findIndex((l) => l.layerId === layerId);
     if (idx < 0) return;
     const target = layers[idx];
     if (!isUnpublishedUserDraft(target)) return;
-    if (
-      typeof window !== "undefined" &&
-      !window.confirm(
-        `Permanently delete local draft "${target.name}" and its ${target.points.length} local feature(s)?`
-      )
-    ) {
-      return;
-    }
+    const ok = await openAppConfirm({
+      title: "Delete Local Draft",
+      message: `Permanently delete local draft "${target.name}" and its ${target.points.length} local feature(s)? This cannot be undone.`,
+      confirmLabel: "🗑 Delete Draft",
+      danger: true,
+    });
+    if (!ok) return;
     const deletedName = target.name;
     layers.splice(idx, 1);
     hiddenLayerIds.delete(layerId);
@@ -3427,8 +3515,12 @@ async function bootstrap(): Promise<void> {
   async function renameLocalDraftLayerById(layerId: string): Promise<void> {
     const target = layers.find((l) => l.layerId === layerId);
     if (!target || !isUnpublishedUserDraft(target)) return;
-    if (typeof window === "undefined") return;
-    const nextName = window.prompt("Rename local draft layer:", target.name);
+    const nextName = await openAppPrompt({
+      title: "Rename Local Draft",
+      message: "Choose a new name for this local draft layer:",
+      initialValue: target.name,
+      confirmLabel: "Rename",
+    });
     if (!nextName || !nextName.trim() || nextName.trim() === target.name) return;
     target.name = nextName.trim().slice(0, 100);
     await persistWorkspace();
