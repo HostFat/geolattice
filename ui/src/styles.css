@@ -728,6 +728,87 @@ button.danger-btn:hover {
   color: #fde68a;
 }
 
+.zoom-controls button.lang-hud-btn {
+  display: none;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.lang-pill-btn {
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.lang-modal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 62dvh;
+  overflow-y: auto;
+}
+
+.lang-option-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: rgba(15, 23, 42, 0.55);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.lang-option-btn:hover {
+  background: rgba(30, 41, 59, 0.85);
+  border-color: rgba(148, 163, 184, 0.35);
+}
+
+.lang-option-btn.active {
+  border-color: rgba(52, 211, 153, 0.72);
+  background: rgba(16, 185, 129, 0.14);
+  font-weight: 700;
+}
+
+.lang-option-btn .lang-code {
+  font-size: 11px;
+  color: var(--muted);
+  direction: ltr;
+}
+
+/* RTL layout safety for Arabic & Persian: keep map HUD & swipe drawer anchors physically stable while flowing readable cards/modals RTL */
+html[dir="rtl"] .shell,
+html[dir="rtl"] .left-overlay,
+html[dir="rtl"] .topbar,
+html[dir="rtl"] .map-controls-row,
+html[dir="rtl"] .zoom-controls,
+html[dir="rtl"] .panel-edge-tab,
+html[dir="rtl"] .sidebar,
+html[dir="rtl"] .timemachine {
+  direction: ltr;
+}
+
+html[dir="rtl"] .sidebar .card,
+html[dir="rtl"] .modal-card,
+html[dir="rtl"] .map-context-menu,
+html[dir="rtl"] .local-draft-banner,
+html[dir="rtl"] .le-list,
+html[dir="rtl"] .tierc-modal-body {
+  direction: rtl;
+  text-align: right;
+}
+
+html[dir="rtl"] input[type="number"],
+html[dir="rtl"] .mono {
+  unicode-bidi: plaintext;
+}
+
 .node-status-btn {
   cursor: pointer;
 }
@@ -1228,6 +1309,11 @@ details.collapsible-section[open] > summary {
     width: 38px;
     height: 38px;
     font-size: 16px;
+  }
+
+  .zoom-controls button.lang-hud-btn {
+    display: inline-flex;
+    font-size: 11px;
   }
 
   /* Transform desktop sidebar into a slide-in right-edge mobile drawer (drag left->right to close) */

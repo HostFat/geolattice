@@ -16,6 +16,7 @@ import {
   PowSignalEvaluation,
   sanitizeContentRating,
 } from "../governance/zeroCreator";
+import { t as tr } from "../i18n";
 import { isLayerFavorite } from "../state/workspaceHelper";
 import { CivicLayer, ContentRating, Coord, ExplorerGovernancePrefs, inferLayerTopic, LayerTopic } from "../types/model";
 
@@ -604,12 +605,12 @@ export function createLayerExplorer(opts: {
 
     // Update tab badges
     const tabLabels: Record<ExplorerTab, string> = {
-      area: `In Area (${result.tabCounts.area})`,
-      subscribed: `Favorites ★ (${result.tabCounts.subscribed})`,
-      global: `Global (${result.tabCounts.global})`,
-      network: `Network (${result.tabCounts.network})`,
-      samples: `Samples (${result.tabCounts.samples})`,
-      hidden: `Hidden (${result.tabCounts.hidden})`,
+      area: `${tr("le.tab_area")} (${result.tabCounts.area})`,
+      subscribed: `${tr("le.tab_favorites")} (${result.tabCounts.subscribed})`,
+      global: `${tr("le.tab_global")} (${result.tabCounts.global})`,
+      network: `${tr("le.tab_network")} (${result.tabCounts.network})`,
+      samples: `${tr("le.tab_samples")} (${result.tabCounts.samples})`,
+      hidden: `${tr("le.tab_hidden")} (${result.tabCounts.hidden})`,
     };
     tabsEl.querySelectorAll<HTMLButtonElement>("button[data-le-tab]").forEach((btn) => {
       const t = btn.dataset.leTab as ExplorerTab;

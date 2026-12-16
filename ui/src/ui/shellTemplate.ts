@@ -5,6 +5,7 @@
  */
 
 import { GPS_ROUNDING_SPECS } from "../geo/gps";
+import { SUPPORTED_LOCALES } from "../i18n";
 import { LAYER_TOPICS, PROVENANCE_LABELS, VOCAB_LABELS } from "../types/model";
 import { helpIconHtml } from "./helpPopovers";
 
@@ -26,6 +27,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
           </button>
           <button type="button" id="node-status" class="pill hide-mobile node-status-btn" title="Freenet node status — click to reconnect">Node: checking…</button>
           <button id="btn-about-open" class="pill hide-mobile" style="cursor:pointer;">About</button>
+          <button type="button" id="btn-lang-open" class="pill hide-mobile lang-pill-btn" title="Language">🌐 EN</button>
         </div>
 
         <div class="map-controls-row">
@@ -37,6 +39,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <button type="button" id="btn-gps-open" title="Opt-in GPS Privacy (disabled by default)">⌖</button>
             <button type="button" id="btn-toggle-hd-map" class="hd-btn hd-active" aria-pressed="true" title="HD Basemap Tiles from Freenet (10m roads, rail, urban areas, airports, 71k towns at z >= 6.5) — click to toggle">HD</button>
             <button type="button" id="btn-tierc-open" class="hd-btn" aria-label="City Street Packs" title="City Street Packs (Tier C — urban streets, names & transit from local .glpack / OSM or Freenet)"><svg class="hud-icon-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18"/><path d="M5 20V9l4-2v13"/><path d="M9 20V4h6v16"/><path d="M15 20v-8h4v8"/><path d="M11 8h2M11 12h2M11 16h2"/></svg></button>
+            <button type="button" id="btn-lang-mobile" class="hd-btn lang-hud-btn" aria-label="Language" title="Language">EN</button>
           </div>
           <div class="map-hud-stack">
             <div id="local-draft-banner" class="local-draft-banner" style="display:none;" role="status" title="Saved on this device only — may be lost until you publish to Freenet">
@@ -84,6 +87,22 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
         </div>
       </div>
 
+      <!-- LANGUAGE PICKER MODAL (ALL 14 FORA LANGUAGES + RTL SUPPORT) -->
+      <div id="lang-modal" class="modal-backdrop" style="z-index:96;">
+        <div class="card modal-card" style="max-width:340px;">
+          <div class="row" style="margin-bottom:8px;">
+            <h3 id="lang-modal-title" style="margin:0;">Language</h3>
+            <button type="button" id="btn-lang-close">Close ✕</button>
+          </div>
+          <div id="lang-modal-list" class="lang-modal-list" role="listbox" aria-label="Language">
+            ${SUPPORTED_LOCALES.map(
+              (loc) =>
+                `<button type="button" class="lang-option-btn${loc.code === "en" ? " active" : ""}" data-lang-code="${loc.code}" aria-pressed="${loc.code === "en" ? "true" : "false"}"><span class="lang-native" dir="${loc.dir}">${loc.nativeName}</span><span class="lang-code mono">${loc.code}</span></button>`
+            ).join("")}
+          </div>
+        </div>
+      </div>
+
       <!-- IN-APP CONFIRM / RENAME DIALOG (WORKS RELIABLY INSIDE FREENET SANDBOX IFRAME) -->
       <div id="app-dialog-modal" class="modal-backdrop" style="z-index:95;">
         <div class="card modal-card" style="max-width:430px;">
@@ -126,7 +145,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <select id="qp-target-select" style="flex:1;font-size:11.5px;" title="Choose which map layer receives this feature"></select>
           </div>
           <div id="qp-new-layer-fields" class="qp-new-layer-box" style="display:none;">
-            <div class="mono" style="font-size:10.5px;color:#bae6fd;margin-bottom:4px;">New layer visibility &amp; name:</div>
+            <div class="mono" data-i18n="qp.new_layer_vis" style="font-size:10.5px;color:#bae6fd;margin-bottom:4px;">New layer visibility &amp; name:</div>
             <div class="mode-toggle-bar" id="qp-publish-mode-bar" role="radiogroup" aria-label="Publish mode">
               <button type="button" data-qp-mode="public" class="active">🌐 Public on Freenet</button>
               <button type="button" data-qp-mode="local">📝 Local Draft only</button>
@@ -184,7 +203,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <button type="button" id="btn-qp-open-full" title="Open full composer in sidebar (DAG, PQ-EXIF, audio/video)">More options…</button>
             <button type="button" id="btn-qp-publish" class="primary" style="flex:1;">Publish</button>
           </div>
-          <div id="qp-status" class="mono" style="margin-top:4px;">EXIF/GPS metadata is stripped locally before upload.</div>
+          <div id="qp-status" class="mono" data-i18n="qp.exif_note" style="margin-top:4px;">EXIF/GPS metadata is stripped locally before upload.</div>
         </div>
       </div>
 
@@ -193,19 +212,19 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
         <div class="card modal-card" style="max-width:420px;">
           <div class="row" style="margin-bottom:6px;">
             <div style="display:flex;align-items:center;gap:6px;">
-              <h3 style="margin:0;">GPS Privacy (Opt-In)</h3>
+              <h3 data-i18n="gps.title" style="margin:0;">GPS Privacy (Opt-In)</h3>
               ${helpIconHtml("gps-privacy")}
             </div>
             <button type="button" id="btn-gps-close">Close ✕</button>
           </div>
-          <p class="muted" style="margin:0 0 8px 0;">
-            GPS is <strong>disabled by default</strong>. Choose your privacy precision below before allowing Freenet &amp; your browser to read your location — coordinates are rounded locally before centering the map or filling any form.
+          <p class="muted" data-i18n="gps.intro" style="margin:0 0 8px 0;">
+            GPS is disabled by default. Choose your privacy precision below before allowing your browser to read your location — coordinates are rounded locally first.
           </p>
           <div class="row" style="margin-bottom:6px;">
             <span id="gps-perm-status" class="pill idle" style="font-size:11px;">Permission: checking…</span>
           </div>
           <div class="row">
-            <label for="gps-mode" class="mono" style="white-space:nowrap;">Precision:</label>
+            <label for="gps-mode" class="mono" data-i18n="gps.precision" style="white-space:nowrap;">Precision:</label>
             <select id="gps-mode" style="flex:1;">
               <option value="district_11km">${GPS_ROUNDING_SPECS.district_11km.label}</option>
               <option value="neighborhood_1km" selected>${GPS_ROUNDING_SPECS.neighborhood_1km.label}</option>
@@ -215,7 +234,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
           </div>
           <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;margin-top:6px;">
             <input type="checkbox" id="gps-live-watch" />
-            <span>Live follow (keep tracking movement with rounded precision)</span>
+            <span data-i18n="gps.live_follow">Live follow (keep tracking movement with rounded precision)</span>
           </label>
           <div class="row" style="margin-top:8px;">
             <button type="button" id="btn-gps-disable" style="display:none;">Turn Off GPS</button>
@@ -237,32 +256,32 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
           </div>
           <div id="share-target-summary" class="mono" style="margin-bottom:6px;color:#bae6fd;"></div>
           <div id="share-unpublished-warn" class="denylist-box soft" style="display:none;margin-bottom:8px;">
-            <div><strong>Local-only layer:</strong> publish this layer to Freenet first so other users can open this link.</div>
+            <div data-i18n="share.local_warn">Local-only layer: publish this layer to Freenet first so other users can open this link.</div>
             <button type="button" id="btn-share-publish-now" class="primary" style="margin-top:5px;">Publish Layer (PUT) Now</button>
           </div>
           <div class="row" style="flex-wrap:wrap;gap:8px;margin-bottom:6px;">
             <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
               <input type="checkbox" id="share-opt-view" checked />
-              Include exact zoom/view
+              <span data-i18n="share.opt_view">Include exact zoom/view</span>
             </label>
             <label style="display:flex;align-items:center;gap:5px;font-size:11px;">
               <input type="checkbox" id="share-opt-tm" />
-              Lock Time Machine date
+              <span data-i18n="share.opt_tm">Lock Time Machine date</span>
             </label>
             <label id="share-opt-pack-wrap" style="display:none;align-items:center;gap:5px;font-size:11px;color:#86efac;">
               <input type="checkbox" id="share-opt-pack" checked />
-              <span id="share-opt-pack-label">Bundle City Street Pack</span>
+              <span id="share-opt-pack-label" data-i18n="share.opt_pack">Bundle City Street Pack</span>
             </label>
           </div>
           <div id="share-freenet-row" style="margin-bottom:6px;">
-            <div class="mono" style="margin-bottom:2px;">Freenet Universal Link (recommended for chat / mobile):</div>
+            <div class="mono" data-i18n="share.freenet_label" style="margin-bottom:2px;">Freenet Universal Link (recommended for chat / mobile):</div>
             <div class="row" style="margin-bottom:0;">
               <input type="text" id="share-url-freenet" readonly style="font-size:11px;" />
               <button type="button" id="btn-share-copy-freenet" class="primary">Copy</button>
             </div>
           </div>
           <div style="margin-bottom:6px;">
-            <div class="mono" style="margin-bottom:2px;">Local Node Link (127.0.0.1 / bookmarks):</div>
+            <div class="mono" data-i18n="share.local_label" style="margin-bottom:2px;">Local Node Link (127.0.0.1 / bookmarks):</div>
             <div class="row" style="margin-bottom:0;">
               <input type="text" id="share-url-local" readonly style="font-size:11px;" />
               <button type="button" id="btn-share-copy-local">Copy</button>
@@ -285,7 +304,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
         <div class="card modal-card layer-explorer-card">
           <div class="row" style="margin-bottom:8px;">
             <div style="display:flex;align-items:center;gap:6px;">
-              <h3 style="margin:0;">Layer Explorer</h3>
+              <h3 data-i18n="le.title" style="margin:0;">Layer Explorer</h3>
               ${helpIconHtml("layer-explorer")}
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
@@ -344,14 +363,14 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
       <div id="new-layer-modal" class="modal-backdrop">
         <div class="card modal-card" style="max-width:460px;">
           <div class="row">
-            <h3 style="margin:0;">Create New Map Layer</h3>
+            <h3 data-i18n="nl.title" style="margin:0;">Create New Map Layer</h3>
             <button id="btn-new-layer-close">Close ✕</button>
           </div>
           <div class="row">
             <input type="text" id="nl-name" placeholder="Map title (e.g. Asunción — Safe Cycling Routes)" />
           </div>
           <div class="row">
-            <label for="nl-topic" class="mono" style="white-space:nowrap;">Topic:</label>
+            <label for="nl-topic" class="mono" data-i18n="nl.topic" style="white-space:nowrap;">Topic:</label>
             <select id="nl-topic" style="flex:1;">
               ${LAYER_TOPICS.map((t) => `<option value="${t}" ${t === "Civic" ? "selected" : ""}>${t}</option>`).join("")}
             </select>
@@ -371,7 +390,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
           <div id="nl-mode-explain" class="mono" style="font-size:10.5px;color:#bae6fd;margin-bottom:6px;">
             Publishes immediately to Freenet P2P (shareable &amp; censorship-resistant).
           </div>
-          <div class="mono" style="font-size:10.5px;color:var(--muted);margin:4px 0 3px;">Map profile &amp; geographic scope (auto-filled from viewport)</div>
+          <div class="mono" data-i18n="nl.profile_label" style="font-size:10.5px;color:var(--muted);margin:4px 0 3px;">Map profile &amp; geographic scope (auto-filled from viewport)</div>
           <div class="row">
             <select id="nl-weight" style="flex:1;">
               <option value="Light" selected>Standard Map (Light — fast, ≤ 4 KiB pts, ≤ 512 KiB photos)</option>
@@ -388,16 +407,16 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             </select>
           </div>
           <div class="row">
-            <label class="mono" style="white-space:nowrap;">Area (km²):</label>
+            <label class="mono" data-i18n="nl.area_km2" style="white-space:nowrap;">Area (km²):</label>
             <input type="number" id="nl-area" value="25" min="1" max="510000000" style="width:120px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:4px 8px;" />
             <span id="nl-target-preview" class="pill">Genesis: —</span>
           </div>
           <label style="display:flex;align-items:center;gap:6px;font-size:11px;color:#a7f3d0;margin:4px 0;cursor:pointer;" title="Mines 22-bit genesis PoW (~10–15s) to reserve a slot in LdiAnnounceContract's Protected half, immune to low-PoW spam floods">
             <input type="checkbox" id="nl-protected-slot" />
-            🛡 Protected LDI Slot (22-bit PoW, ~10–15s — immune to spam eviction)
+            <span data-i18n="nl.protected_slot">🛡 Protected LDI Slot (22-bit PoW, ~10–15s — immune to spam eviction)</span>
           </label>
           <div class="row">
-            <label class="mono" style="white-space:nowrap;">Center:</label>
+            <label class="mono" data-i18n="nl.center" style="white-space:nowrap;">Center:</label>
             <input type="number" id="nl-lat" step="0.0001" value="51.5074" title="Center latitude" style="width:92px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:3px 6px;font-size:11px;" />
             <input type="number" id="nl-lon" step="0.0001" value="-0.1278" title="Center longitude" style="width:92px;background:#0f172a;color:var(--text);border:1px solid var(--panel-border);border-radius:6px;padding:3px 6px;font-size:11px;" />
             <span id="nl-center-preview" class="mono" style="font-size:10px;">(viewport)</span>
@@ -416,27 +435,27 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <h3 id="about-title" style="margin:0;">GeoLattice — Censorship-Resistant Maps on Freenet</h3>
             <button id="btn-about-close">Close ✕</button>
           </div>
-          <div class="denylist-box note" style="margin:8px 0;">
-            <strong>Censorship-Resistant on Freenet P2P:</strong> The app creator holds no global key and cannot touch your layer. A layer's owner can hide points via ModFilter or physically retire media, but cannot erase the layer — and you can always disable their filter or 1-click Fork the layer.
+          <div class="denylist-box note" data-i18n="about.banner" style="margin:8px 0;">
+            Censorship-Resistant on Freenet P2P: The app creator holds no global key and cannot touch your layer. A layer's owner can hide points via ModFilter or retire media, but cannot erase the layer — and you can always disable their filter or 1-click Fork.
           </div>
           <div style="font-size:12px;line-height:1.5;margin:6px 0;">
-            <strong>What you can add &amp; do:</strong>
+            <strong data-i18n="about.what_title">What you can add &amp; do:</strong>
             <ul class="about-list">
-              <li><strong>Quick Map Actions:</strong> <strong>Press &amp; hold</strong> (mobile) or <strong>right-click</strong> (desktop) anywhere on the map to drop a <strong>Quick Pin</strong>, start the geodesic distance/area <strong>Measure</strong> ruler, share exact coordinates, or open City Street Packs.</li>
-              <li><strong>Layers &amp; Geometries:</strong> Publish <strong>Points</strong>, directed/undirected <strong>Lines/Routes</strong>, and freeform <strong>Polygons</strong> (3–256 vertices) in <strong>Light</strong> (≤ 4 KiB points, ≤ 512 KiB media) or <strong>Heavy</strong> layers (≤ 64 KiB dossiers, revisions, audio transcripts, ≤ 24 MiB multi-chunk PDFs/audio/60s video).</li>
-              <li><strong>Verifiable Evidence &amp; Privacy:</strong> Automatic EXIF/GPS stripping before upload, built-in <strong>C2PA Content Credentials</strong> inspection, and opt-in post-quantum <strong>PQ-EXIF</strong> encryption (<code>ML-KEM-768 + X25519</code>).</li>
-              <li><strong>Time Machine, Temporal Diff &amp; 2-Click Cross-Join:</strong> Replay history, compare <em>before vs after</em> on pins &amp; layers, follow clickable <strong>DAG</strong> chains, and cross any two layers (<code>⊕ Cross</code>) to spot spatial overlaps.</li>
-              <li><strong>Community Verification &amp; Open Formats:</strong> Sign PoW votes (<code>Endorse</code>, <code>Countersign</code>, <code>Dispute</code>, <code>Defend/Deboost</code>), share Freenet links + offline QR codes, search places offline, and import/export <strong>GeoJSON</strong>, <strong>KML</strong> (Google My Maps / Google Earth) and <strong>GPX</strong> (OsmAnd / Organic Maps / Garmin).</li>
-              <li><strong>Sovereign Identity &amp; Custody:</strong> Back up or restore your Ed25519 key with <strong>24 BIP39 words</strong>, forget individual layers locally, rotate to a fresh identity, or run a full local wipe anytime.</li>
+              <li data-i18n="about.b1">Quick Map Actions: Press &amp; hold (mobile) or right-click (desktop) anywhere on the map to add a Pin/Line/Area, measure distances, share coordinates, or open City Street Packs.</li>
+              <li data-i18n="about.b2">Layers &amp; Geometries: Publish Points, Lines/Routes, and Polygons in Light (≤ 4 KiB points, ≤ 512 KiB media) or Heavy archive layers (≤ 64 KiB dossiers, revisions, transcripts, ≤ 24 MiB PDF/audio/video).</li>
+              <li data-i18n="about.b3">Verifiable Evidence &amp; Privacy: Automatic EXIF/GPS stripping before upload, built-in C2PA inspection, and opt-in post-quantum PQ-EXIF encryption (ML-KEM-768 + X25519).</li>
+              <li data-i18n="about.b4">Time Machine, Diff &amp; Cross-Join: Replay history, compare before vs after, follow clickable DAG chains, and cross any two layers to spot spatial overlaps.</li>
+              <li data-i18n="about.b5">Community Streets &amp; Open Formats: Auto-load P2P City Street tiles, cast PoW votes, share offline QR codes, and import/export GeoJSON, KML, and GPX.</li>
+              <li data-i18n="about.b6">Sovereign Identity &amp; Custody: Back up or restore your Ed25519 key with 24 BIP39 words, forget individual layers, rotate identity, or run a full local wipe anytime.</li>
             </ul>
           </div>
           <div class="row" style="margin:6px 0 8px 0;gap:6px;flex-wrap:wrap;justify-content:flex-start;">
-            <a class="tierc-download-link" style="flex:0 1 auto;padding:6px 10px;font-size:11.5px;" href="http://127.0.0.1:7509/v1/contract/web/AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/geolattice" target="_blank" rel="noopener noreferrer">🐝 Source on Hive (Freenet)</a>
+            <a class="tierc-download-link" data-i18n="about.hive_btn" style="flex:0 1 auto;padding:6px 10px;font-size:11.5px;" href="http://127.0.0.1:7509/v1/contract/web/AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/geolattice" target="_blank" rel="noopener noreferrer">🐝 Source on Hive (Freenet)</a>
             <span class="pill">🌐 geolattice.org</span>
             <span class="pill">github.com/HostFat/geolattice</span>
           </div>
           <details class="collapsible-section" style="margin-top:6px;">
-            <summary>Technical Details &amp; Backup Reminder</summary>
+            <summary data-i18n="about.tech_summary">Technical Details &amp; Backup Reminder</summary>
             <div class="mono" style="line-height:1.6;">
               Engine: Freenet P2P (<code>freenet-stdlib 0.12.3</code> / UI <code>0.12.4</code>, <code>freenet-migrate 0.8.0</code>) · BLAKE3-only PoW (<code>target_q8</code>) · Incremental <code>#[contract(update_validates)]</code><br/>
               Basemap (Zero-CDN): Tier A offline vector world (~4,500 cities) + Tier B on-demand Freenet HD tiles (highways, rail, urban areas, airports, ports &amp; ~71k municipalities) + Tier C modular city street packs (<code>.glpack</code> / IndexedDB / Freenet). Data: Natural Earth 10m (Public Domain / CC0), GeoNames cities5000 (CC-BY 4.0) &amp; OpenStreetMap contributors (ODbL).<br/>
@@ -455,36 +474,36 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
         <div class="card modal-card tierc-modal-card" style="max-width:540px;">
           <div class="tierc-modal-sticky-top">
             <div class="row" style="margin-bottom:0;">
-              <h3 style="margin:0;">🏙 City Street Packs (Tier C)</h3>
+              <h3 data-i18n="tierc.title" style="margin:0;">🏙 City Street Packs (Tier C)</h3>
               <button type="button" id="btn-tierc-close">Close ✕</button>
             </div>
             <div id="tierc-status" class="mono tierc-status-bar" role="status" aria-live="polite"></div>
           </div>
 
           <div class="tierc-modal-body">
-            <p class="muted" style="margin:0 0 8px 0;font-size:11.5px;">
-              Urban street names, parks, and transit stops (<code>z &gt;= 11</code>). Community street tiles auto-load from Freenet P2P when available; import &amp; contribute canonical cells for any city.
+            <p class="muted" data-i18n="tierc.intro" style="margin:0 0 8px 0;font-size:11.5px;">
+              Urban street names, parks, and transit stops (z &gt;= 11). Community street tiles auto-load from Freenet P2P when available; import &amp; contribute canonical cells for any city.
             </p>
 
             <div class="tierc-section" style="background:rgba(52,211,153,0.08);border-color:rgba(52,211,153,0.34);">
               <div class="row" style="margin-bottom:5px;align-items:center;gap:6px;">
-                <span class="mono" style="color:#6ee7b7;font-weight:600;">🌐 Community Street Lattice (P2P Auto-Load)</span>
+                <span class="mono" data-i18n="tierc.community_title" style="color:#6ee7b7;font-weight:600;">🌐 Community Street Lattice (P2P Auto-Load)</span>
                 <button type="button" id="btn-tierc-community-refresh" style="font-size:11px;padding:3px 8px;">↻ Refresh Here</button>
               </div>
               <label style="display:flex;align-items:center;gap:6px;font-size:11.5px;margin-bottom:5px;cursor:pointer;">
                 <input type="checkbox" id="tierc-community-auto" checked />
-                <span>Auto-load community street tiles on zoom (<code>z &gt;= 11</code>, synced with <code>HD</code>)</span>
+                <span data-i18n="tierc.auto_label">Auto-load community street tiles on zoom (z &gt;= 11, synced with HD)</span>
               </label>
               <div id="tierc-community-list" class="tierc-packs-list" style="max-height:175px;"></div>
             </div>
 
             <div class="tierc-section">
-              <div class="mono" style="margin-bottom:5px;color:#e2e8f0;font-weight:600;">Installed &amp; Subscribed City Packs</div>
+              <div class="mono" data-i18n="tierc.installed_title" style="margin-bottom:5px;color:#e2e8f0;font-weight:600;">Installed &amp; Subscribed City Packs</div>
               <div id="tierc-packs-list" class="tierc-packs-list"></div>
             </div>
 
             <div class="tierc-section">
-              <div class="mono" style="margin-bottom:5px;color:#bae6fd;font-weight:600;">1. Download Streets Here (Grid-Aligned — Overpass Turbo)</div>
+              <div class="mono" data-i18n="tierc.step1_title" style="margin-bottom:5px;color:#bae6fd;font-weight:600;">1. Download Streets Here (Grid-Aligned — Overpass Turbo)</div>
               <div class="row" style="margin-bottom:5px;flex-wrap:wrap;gap:6px;">
                 <select id="tierc-direct-radius" title="Canonical grid cell size and street detail level around current map center" style="flex:1 1 175px;min-width:0;font-size:11.5px;">
                   <option value="1.5" selected>~2 km (1× z14 cell) — All streets</option>
@@ -498,16 +517,16 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             </div>
 
             <div class="tierc-section">
-              <div class="mono" style="margin-bottom:4px;color:#bae6fd;font-weight:600;">2. Import Street File (Scenario B — Auto-Saved)</div>
+              <div class="mono" data-i18n="tierc.step2_title" style="margin-bottom:4px;color:#bae6fd;font-weight:600;">2. Import Street File (Scenario B — Auto-Saved)</div>
               <div class="row" style="margin-bottom:4px;">
                 <input type="file" id="tierc-file-input" style="display:none;" />
                 <button type="button" id="btn-tierc-import-file" class="primary" style="flex:1;">📂 Import Street File (.geojson / .osm / .glpack)</button>
               </div>
-              <div class="mono" style="font-size:10.5px;color:var(--muted);">Accepts Overpass Turbo exports (<code>export.geojson</code> / <code>.osm</code>), direct XML (<code>interpreter</code>), native <code>.glpack</code>, or OSM <code>.json</code>. Auto-tiled into &lt;= 384 KiB <code>GLT2</code> chunks.</div>
+              <div class="mono" data-i18n="tierc.import_hint" style="font-size:10.5px;color:var(--muted);">Accepts Overpass Turbo exports (.geojson / .osm), direct XML, native .glpack, or OSM .json. Auto-tiled into &lt;= 384 KiB GLT2 chunks.</div>
             </div>
 
             <div class="tierc-section">
-              <div class="mono" style="margin-bottom:4px;color:#bae6fd;font-weight:600;">Subscribe from Freenet (Scenario A — #pack ID)</div>
+              <div class="mono" data-i18n="tierc.sub_title" style="margin-bottom:4px;color:#bae6fd;font-weight:600;">Subscribe from Freenet (Scenario A — #pack ID)</div>
               <div class="row" style="margin-bottom:0;">
                 <input type="text" id="tierc-freenet-cid" placeholder="Paste Tier C Pack Manifest Contract ID…" style="flex:1;font-size:11.5px;" />
                 <button type="button" id="btn-tierc-subscribe" class="primary">Load Pack</button>
@@ -515,7 +534,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             </div>
 
             <details class="tierc-section tierc-details" style="background:rgba(56,189,248,0.08);border-color:rgba(56,189,248,0.32);">
-              <summary class="mono" style="color:#7dd3fc;font-weight:600;cursor:pointer;">ℹ How to add &amp; contribute a city street pack (3 quick steps)</summary>
+              <summary class="mono" data-i18n="tierc.howto_summary" style="color:#7dd3fc;font-weight:600;cursor:pointer;">ℹ How to add &amp; contribute a city street pack (3 quick steps)</summary>
               <ol class="muted" style="margin:6px 0 0 0;padding-left:18px;font-size:11px;line-height:1.45;">
                 <li>Center the map on your target city (or wait for GPS) and choose a canonical grid preset above.</li>
                 <li>Tap <strong>Open Overpass Turbo (Auto-Run)</strong>, wait ~3–5s for results, then tap <strong>Export → download as GeoJSON</strong> <em>(not "Save")</em>.</li>
@@ -524,7 +543,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             </details>
 
             <details class="tierc-section tierc-details tierc-why-box">
-              <summary class="mono" style="color:#fde68a;font-weight:600;cursor:pointer;">⚙ Advanced Fallback: Offline .html Builder</summary>
+              <summary class="mono" data-i18n="tierc.fallback_summary" style="color:#fde68a;font-weight:600;cursor:pointer;">⚙ Advanced Fallback: Offline .html Builder</summary>
               <p class="muted" style="margin:6px 0;font-size:11px;line-height:1.45;">
                 Freenet's security sandbox (<code>Content-Security-Policy</code>) blocks background fetches to external servers (Zero-CDN privacy). Overpass Turbo above is the recommended global flow; if you want an offline standalone helper with custom mirror support (opened outside Freenet in Chrome/Firefox):
               </p>
@@ -583,7 +602,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
 
       <aside id="sidebar" class="sidebar simple-mode">
         <div class="sheet-header">
-          <strong style="font-size:12px;">GeoLattice Panel</strong>
+          <strong data-i18n="panel.title" style="font-size:12px;">GeoLattice Panel</strong>
           <div style="display:flex;gap:6px;">
             <button id="btn-about-mobile" class="pill">About</button>
             <button id="btn-sheet-close">Close ✕</button>
@@ -600,7 +619,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
         <div id="tab-explore" class="tab-panel">
           <section class="card">
             <div class="section-title-row">
-              <h3>Layer &amp; Discovery (LDI)</h3>
+              <h3 data-i18n="panel.ldi_title">Layer &amp; Discovery (LDI)</h3>
               ${helpIconHtml("ldi-discovery")}
             </div>
             <div class="place-search-wrap">
@@ -700,11 +719,11 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               <div id="pow-signal-detail" class="mono" style="font-size:10.5px;margin-bottom:4px;">4-epoch window (E..E-3): Deboost 0u · Defend 0u · Floor 6u</div>
               <label style="display:flex;align-items:center;gap:6px;font-size:11px;color:var(--muted);cursor:pointer;">
                 <input type="checkbox" id="chk-auto-fav-ping" checked />
-                Send anonymous 16-bit FavoritePing when starring (★) a live layer
+                <span data-i18n="panel.auto_fav_ping">Send anonymous 16-bit FavoritePing when starring (★) a live layer</span>
               </label>
             </details>
             <details class="collapsible-section" id="layer-signals-details" open>
-              <summary>Multi-Layer Overlay, Cross-Join &amp; Map Export</summary>
+              <summary data-i18n="panel.overlay_summary">Multi-Layer Overlay, Cross-Join &amp; Map Export</summary>
               <div class="row advanced-only">
                 <button id="btn-export-snapshot" title="Download portable GeoLattice JSON snapshot">JSON ↓</button>
               </div>
@@ -746,10 +765,10 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
 
           <section class="card" style="margin-top:10px;">
             <div class="section-title-row">
-              <h3>Add Feature (Point / Line / Polygon)</h3>
+              <h3 data-i18n="comp.title">Add Feature (Point / Line / Polygon)</h3>
               ${helpIconHtml("feature-composer")}
             </div>
-            <div class="composer-tip muted">Tip: press &amp; hold (mobile) or right-click (desktop) anywhere on the map for Quick Pin &amp; Measure.</div>
+            <div class="composer-tip muted" data-i18n="comp.tip">Tip: press &amp; hold (mobile) or right-click (desktop) anywhere on the map for Quick Pin &amp; Measure.</div>
             <div id="composer-target-banner" class="composer-target-banner"></div>
             <div class="row" style="margin-bottom:4px;">
               <div class="bucket-bar" id="geom-mode-bar" title="Choose geometry type">
@@ -780,7 +799,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               <button id="btn-add-point" class="primary">Sign &amp; Add</button>
             </div>
             <details class="collapsible-section" id="composer-details" open>
-              <summary><span>Category, Provenance, Tags, DAG &amp; Media</span>${helpIconHtml("provenance-dag")}</summary>
+              <summary><span data-i18n="comp.details_summary">Category, Provenance, Tags, DAG &amp; Media</span>${helpIconHtml("provenance-dag")}</summary>
               <div class="row">
                 <select id="new-point-vocab" title="Category" style="flex:1;min-width:0;">
                   <option value="1" selected>${VOCAB_LABELS[1]}</option>
@@ -835,15 +854,15 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
 
           <section class="card" style="margin-top:10px;">
             <div class="section-title-row">
-              <h3>Feature Inspector &amp; Media Safety</h3>
+              <h3 data-i18n="insp.title">Feature Inspector &amp; Media Safety</h3>
               ${helpIconHtml("inspector")}
             </div>
-            <div id="inspector" class="muted">Tap a point, line, or polygon on the map (or tap a cluster to expand).</div>
+            <div id="inspector" class="muted" data-i18n="insp.empty">Tap a point, line, or polygon on the map (or tap a cluster to expand).</div>
           </section>
 
           <section class="card" style="margin-top:10px;">
             <div class="section-title-row">
-              <h3>Live Freenet P2P Sync &amp; Custody</h3>
+              <h3 data-i18n="sync.title">Live Freenet P2P Sync &amp; Custody</h3>
               ${helpIconHtml("freenet-sync")}
             </div>
             <div id="freenet-identity-status" class="mono" style="margin-bottom:6px;">Identity: offline preview</div>
@@ -852,9 +871,9 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               <button id="btn-freenet-register-del" class="advanced-only">Sync Delegate</button>
             </div>
             <details class="collapsible-section" id="freenet-backup-details">
-              <summary>🔑 Identity Backup (24 BIP39 Words) &amp; Workspace</summary>
-              <div class="muted" style="font-size:10.5px;margin-bottom:5px;line-height:1.4;">
-                Your Ed25519 identity is stored locally in <code>user-delegate</code> as a 256-bit key (standard 24-word BIP39 phrase). Save offline — do <strong>not</strong> reuse a Bitcoin wallet seed with real funds.
+              <summary data-i18n="sync.backup_summary">🔑 Identity Backup (24 BIP39 Words) &amp; Workspace</summary>
+              <div class="muted" data-i18n="sync.backup_note" style="font-size:10.5px;margin-bottom:5px;line-height:1.4;">
+                Your Ed25519 identity is stored locally in user-delegate as a 256-bit key (24 BIP39 words). Save offline — do not reuse a Bitcoin wallet seed with real funds.
               </div>
               <div class="row" style="margin-bottom:4px;">
                 <button type="button" id="btn-freenet-export-mnemonic" class="primary" title="Reveal your 24-word BIP39 recovery phrase from user-delegate">Export 24 Words</button>
@@ -876,7 +895,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               </div>
             </details>
             <details class="collapsible-section advanced-only" id="freenet-advanced-details" open>
-              <summary>Direct Contract GET, Raw Hex Seed &amp; PQ Bundle</summary>
+              <summary data-i18n="sync.adv_summary">Direct Contract GET, Raw Hex Seed &amp; PQ Bundle</summary>
               <div class="row">
                 <input type="text" id="freenet-contract-id" placeholder="Freenet ContractInstanceId to GET / Subscribe…" />
                 <button id="btn-freenet-get-contract">GET</button>
@@ -1043,7 +1062,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             </div>
             <div id="pq-status" class="mono">Zero CDN · Offline vector basemap z0–z7 active.</div>
             <div class="row" style="margin-top:6px;">
-              <button id="btn-audit-contested">Simulate Contested Succession (35 norm / 17.5 adv)</button>
+              <button id="btn-audit-contested">Simulate Contested Succession (35 / 17.5)</button>
             </div>
           </details>
         </div>
@@ -1051,7 +1070,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
 
       <footer id="timemachine-footer" class="timemachine">
         <div class="tm-row-controls">
-          <strong style="white-space:nowrap;">Time Machine</strong>
+          <strong data-i18n="tm.title" style="white-space:nowrap;">Time Machine</strong>
           ${helpIconHtml("time-machine")}
           <button id="tm-play" title="Play timeline">▶</button>
           <input id="tm-slider" type="range" min="${demoNowTs - 90 * DAY}" max="${maxSlider}" step="${DAY}" value="${maxSlider}" />
@@ -1061,7 +1080,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
           <button type="button" id="btn-tm-collapse" class="tm-collapse-btn" title="Collapse or expand Time Machine slider">⏱</button>
           <label style="white-space:nowrap;display:flex;align-items:center;gap:5px;">
             <input type="checkbox" id="tm-modfilter" checked />
-            ModFilter
+            <span data-i18n="tm.modfilter">ModFilter</span>
           </label>
           <span id="tm-label" class="mono"></span>
         </div>

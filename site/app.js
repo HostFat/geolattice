@@ -35,11 +35,13 @@
     if (!id) return;
     const ok = await copyText(id);
     if (!ok) return;
-    btn.textContent = "Copied!";
+    const dict = window.__geolatticeSiteDict || {};
+    btn.textContent = dict.copied || "Copied!";
     btn.classList.add("copied");
     if (resetTimer) clearTimeout(resetTimer);
     resetTimer = setTimeout(() => {
-      btn.textContent = "Copy";
+      const latest = window.__geolatticeSiteDict || {};
+      btn.textContent = latest.copy || "Copy";
       btn.classList.remove("copied");
     }, 1800);
   });

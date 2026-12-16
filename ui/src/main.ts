@@ -150,6 +150,13 @@ import {
   syncBrowserAddressBar,
 } from "./ui/shareLink";
 import { renderAppShellHtml } from "./ui/shellTemplate";
+import {
+  applyAppTranslations,
+  detectInitialLocale,
+  LocaleCode,
+  setLocale,
+  t as tr,
+} from "./i18n";
 
 const DAY = 86_400;
 const liveNowTs = (): number => Math.floor(Date.now() / 1000);
@@ -159,6 +166,34 @@ async function bootstrap(): Promise<void> {
   if (!app) return;
 
   app.innerHTML = renderAppShellHtml(DEMO_NOW_TS, liveNowTs());
+  setLocale(detectInitialLocale(), false);
+  applyAppTranslations(app);
+
+  // Language Switcher Modal (all 14 Fora languages + instant DOM refresh & RTL support)
+  const langModalEl = document.getElementById("lang-modal") as HTMLElement | null;
+  const openLangModal = (): void => {
+    if (langModalEl) langModalEl.style.display = "flex";
+  };
+  const closeLangModal = (): void => {
+    if (langModalEl) langModalEl.style.display = "none";
+  };
+  document.getElementById("btn-lang-open")?.addEventListener("click", openLangModal);
+  document.getElementById("btn-lang-mobile")?.addEventListener("click", openLangModal);
+  document.getElementById("btn-lang-close")?.addEventListener("click", closeLangModal);
+  langModalEl?.addEventListener("click", (ev) => {
+    if (ev.target === langModalEl) closeLangModal();
+  });
+  let onLocaleChangedHook: (() => void) | null = null;
+  document.querySelectorAll<HTMLButtonElement>("#lang-modal-list button[data-lang-code]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const code = btn.dataset.langCode as LocaleCode | undefined;
+      if (!code) return;
+      setLocale(code, true);
+      applyAppTranslations(app);
+      onLocaleChangedHook?.();
+      closeLangModal();
+    });
+  });
 
   bindHelpPopovers(app);
   if (window.innerWidth <= 860) {
@@ -179,7 +214,10 @@ async function bootstrap(): Promise<void> {
       brandTitleEl.dataset.build = suffix;
       brandTitleEl.title = `GeoLattice ${suffix} — click for guide & censorship resistance info`;
     }
-    if (aboutTitleEl) aboutTitleEl.textContent = `GeoLattice ${suffix} — Censorship-Resistant Maps on Freenet`;
+    if (aboutTitleEl) {
+      const base = tr("about.title");
+      aboutTitleEl.textContent = base.replace(/^GeoLattice\b/, `GeoLattice ${suffix}`);
+    }
   };
   brandTitleEl?.addEventListener("click", () => {
     const am = document.getElementById("about-modal");
@@ -1401,7 +1439,7 @@ async function bootstrap(): Promise<void> {
     if (btnToggleAdvancedUi) {
       btnToggleAdvancedUi.classList.toggle("active", advancedMode);
       btnToggleAdvancedUi.setAttribute("aria-pressed", advancedMode ? "true" : "false");
-      btnToggleAdvancedUi.textContent = advancedMode ? "✓ Advanced" : "⚙ Advanced";
+      btnToggleAdvancedUi.textContent = advancedMode ? `✓ ${tr("panel.advanced").replace(/^⚙\s*/, "")}` : tr("panel.advanced");
     }
     if (!advancedMode) {
       // Return cleanly to Explore tab when leaving Advanced mode
@@ -1411,6 +1449,13 @@ async function bootstrap(): Promise<void> {
     if (persist) schedulePersistWorkspace();
   }
   applyAdvancedModeUi(false);
+  onLocaleChangedHook = () => {
+    applyAdvancedModeUi(false);
+    if (brandTitleEl?.dataset.build) {
+      applyBuildLabel(brandTitleEl.dataset.build);
+    }
+    layerExplorer?.refresh();
+  };
   btnToggleAdvancedUi?.addEventListener("click", () => {
     advancedMode = !advancedMode;
     applyAdvancedModeUi(true);
@@ -9200,6 +9245,13 @@ async function bootstrap(): Promise<void> {
           if (typeof saved.advancedMode === "boolean") {
             advancedMode = saved.advancedMode;
             applyAdvancedModeUi(false);
+  onLocaleChangedHook = () => {
+    applyAdvancedModeUi(false);
+    if (brandTitleEl?.dataset.build) {
+      applyBuildLabel(brandTitleEl.dataset.build);
+    }
+    layerExplorer?.refresh();
+  };
           }
           if (saved.seenMapContextHint === true) {
             seenMapContextHint = true;
@@ -9631,7 +9683,7 @@ async function bootstrap(): Promise<void> {
     if (freenetMnemonicBox) freenetMnemonicBox.value = "";
     if (btnCopyMnemonic) btnCopyMnemonic.style.display = "none";
     if (btnExportMnemonic) {
-      btnExportMnemonic.textContent = "Export 24 Words";
+      btnExportMnemonic.textContent = tr("sync.export_24");
       btnExportMnemonic.classList.add("primary");
       btnExportMnemonic.title = "Reveal your 24-word BIP39 recovery phrase from user-delegate";
     }
@@ -9668,7 +9720,7 @@ async function bootstrap(): Promise<void> {
       }
       if (btnCopyMnemonic) btnCopyMnemonic.style.display = "inline-flex";
       mnemonicRevealed = true;
-      btnExportMnemonic.textContent = "Hide 24 Words";
+      btnExportMnemonic.textContent = tr("sync.hide_24");
       btnExportMnemonic.classList.remove("primary");
       btnExportMnemonic.title = "Hide & clear the 24-word BIP39 recovery phrase from screen";
       freenetSyncStatus.textContent = `Exported 24-word BIP39 phrase for pk:${freenetWs.identityPublicKeyHex?.slice(0, 12)}… (save offline!).`;

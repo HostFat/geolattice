@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>GeoLattice — Decentralized, Censorship-Resistant Maps on Freenet</title>
-  <meta name="description" content="GeoLattice is a decentralized, censorship-resistant mapping platform running natively on Freenet with Zero-CDN vector basemaps, post-quantum EXIF privacy, Time Machine diffs, and sovereign 24-word BIP39 identities.">
+  <meta name="description" content="GeoLattice is a decentralized, censorship-resistant mapping platform running natively on Freenet with Zero-CDN vector basemaps, Community Street Lattice P2P auto-loading streets, post-quantum EXIF privacy, Time Machine diffs, and sovereign 24-word BIP39 identities.">
   <meta property="og:title" content="GeoLattice — Decentralized Maps on Freenet">
   <meta property="og:description" content="Create, share, and verify collaborative geographic layers on Freenet with no central server, Zero-CDN vector maps, post-quantum EXIF encryption, and sovereign 24-word identities.">
   <meta property="og:type" content="website">
@@ -23,51 +23,62 @@
         <span class="brand-badge">Freenet</span>
       </a>
       <nav class="header-actions" aria-label="Primary">
-        <a class="nav-link" href="#features">Features</a>
-        <a class="nav-link" href="#innovations">Innovations</a>
-        <a class="nav-link" href="#start">Get Started</a>
-        <a class="nav-link" href="#how-it-works">How It Works</a>
-        <a class="nav-link" href="#security">Security &amp; Backup</a>
+        <a class="nav-link" href="#features" data-i18n="nav_features">Features</a>
+        <a class="nav-link" href="#innovations" data-i18n="nav_innovations">Innovations</a>
+        <a class="nav-link" href="#start" data-i18n="nav_start">Get Started</a>
+        <a class="nav-link" href="#how-it-works" data-i18n="nav_how">How It Works</a>
+        <a class="nav-link" href="#security" data-i18n="nav_security">Security &amp; Backup</a>
         <a class="nav-link" href="https://github.com/HostFat/geolattice" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a class="nav-link" href="http://127.0.0.1:7509/v1/contract/web/AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/geolattice" target="_blank" rel="noopener noreferrer">Hive (Freenet)</a>
+        <a class="nav-link" href="http://127.0.0.1:7509/v1/contract/web/AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/geolattice" target="_blank" rel="noopener noreferrer" data-i18n="nav_hive">Hive (Freenet)</a>
+        <button id="site-lang-btn" type="button" class="site-lang-btn" title="Language">🌐 EN</button>
       </nav>
     </div>
   </header>
 
+  <div id="site-lang-modal" class="site-lang-modal" hidden role="dialog" aria-modal="true" aria-labelledby="site-lang-title">
+    <div class="site-lang-card">
+      <div class="site-lang-head">
+        <strong id="site-lang-title" data-i18n="lang_label">Language</strong>
+        <button id="site-lang-close" type="button" class="copy-btn" data-i18n="close">Close ✕</button>
+      </div>
+      <div id="site-lang-list" class="site-lang-list" role="listbox" aria-label="Language"></div>
+    </div>
+  </div>
+
   <main id="top">
     <section class="hero">
       <div class="container">
-        <div class="hero-pill">Decentralized · Zero-CDN · Post-Quantum · Open Source</div>
-        <h1>Maps without central servers, built natively on Freenet.</h1>
-        <p class="hero-sub">
+        <div class="hero-pill" data-i18n="hero_pill">Decentralized · Zero-CDN · Post-Quantum · Open Source</div>
+        <h1 data-i18n="hero_h1">Maps without central servers, built natively on Freenet.</h1>
+        <p class="hero-sub" data-i18n="hero_sub">
           GeoLattice lets anyone create, share, and verify collaborative geographic layers backed by WebAssembly contracts, offline vector basemaps, post-quantum EXIF privacy, and sovereign 24-word BIP39 identities.
         </p>
         <div class="hero-launch">
           <div class="hero-steps">
-            <a id="cta-install" class="btn btn-secondary" href="https://freenet.org/" target="_blank" rel="noopener noreferrer">
+            <a id="cta-install" class="btn btn-secondary" href="https://freenet.org/" target="_blank" rel="noopener noreferrer" data-i18n="cta_install">
               1) Install Freenet node (freenet.org)
             </a>
             <span class="hero-step-arrow" aria-hidden="true">→</span>
-            <a id="cta-local" class="btn btn-primary" href="http://127.0.0.1:7509/v1/contract/web/757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/" target="_blank" rel="noopener noreferrer">
+            <a id="cta-local" class="btn btn-primary" href="http://127.0.0.1:7509/v1/contract/web/757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/" target="_blank" rel="noopener noreferrer" data-i18n="cta_local">
               2) Open GeoLattice on local node (127.0.0.1:7509)
             </a>
           </div>
           <div class="cta-row">
-            <a id="cta-open" class="btn btn-secondary" href="https://freenet.org/open/#757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/" target="_blank" rel="noopener noreferrer">
+            <a id="cta-open" class="btn btn-secondary" href="https://freenet.org/open/#757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/" target="_blank" rel="noopener noreferrer" data-i18n="cta_open">
               Open via Freenet Link (freenet.org/open)
             </a>
-            <a id="cta-gateway" class="btn btn-ghost" href="https://web.freenet.org/v1/contract/web/757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/" target="_blank" rel="noopener noreferrer">
+            <a id="cta-gateway" class="btn btn-ghost" href="https://web.freenet.org/v1/contract/web/757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/" target="_blank" rel="noopener noreferrer" data-i18n="cta_gateway">
               Try via Web Gateway (web.freenet.org)
             </a>
-            <a id="cta-hive" class="btn btn-ghost" href="http://127.0.0.1:7509/v1/contract/web/AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/geolattice" target="_blank" rel="noopener noreferrer">
+            <a id="cta-hive" class="btn btn-ghost" href="http://127.0.0.1:7509/v1/contract/web/AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/geolattice" target="_blank" rel="noopener noreferrer" data-i18n="cta_hive">
               Source on Hive (Freenet)
             </a>
           </div>
         </div>
         <div class="contract-bar">
-          <span>Freenet Web Container ID:</span>
-          <code id="contract-id-code">757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN</code>
-          <button id="copy-contract-btn" type="button" class="copy-btn">Copy</button>
+          <span data-i18n="contract_label">Freenet Web Container ID:</span>
+          <code id="contract-id-code" dir="ltr">757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN</code>
+          <button id="copy-contract-btn" type="button" class="copy-btn" data-i18n="copy">Copy</button>
         </div>
       </div>
     </section>
@@ -75,39 +86,39 @@
     <section id="features" class="section">
       <div class="container">
         <div class="section-head">
-          <h2>Built for resilience, privacy, and verifiable field mapping</h2>
-          <p>No company owns the map database. Every layer, spatial shard, media chunk, and moderation rule is a self-verifying WebAssembly contract replicated across Freenet peers.</p>
+          <h2 data-i18n="feat_h2">Built for resilience, privacy, and verifiable field mapping</h2>
+          <p data-i18n="feat_sub">No company owns the map database. Every layer, spatial shard, media chunk, and moderation rule is a self-verifying WebAssembly contract replicated across Freenet peers.</p>
         </div>
         <div class="grid-3">
           <article class="card">
             <div class="card-icon" aria-hidden="true">◎</div>
-            <h3>Truly decentralized P2P layers</h3>
-            <p>Map layers, spatial buckets, shard manifests, discovery indexes, community street indexes, and media live on Freenet across 14 deterministic Rust/WASM modules (13 network contracts + <code class="inline-code">user-delegate</code>) — no hosting bill, no single point of failure, and no central takedown switch.</p>
+            <h3 data-i18n="f1_h3">Truly decentralized P2P layers</h3>
+            <p data-i18n="f1_p">Map layers, spatial buckets, shard manifests, discovery indexes, community street indexes, and media live on Freenet across 14 deterministic Rust/WASM modules (13 network contracts + user-delegate) — no hosting bill, no single point of failure, and no central takedown switch.</p>
           </article>
           <article class="card">
             <div class="card-icon" aria-hidden="true">🗺</div>
-            <h3>3-tier Zero-CDN maps &amp; Community Street Lattice</h3>
-            <p>Zero external tile requests or trackers: offline world map &amp; ~4,500 cities (Tier A), on-demand Freenet HD tiles &amp; ~73,000 places (Tier B), plus the <strong>Community Street Lattice (Tier C)</strong> — canonical <code class="inline-code">z14</code>/<code class="inline-code">z12</code> city streets that auto-load P2P on zoom, deduplicated by BLAKE3 with 3 competing publishers per cell, anonymous 72h Good/Flag PoW votes, 1-click version switch, and local publisher blocking.</p>
+            <h3 data-i18n="f2_h3">3-tier Zero-CDN maps &amp; Community Street Lattice</h3>
+            <p data-i18n="f2_p">Zero external tile requests or trackers: offline world map &amp; ~4,500 cities (Tier A), on-demand Freenet HD tiles &amp; ~73,000 places (Tier B), plus the Community Street Lattice (Tier C) — canonical z14/z12 city streets that auto-load P2P on zoom, deduplicated by BLAKE3 with up to 3 competing publishers per cell, anonymous 72h Good/Flag PoW votes, 1-click version switch, and local publisher blocking.</p>
           </article>
           <article class="card">
             <div class="card-icon" aria-hidden="true">⛨</div>
-            <h3>Post-quantum EXIF privacy &amp; C2PA</h3>
-            <p>Automatic EXIF &amp; GPS metadata stripping before upload, built-in C2PA Content Credentials verification, and optional hybrid post-quantum <code class="inline-code">ML-KEM-768 + X25519</code> encrypted EXIF envelopes.</p>
+            <h3 data-i18n="f3_h3">Post-quantum EXIF privacy &amp; C2PA</h3>
+            <p data-i18n="f3_p">Automatic EXIF &amp; GPS metadata stripping before upload, built-in C2PA Content Credentials verification, and optional hybrid post-quantum ML-KEM-768 + X25519 encrypted EXIF envelopes.</p>
           </article>
           <article class="card">
             <div class="card-icon" aria-hidden="true">🔑</div>
-            <h3>Sovereign 24-word BIP39 identities</h3>
-            <p>Ed25519 signing keys stay locally in <code class="inline-code">user-delegate</code>, backed up and restored with standard 24-word BIP39 recovery phrases — with one-click identity rotation/burn and full local data wipe whenever you need it.</p>
+            <h3 data-i18n="f4_h3">Sovereign 24-word BIP39 identities</h3>
+            <p data-i18n="f4_p">Ed25519 signing keys stay locally in user-delegate, backed up and restored with standard 24-word BIP39 recovery phrases — with one-click identity rotation/burn and full local data wipe whenever you need it.</p>
           </article>
           <article class="card">
             <div class="card-icon" aria-hidden="true">📍</div>
-            <h3>Points, lines, polygons &amp; open formats</h3>
-            <p>Publish points, routes, and areas in fast Light layers (&le; 4 KiB points, &le; 512 KiB photos) or Archive Heavy layers (&le; 64 KiB dossiers, revisions, transcripts, &le; 24 MiB multi-chunk PDFs/audio/video), with GeoJSON, KML &amp; GPX support.</p>
+            <h3 data-i18n="f5_h3">Points, lines, polygons &amp; open formats</h3>
+            <p data-i18n="f5_p">Publish points, routes, and areas in fast Light layers (&le; 4 KiB points, &le; 512 KiB photos) or Archive Heavy layers (&le; 64 KiB dossiers, revisions, transcripts, &le; 24 MiB multi-chunk PDFs/audio/video), with GeoJSON, KML &amp; GPX support.</p>
           </article>
           <article class="card">
             <div class="card-icon" aria-hidden="true">&lt;/&gt;</div>
-            <h3>Open source &amp; verifiable</h3>
-            <p>Written in Rust and TypeScript (<code class="inline-code">LGPL-3.0-or-later</code>) and compiled to WebAssembly. Every signature, BLAKE3 Proof-of-Work floor, and contract update is verified independently by peers and locally in your browser.</p>
+            <h3 data-i18n="f6_h3">Open source &amp; verifiable</h3>
+            <p data-i18n="f6_p">Written in Rust and TypeScript (LGPL-3.0-or-later) and compiled to WebAssembly. Every signature, BLAKE3 Proof-of-Work floor, and contract update is verified independently by peers and locally in your browser.</p>
           </article>
         </div>
       </div>
@@ -116,39 +127,39 @@
     <section id="innovations" class="section section-alt">
       <div class="container">
         <div class="section-head">
-          <h2>Why GeoLattice goes beyond traditional map platforms</h2>
-          <p>Because geographic layers run on deterministic peer-to-peer contracts instead of corporate silos, GeoLattice unlocks censorship-resistance and verification tools impossible on centralized maps.</p>
+          <h2 data-i18n="inn_h2">Why GeoLattice goes beyond traditional map platforms</h2>
+          <p data-i18n="inn_sub">Because geographic layers run on deterministic peer-to-peer contracts instead of corporate silos, GeoLattice unlocks censorship-resistance and verification tools impossible on centralized maps.</p>
         </div>
         <div class="grid-3">
           <article class="card">
             <div class="card-icon" aria-hidden="true">⏱</div>
-            <h3>Time Machine, Temporal Diff &amp; 1-Click Hard Fork</h3>
-            <p>Replay any layer's timeline, compare before-and-after diffs on individual pins or entire layers, and launch a 1-Click Hard Fork with verifiable provenance and an automatic <code class="inline-code">ForkNotice</code> published to the parent join contract.</p>
+            <h3 data-i18n="i1_h3">Time Machine, Temporal Diff &amp; 1-Click Hard Fork</h3>
+            <p data-i18n="i1_p">Replay any layer's timeline, compare before-and-after diffs on individual pins or entire layers, and launch a 1-Click Hard Fork with verifiable provenance and an automatic ForkNotice published to the parent join contract.</p>
           </article>
           <article class="card">
             <div class="card-icon" aria-hidden="true">⚖</div>
-            <h3>Non-destructive ModFilter &amp; Partial Redactions</h3>
-            <p>Layer owners can hide spam or redact specific phrases without ever altering or forging the author's cryptographically signed point — and every viewer remains free to toggle ModFilter off locally.</p>
+            <h3 data-i18n="i2_h3">Non-destructive ModFilter &amp; Partial Redactions</h3>
+            <p data-i18n="i2_p">Layer owners can hide spam or redact specific phrases without ever altering or forging the author's cryptographically signed point — and every viewer remains free to toggle ModFilter off locally.</p>
           </article>
           <article class="card">
             <div class="card-icon" aria-hidden="true">◉</div>
-            <h3>Owner Canary &amp; Contested Succession</h3>
-            <p>Every layer displays the owner's cryptographic heartbeat (<code class="inline-code">OwnerCanary</code>). If an owner goes permanently silent, the community can co-sign PoW succession claims or coordinate an orderly Fork.</p>
+            <h3 data-i18n="i3_h3">Owner Canary &amp; Contested Succession</h3>
+            <p data-i18n="i3_p">Every layer displays the owner's cryptographic heartbeat (OwnerCanary). If an owner goes permanently silent, the community can co-sign PoW succession claims or coordinate an orderly Fork.</p>
           </article>
           <article class="card">
             <div class="card-icon" aria-hidden="true">🌐</div>
-            <h3>Anti-censorship PoW discovery (72h Defend / Contest)</h3>
-            <p>Opt-in geographic LDI discovery with 2-bucket protected anti-Sybil slots (22-bit PoW), anonymous 72h endorsements, and asymmetric Contest/Defend ballots where defending costs half as much as contesting with a 3-epoch anti-ambush limbo.</p>
+            <h3 data-i18n="i4_h3">Anti-censorship PoW discovery (72h Defend / Contest)</h3>
+            <p data-i18n="i4_p">Opt-in geographic LDI discovery with 2-bucket protected anti-Sybil slots (22-bit PoW), anonymous 72h endorsements, and asymmetric Contest/Defend ballots where defending costs half as much as contesting with a 3-epoch anti-ambush limbo.</p>
           </article>
           <article class="card">
             <div class="card-icon" aria-hidden="true">🛡</div>
-            <h3>Presidio Epochs, Raid Mode &amp; Safety Mods</h3>
-            <p>Automatic media quarantine and freeze limits (<code class="inline-code">Presidio</code>), dynamic PoW increases during spam raids (<code class="inline-code">Raid Mode</code>), and cryptographically delegated Safety Mods who can physically retire abusive media chunks without holding the owner's key.</p>
+            <h3 data-i18n="i5_h3">Presidio Epochs, Raid Mode &amp; Safety Mods</h3>
+            <p data-i18n="i5_p">Automatic media quarantine and freeze limits (Presidio), dynamic PoW increases during spam raids (Raid Mode), and cryptographically delegated Safety Mods who can physically retire abusive media chunks without holding the owner's key.</p>
           </article>
           <article class="card">
             <div class="card-icon" aria-hidden="true">⊕</div>
-            <h3>2-Click Cross-Layer Join &amp; Offline QR Sharing</h3>
-            <p>Overlay up to 3 extra layers simultaneously, cross-join any two layers to spot spatial overlaps, export social-ready PNG map cards, and share exact coordinates, dates, cross-joins, and city street packs in one link or offline QR code.</p>
+            <h3 data-i18n="i6_h3">2-Click Cross-Layer Join &amp; Offline QR Sharing</h3>
+            <p data-i18n="i6_p">Overlay up to 3 extra layers simultaneously, cross-join any two layers to spot spatial overlaps, export social-ready PNG map cards, and share exact coordinates, dates, cross-joins, and city street packs in one link or offline QR code.</p>
           </article>
         </div>
       </div>
@@ -157,43 +168,43 @@
     <section id="start" class="section">
       <div class="container">
         <div class="section-head">
-          <h2>Two ways to access GeoLattice</h2>
-          <p>Run your own local Freenet node for complete key ownership and Zero-CDN privacy, or preview immediately through Freenet's web gateway.</p>
+          <h2 data-i18n="start_h2">Two ways to access GeoLattice</h2>
+          <p data-i18n="start_sub">Run your own local Freenet node for complete key ownership and Zero-CDN privacy, or preview immediately through Freenet's web gateway.</p>
         </div>
         <div class="grid-2">
           <article class="card card-highlight">
             <div class="tag-row">
-              <span class="tag tag-accent">Recommended · Full sovereignty</span>
+              <span class="tag tag-accent" data-i18n="s1_tag">Recommended · Full sovereignty</span>
             </div>
-            <h3>1. Your own local Freenet node</h3>
-            <p>Keep your 24-word BIP39 identity, local drafts, and workspace exclusively on your device. Getting started takes 2 simple steps:</p>
+            <h3 data-i18n="s1_h3">1. Your own local Freenet node</h3>
+            <p data-i18n="s1_p">Keep your 24-word BIP39 identity, local drafts, and workspace exclusively on your device. Getting started takes 2 simple steps:</p>
             <ol class="mini-steps">
-              <li>Install and start the Freenet node from <a class="inline-link" href="https://freenet.org/" target="_blank" rel="noopener noreferrer">freenet.org</a> on your computer or Android device.</li>
-              <li>Open GeoLattice using the direct local node link (<code class="inline-code">http://127.0.0.1:7509/...</code>) below — no external web server required.</li>
+              <li data-i18n="s1_li1">Install and start the Freenet node from freenet.org on your computer or Android device.</li>
+              <li data-i18n="s1_li2">Open GeoLattice using the direct local node link (http://127.0.0.1:7509/...) below — no external web server required.</li>
             </ol>
-            <div class="direct-uri-line">
+            <div class="direct-uri-line" dir="ltr">
               <a id="card-direct-uri" class="inline-link" href="http://127.0.0.1:7509/v1/contract/web/757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/" target="_blank" rel="noopener noreferrer">http://127.0.0.1:7509/v1/contract/web/757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/</a>
             </div>
             <div class="card-actions">
-              <a class="btn btn-secondary" href="https://freenet.org/" target="_blank" rel="noopener noreferrer">
+              <a class="btn btn-secondary" href="https://freenet.org/" target="_blank" rel="noopener noreferrer" data-i18n="s1_btn1">
                 1) Install Freenet (freenet.org)
               </a>
-              <a id="card-local-link" class="btn btn-primary" href="http://127.0.0.1:7509/v1/contract/web/757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/" target="_blank" rel="noopener noreferrer">
+              <a id="card-local-link" class="btn btn-primary" href="http://127.0.0.1:7509/v1/contract/web/757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/" target="_blank" rel="noopener noreferrer" data-i18n="s1_btn2">
                 2) Open GeoLattice (127.0.0.1:7509)
               </a>
             </div>
           </article>
           <article class="card">
             <div class="tag-row">
-              <span class="tag">Public Gateway · No installation</span>
+              <span class="tag" data-i18n="s2_tag">Public Gateway · No installation</span>
             </div>
-            <h3>2. Freenet Universal Link &amp; Web Gateway</h3>
-            <p>Use <code class="inline-code">freenet.org/open</code> (which automatically routes to your local node when running) or try GeoLattice directly in your browser via <code class="inline-code">web.freenet.org</code> to explore public layers before installing Freenet.</p>
+            <h3 data-i18n="s2_h3">2. Freenet Universal Link &amp; Web Gateway</h3>
+            <p data-i18n="s2_p">Use freenet.org/open (which automatically routes to your local node when running) or try GeoLattice directly in your browser via web.freenet.org to explore public layers before installing Freenet.</p>
             <div class="card-actions">
-              <a class="btn btn-secondary" href="https://freenet.org/open/#757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/" target="_blank" rel="noopener noreferrer">
+              <a class="btn btn-secondary" href="https://freenet.org/open/#757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/" target="_blank" rel="noopener noreferrer" data-i18n="s2_btn1">
                 Open via freenet.org/open
               </a>
-              <a id="card-gateway-link" class="btn btn-ghost" href="https://web.freenet.org/v1/contract/web/757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/" target="_blank" rel="noopener noreferrer">
+              <a id="card-gateway-link" class="btn btn-ghost" href="https://web.freenet.org/v1/contract/web/757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/" target="_blank" rel="noopener noreferrer" data-i18n="s2_btn2">
                 Try via web.freenet.org
               </a>
             </div>
@@ -205,30 +216,30 @@
     <section id="how-it-works" class="section">
       <div class="container">
         <div class="section-head">
-          <h2>How Local Drafts, Spatial Discovery &amp; PoW work together</h2>
-          <p>No central server means no accounts, no email signups, and no API keys. Start drafting privately on your device and publish to Freenet P2P only when you explicitly confirm.</p>
+          <h2 data-i18n="how_h2">How Local Drafts, Spatial Discovery &amp; PoW work together</h2>
+          <p data-i18n="how_sub">No central server means no accounts, no email signups, and no API keys. Start drafting privately on your device and publish to Freenet P2P only when you explicitly confirm.</p>
         </div>
         <ol class="steps-list">
           <li class="step-card">
             <div class="step-num">1</div>
-            <h4>Local Drafts &amp; Explicit Publish</h4>
-            <p>Long-press (mobile) or right-click (desktop) anywhere on the map to place pins, lines, or polygons locally first. Every public write to Freenet P2P shows a detailed confirmation modal before signing.</p>
+            <h4 data-i18n="h1_h4">Local Drafts &amp; Explicit Publish</h4>
+            <p data-i18n="h1_p">Long-press (mobile) or right-click (desktop) anywhere on the map to place pins, lines, or polygons locally first. Every public write to Freenet P2P shows a detailed confirmation modal before signing.</p>
           </li>
           <li class="step-card">
             <div class="step-num">2</div>
-            <h4>Spatial LDI Discovery &amp; Privacy GPS</h4>
-            <p>Discover community layers near your viewport or worldwide via decentralized LDI shards. Opt-in GPS is disabled by default and rounds your coordinates locally (100 m, 1 km, or 10 km) before anything touches the map.</p>
+            <h4 data-i18n="h2_h4">Spatial LDI Discovery &amp; Privacy GPS</h4>
+            <p data-i18n="h2_p">Discover community layers near your viewport or worldwide via decentralized LDI shards. Opt-in GPS is disabled by default and rounds your coordinates locally (100 m, 1 km, or 10 km) before anything touches the map.</p>
           </li>
           <li class="step-card">
             <div class="step-num">3</div>
-            <h4>BLAKE3 Proof-of-Work Anti-Spam</h4>
-            <p>Free browser-side BLAKE3 Proof-of-Work protects public layers, discovery slots, and community street tiles from automated floods, with optional 22-bit protected slots and fail-open Bitcoin block anchoring via <a class="inline-link" href="https://github.com/freenet/freenet-bitcoin" target="_blank" rel="noopener noreferrer">freenet-bitcoin</a>.</p>
+            <h4 data-i18n="h3_h4">BLAKE3 Proof-of-Work Anti-Spam</h4>
+            <p data-i18n="h3_p">Free browser-side BLAKE3 Proof-of-Work protects public layers, discovery slots, and community street tiles from automated floods, with optional 22-bit protected slots and fail-open Bitcoin block anchoring via freenet-bitcoin.</p>
           </li>
         </ol>
         <div class="street-cta-box" role="note">
-          <h3>Contribute your city's streets in 30 seconds (Community Street Lattice)</h3>
-          <p>
-            Don't see detailed street names when zooming into your town yet? Open the City Street Packs menu in GeoLattice, export a grid-aligned <code class="inline-code">z14</code> or <code class="inline-code">z12</code> cell from Overpass Turbo, import it, and tap <strong>Contribute P2P</strong>. Every Freenet peer who zooms into that city later receives the streets automatically via the ownerless <code class="inline-code">StreetIndex</code> contract — with zero central tile servers and full local control to endorse, flag, switch versions, or block spam publishers.
+          <h3 data-i18n="street_h3">Contribute your city's streets in 30 seconds (Community Street Lattice)</h3>
+          <p data-i18n="street_p">
+            Don't see detailed street names when zooming into your town yet? Open the City Street Packs menu in GeoLattice, export a grid-aligned z14 or z12 cell from Overpass Turbo, import it, and tap Contribute P2P. Every Freenet peer who zooms into that city later receives the streets automatically via the ownerless StreetIndex contract — with zero central tile servers and full local control to endorse, flag, switch versions, or block spam publishers.
           </p>
         </div>
       </div>
@@ -237,30 +248,30 @@
     <section id="security" class="section section-alt">
       <div class="container">
         <div class="section-head">
-          <h2>Gateway security, 24-word backups &amp; sovereign custody</h2>
-          <p>Your Ed25519 identity and workspace belong strictly to you — back up offline with 24 standard BIP39 words, migrate devices freely, or burn and wipe local state in one click.</p>
+          <h2 data-i18n="sec_h2">Gateway security, 24-word backups &amp; sovereign custody</h2>
+          <p data-i18n="sec_sub">Your Ed25519 identity and workspace belong strictly to you — back up offline with 24 standard BIP39 words, migrate devices freely, or burn and wipe local state in one click.</p>
         </div>
         <div class="security-box" role="note">
-          <h3>Important: how public gateways &amp; 24-word seeds work</h3>
-          <p>
-            When using a public gateway like <code class="inline-code">web.freenet.org</code>, the delegate holding session keys runs on the gateway server rather than your device. Never enter your local node's 24-word phrase on a public gateway — and never reuse a Bitcoin wallet seed phrase that controls real funds.
+          <h3 data-i18n="sec_box_h3">Important: how public gateways &amp; 24-word seeds work</h3>
+          <p data-i18n="sec_box_p">
+            When using a public gateway like web.freenet.org, the delegate holding session keys runs on the gateway server rather than your device. Never enter your local node's 24-word phrase on a public gateway — and never reuse a Bitcoin wallet seed phrase that controls real funds.
           </p>
         </div>
         <ol class="steps-list">
           <li class="step-card">
             <div class="step-num">1</div>
-            <h4>Back up your 24 BIP39 words</h4>
-            <p>Open <strong>GeoLattice Panel &rarr; Identity Backup (24 BIP39 Words) &amp; Workspace</strong>, click <strong>Export 24 Words</strong>, store the phrase safely offline, and click <strong>Hide 24 Words</strong> to clear it from screen.</p>
+            <h4 data-i18n="sec1_h4">Back up your 24 BIP39 words</h4>
+            <p data-i18n="sec1_p">Open GeoLattice Panel → Identity Backup (24 BIP39 Words) &amp; Workspace, click Export 24 Words, store the phrase safely offline, and click Hide 24 Words to clear it from screen.</p>
           </li>
           <li class="step-card">
             <div class="step-num">2</div>
-            <h4>Export your Workspace JSON</h4>
-            <p>Download your portable Workspace JSON to keep your subscribed layers, favorites, hidden list, and city street pack pointers ready when switching computers or phones.</p>
+            <h4 data-i18n="sec2_h4">Export your Workspace JSON</h4>
+            <p data-i18n="sec2_p">Download your portable Workspace JSON to keep your subscribed layers, favorites, hidden list, and city street pack pointers ready when switching computers or phones.</p>
           </li>
           <li class="step-card">
             <div class="step-num">3</div>
-            <h4>Restore, Forget, or Wipe anytime</h4>
-            <p>Restore your identity on any Freenet node from your 24 words, forget individual layers from your device, rotate to a fresh random identity, or run a full local wipe with zero residue in <code class="inline-code">user-delegate</code>.</p>
+            <h4 data-i18n="sec3_h4">Restore, Forget, or Wipe anytime</h4>
+            <p data-i18n="sec3_p">Restore your identity on any Freenet node from your 24 words, forget individual layers from your device, rotate to a fresh random identity, or run a full local wipe with zero residue in user-delegate.</p>
           </li>
         </ol>
       </div>
@@ -272,19 +283,20 @@
       <div class="brand">
         <img src="./geolattice_logo.svg" alt="" width="22" height="22">
         <span>GeoLattice</span>
-        <span>— Censorship-resistant maps on Freenet</span>
+        <span data-i18n="footer_tag">— Censorship-resistant maps on Freenet</span>
       </div>
       <div class="footer-links">
         <a href="https://github.com/HostFat/geolattice" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a href="http://127.0.0.1:7509/v1/contract/web/AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/geolattice" target="_blank" rel="noopener noreferrer">Hive (Freenet)</a>
+        <a href="http://127.0.0.1:7509/v1/contract/web/AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/geolattice" target="_blank" rel="noopener noreferrer" data-i18n="nav_hive">Hive (Freenet)</a>
         <a href="./llms.txt">llms.txt</a>
         <a href="https://freenet.org/" target="_blank" rel="noopener noreferrer">Freenet</a>
-        <a href="http://127.0.0.1:7509/v1/contract/web/757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/" target="_blank" rel="noopener noreferrer">Local Node</a>
-        <a href="https://web.freenet.org/v1/contract/web/757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/" target="_blank" rel="noopener noreferrer">Web Gateway</a>
+        <a href="http://127.0.0.1:7509/v1/contract/web/757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/" target="_blank" rel="noopener noreferrer" data-i18n="footer_local">Local Node</a>
+        <a href="https://web.freenet.org/v1/contract/web/757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/" target="_blank" rel="noopener noreferrer" data-i18n="footer_gw">Web Gateway</a>
       </div>
     </div>
   </footer>
 
+  <script src="./i18n.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>
