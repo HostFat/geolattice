@@ -171,10 +171,12 @@ export function buildStandalonePackBuilderHtml(prefill?: {
 
       <label for="mirror">OpenStreetMap Overpass Mirror</label>
       <select id="mirror">
-        <option value="auto" selected>Auto (smart failover across live public mirrors — recommended)</option>
+        <option value="auto" selected>Auto (smart failover across live global mirrors — recommended)</option>
+        <option value="maps.mail.ru/osm/tools/overpass/api/interpreter">maps.mail.ru (Global · CORS open)</option>
+        <option value="maps.vk.com/osm/tools/overpass/api/interpreter">maps.vk.com (Global Mirror)</option>
         <option value="overpass.private.coffee/api/interpreter">overpass.private.coffee (Community Global)</option>
+        <option value="overpass-api.de/api/interpreter">overpass-api.de (Main FOSSGIS Global)</option>
         <option value="ovp.dresel.systems/api/interpreter">ovp.dresel.systems (Europe only · Fast)</option>
-        <option value="overpass-api.de/api/interpreter">overpass-api.de (Main FOSSGIS · may 406 from file://)</option>
         <option value="custom">Custom mirror endpoint…</option>
       </select>
       <div id="custom-mirror-wrap" style="display:none;margin-top:6px;">
@@ -227,7 +229,9 @@ export function buildStandalonePackBuilderHtml(prefill?: {
       const progPct = $("prog-pct");
 
       const ALL_MIRRORS = [
+        "maps.mail.ru/osm/tools/overpass/api/interpreter",
         "overpass.private.coffee/api/interpreter",
+        "maps.vk.com/osm/tools/overpass/api/interpreter",
         "overpass-api.de/api/interpreter",
       ];
       const EUROPE_MIRRORS = ["ovp.dresel.systems/api/interpreter"];
@@ -303,7 +307,7 @@ export function buildStandalonePackBuilderHtml(prefill?: {
           const secIdx = wt.indexOf("Public Overpass API instances");
           const slice = secIdx >= 0 ? wt.slice(secIdx, secIdx + 12000) : wt;
           const re = /https?:\\/\\/([a-z0-9.-]+\\/[a-z0-9/_-]*interpreter)/gi;
-          const blocked = /kumi\\.systems|openstreetmap\\.fr|osm\\.ch|nchc\\.org\\.tw|YOUR_API_KEY|maplark|geofabrik|nextgis|overspan|fairwaymapper|maps\\.vk\\.com|openstreetmap\\.ru|osm\\.jp/i;
+          const blocked = /kumi\\.systems|openstreetmap\\.fr|osm\\.ch|nchc\\.org\\.tw|YOUR_API_KEY|maplark|geofabrik|nextgis|overspan|fairwaymapper|openstreetmap\\.ru|osm\\.jp/i;
           const added = [];
           let m;
           while ((m = re.exec(slice)) !== null) {
@@ -353,9 +357,9 @@ export function buildStandalonePackBuilderHtml(prefill?: {
         const hwFilter =
           detail === "major"
             ? '["highway"~"^(motorway|trunk|primary|secondary|tertiary)$"]'
-            : '["highway"~"^(motorway|trunk|primary|secondary|tertiary|residential|unclassified|living_street|pedestrian|cycleway)$"]';
+            : '["highway"~"^(motorway|trunk|primary|secondary|tertiary|residential|unclassified)$"]';
         return (
-          "[out:json][timeout:30][maxsize:16777216];(" +
+          "[out:json][timeout:55][maxsize:16777216];(" +
           "way" + hwFilter + "(" + bbox + ");" +
           'way["railway"~"^(rail|subway|light_rail|tram)$"](' + bbox + ");" +
           'way["waterway"~"^(river|canal)$"](' + bbox + ");" +
@@ -382,7 +386,7 @@ export function buildStandalonePackBuilderHtml(prefill?: {
 
           let timerId = setInterval(() => {
             const sec = ((Date.now() - startedAt) / 1000).toFixed(0);
-            const waitFrac = Math.min(0.32, (Date.now() - startedAt) / 35000);
+            const waitFrac = Math.min(0.32, (Date.now() - startedAt) / 60000);
             setProgress(
               basePct + stepSpan * waitFrac,
               stepTag + "Querying " + host + " (" + sec + "s)…",
@@ -396,7 +400,7 @@ export function buildStandalonePackBuilderHtml(prefill?: {
           );
 
           const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-          const abortTimer = controller ? setTimeout(() => controller.abort(), 38000) : null;
+          const abortTimer = controller ? setTimeout(() => controller.abort(), 65000) : null;
 
           try {
             const resp = await fetch(endpoint, {
@@ -468,7 +472,7 @@ export function buildStandalonePackBuilderHtml(prefill?: {
           } catch (err) {
             if (timerId) clearInterval(timerId);
             if (abortTimer) clearTimeout(abortTimer);
-            lastErr = err && err.name === "AbortError" ? host + " timed out (38s)" : (err && err.message ? err.message : String(err));
+            lastErr = err && err.name === "AbortError" ? host + " timed out (65s)" : (err && err.message ? err.message : String(err));
             if (mi + 1 < mirrors.length) {
               setStatus(stepTag + lastErr + " — automatically trying mirror " + (mi + 2) + "/" + mirrors.length + "…");
               await sleep(1000);

@@ -219,11 +219,13 @@ describe("Build #60 — Tier C City Street Packs (Scenario A + B) & Freenet v0.2
     expect(html).toContain("Content-Security-Policy");
     expect(html).toContain("Open with Chrome");
     expect(html).toContain("out tags geom qt;");
+    expect(html).toContain("maps.mail.ru/osm/tools/overpass/api/interpreter");
+    expect(html).toContain("maps.vk.com/osm/tools/overpass/api/interpreter");
     expect(html).toContain("overpass.private.coffee");
     expect(html).toContain("ovp.dresel.systems");
+    expect(html).toContain("65000");
     expect(html).toContain("btn-refresh-wiki-mirrors");
     expect(html).not.toContain("kumi.systems");
-    expect(html).not.toContain("maps.vk.com/osm");
     expect(html).not.toContain("overpass.osm.jp/api");
     expect(html).not.toContain("overpass.openstreetmap.ru/api");
     expect(html).toContain("custom-mirror");
