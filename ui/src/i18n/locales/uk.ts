@@ -30,7 +30,7 @@ export const UK_STRINGS: I18nDict = {
   "ctx.add_here": "➕ Додати тут (Мітка / Лінія / Зона)",
   "ctx.measure_here": "📏 Виміряти звідси",
   "ctx.share_here": "🔗 Поділитися місцем",
-  "ctx.tierc_here": "🏙 Карти вулиць міста",
+  "ctx.tierc_here": "Карти вулиць міста",
 
   "qp.title": "➕ Додати тут",
   "qp.new_layer_vis": "Видимість і назва нового шару:",

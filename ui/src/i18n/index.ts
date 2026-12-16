@@ -183,7 +183,7 @@ const TEXT_ID_MAP: Array<[string, I18nKey]> = [
   ["ctx-pin-here", "ctx.add_here"],
   ["ctx-measure-here", "ctx.measure_here"],
   ["ctx-share-here", "ctx.share_here"],
-  ["ctx-tierc-here", "ctx.tierc_here"],
+  ["ctx-tierc-here-label", "ctx.tierc_here"],
   ["qp-modal-title", "qp.title"],
   ["btn-qp-close", "common.close"],
   ["btn-qp-draw-on-map", "qp.draw_on_map"],

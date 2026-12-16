@@ -30,7 +30,7 @@ export const PT_BR_STRINGS: I18nDict = {
   "ctx.add_here": "➕ Adicionar aqui (Pin / Linha / Área)",
   "ctx.measure_here": "📏 Medir daqui",
   "ctx.share_here": "🔗 Compartilhar local",
-  "ctx.tierc_here": "🏙 Mapas de ruas",
+  "ctx.tierc_here": "Mapas de ruas",
 
   "qp.title": "➕ Adicionar aqui",
   "qp.new_layer_vis": "Visibilidade e nome da nova camada:",

@@ -129,7 +129,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
         <button type="button" id="ctx-pin-here" role="menuitem">➕ Add here (Pin / Line / Area)</button>
         <button type="button" id="ctx-measure-here" role="menuitem">📏 Measure from here</button>
         <button type="button" id="ctx-share-here" role="menuitem">🔗 Share this place</button>
-        <button type="button" id="ctx-tierc-here" role="menuitem">🏙 City street packs</button>
+        <button type="button" id="ctx-tierc-here" role="menuitem"><svg class="ctx-icon-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18"/><path d="M5 20V9l4-2v13"/><path d="M9 20V4h6v16"/><path d="M15 20v-8h4v8"/><path d="M11 8h2M11 12h2M11 16h2"/></svg><span id="ctx-tierc-here-label">City street packs</span></button>
       </div>
 
       <!-- ADD HERE / EDIT LOCAL FEATURE MINI-COMPOSER (PIN / LINE / POLYGON) -->

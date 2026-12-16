@@ -38,7 +38,7 @@ export const EN_STRINGS = {
   "ctx.add_here": "➕ Add here (Pin / Line / Area)",
   "ctx.measure_here": "📏 Measure from here",
   "ctx.share_here": "🔗 Share this place",
-  "ctx.tierc_here": "🏙 City street packs",
+  "ctx.tierc_here": "City street packs",
 
   // Quick Add / Pin Composer Modal
   "qp.title": "➕ Add Here",

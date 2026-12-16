@@ -30,7 +30,7 @@ export const ZH_CN_STRINGS: I18nDict = {
   "ctx.add_here": "➕ 在此添加（标记 / 线路 / 区域）",
   "ctx.measure_here": "📏 从此处测距",
   "ctx.share_here": "🔗 分享此位置",
-  "ctx.tierc_here": "🏙 城市街道数据包",
+  "ctx.tierc_here": "城市街道数据包",
 
   "qp.title": "➕ 在此添加",
   "qp.new_layer_vis": "新图层可见性与名称：",

@@ -30,7 +30,7 @@ export const FA_STRINGS: I18nDict = {
   "ctx.add_here": "➕ افزودن اینجا (پین / خط / محدوده)",
   "ctx.measure_here": "📏 اندازه‌گیری از اینجا",
   "ctx.share_here": "🔗 اشتراک این مکان",
-  "ctx.tierc_here": "🏙 بسته‌های خیابان شهر",
+  "ctx.tierc_here": "بسته‌های خیابان شهر",
 
   "qp.title": "➕ افزودن اینجا",
   "qp.new_layer_vis": "نمایش و نام لایه جدید:",

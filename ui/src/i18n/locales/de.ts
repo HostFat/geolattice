@@ -30,7 +30,7 @@ export const DE_STRINGS: I18nDict = {
   "ctx.add_here": "➕ Hier hinzufügen (Pin / Linie / Fläche)",
   "ctx.measure_here": "📏 Ab hier messen",
   "ctx.share_here": "🔗 Ort teilen",
-  "ctx.tierc_here": "🏙 Straßenpakete",
+  "ctx.tierc_here": "Straßenpakete",
 
   "qp.title": "➕ Hier hinzufügen",
   "qp.new_layer_vis": "Sichtbarkeit & Name der Ebene:",

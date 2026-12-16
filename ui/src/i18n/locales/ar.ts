@@ -30,7 +30,7 @@ export const AR_STRINGS: I18nDict = {
   "ctx.add_here": "➕ إضافة هنا (دبوس / خط / مساحة)",
   "ctx.measure_here": "📏 القياس من هنا",
   "ctx.share_here": "🔗 مشاركة هذا الموقع",
-  "ctx.tierc_here": "🏙 حزم شوارع المدن",
+  "ctx.tierc_here": "حزم شوارع المدن",
 
   "qp.title": "➕ إضافة هنا",
   "qp.new_layer_vis": "الخصوصية واسم الطبقة الجديدة:",

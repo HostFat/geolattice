@@ -30,7 +30,7 @@ export const RU_STRINGS: I18nDict = {
   "ctx.add_here": "➕ Добавить здесь (Метка / Линия / Зона)",
   "ctx.measure_here": "📏 Измерить отсюда",
   "ctx.share_here": "🔗 Поделиться местом",
-  "ctx.tierc_here": "🏙 Карты улиц города",
+  "ctx.tierc_here": "Карты улиц города",
 
   "qp.title": "➕ Добавить здесь",
   "qp.new_layer_vis": "Видимость и название нового слоя:",

@@ -30,7 +30,7 @@ export const TR_STRINGS: I18nDict = {
   "ctx.add_here": "➕ Buraya ekle (Pin / Çizgi / Alan)",
   "ctx.measure_here": "📏 Buradan ölç",
   "ctx.share_here": "🔗 Bu yeri paylaş",
-  "ctx.tierc_here": "🏙 Şehir sokak paketleri",
+  "ctx.tierc_here": "Şehir sokak paketleri",
 
   "qp.title": "➕ Buraya ekle",
   "qp.new_layer_vis": "Yeni katman görünürlüğü ve adı:",

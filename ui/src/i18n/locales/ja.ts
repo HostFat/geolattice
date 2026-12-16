@@ -30,7 +30,7 @@ export const JA_STRINGS: I18nDict = {
   "ctx.add_here": "➕ ここに追加 (ピン / 線 / エリア)",
   "ctx.measure_here": "📏 ここから計測",
   "ctx.share_here": "🔗 この場所を共有",
-  "ctx.tierc_here": "🏙 都市道路パック",
+  "ctx.tierc_here": "都市道路パック",
 
   "qp.title": "➕ ここに追加",
   "qp.new_layer_vis": "新しいレイヤーの公開設定と名前:",

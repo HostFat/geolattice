@@ -30,7 +30,7 @@ export const ES_STRINGS: I18nDict = {
   "ctx.add_here": "➕ Añadir aquí (Pin / Línea / Área)",
   "ctx.measure_here": "📏 Medir desde aquí",
   "ctx.share_here": "🔗 Compartir este lugar",
-  "ctx.tierc_here": "🏙 Mapas de calles",
+  "ctx.tierc_here": "Mapas de calles",
 
   "qp.title": "➕ Añadir aquí",
   "qp.new_layer_vis": "Visibilidad y nombre de la capa:",

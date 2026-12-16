@@ -1646,10 +1646,18 @@ details.collapsible-section[open] > summary {
   width: 100%;
   text-align: left;
   justify-content: flex-start;
+  gap: 6px;
   padding: 6px 8px;
   font-size: 12px;
   background: transparent;
   border-color: transparent;
+}
+.ctx-icon-svg {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  pointer-events: none;
 }
 .map-context-menu button:hover {
   background: rgba(56, 189, 248, 0.16);
