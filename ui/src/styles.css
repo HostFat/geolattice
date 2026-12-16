@@ -692,6 +692,16 @@ button.danger-btn:hover {
   font-weight: 700;
   background: var(--panel);
   padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hud-icon-svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+  pointer-events: none;
 }
 
 .zoom-controls button.hub-active {

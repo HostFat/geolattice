@@ -36,7 +36,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <button type="button" id="btn-toggle-hubs" title="Toggle spatial Layer Hub Pins on map (auto-enabled when zoomed out <= z7)">🌐</button>
             <button type="button" id="btn-gps-open" title="Opt-in GPS Privacy (disabled by default)">⌖</button>
             <button type="button" id="btn-toggle-hd-map" class="hd-btn hd-active" aria-pressed="true" title="HD Basemap Tiles from Freenet (10m roads, rail, urban areas, airports, 71k towns at z >= 6.5) — click to toggle">HD</button>
-            <button type="button" id="btn-tierc-open" class="hd-btn" title="City Street Packs (Tier C — urban streets, names & transit from local .glpack / OSM or Freenet)">🏙</button>
+            <button type="button" id="btn-tierc-open" class="hd-btn" aria-label="City Street Packs" title="City Street Packs (Tier C — urban streets, names & transit from local .glpack / OSM or Freenet)"><svg class="hud-icon-svg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18"/><path d="M5 20V9l4-2v13"/><path d="M9 20V4h6v16"/><path d="M15 20v-8h4v8"/><path d="M11 8h2M11 12h2M11 16h2"/></svg></button>
           </div>
           <div class="map-hud-stack">
             <div id="local-draft-banner" class="local-draft-banner" style="display:none;" role="status" title="Saved on this device only — may be lost until you publish to Freenet">
