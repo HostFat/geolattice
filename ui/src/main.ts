@@ -964,18 +964,25 @@ async function bootstrap(): Promise<void> {
   function setSheetOpen(open: boolean): void {
     sidebar.style.transition = "";
     sidebar.style.transform = "";
+    sidebar.style.pointerEvents = "";
     sidebar.classList.toggle("open", open);
     if (btnPanelToggle) {
+      btnPanelToggle.style.transition = "";
+      btnPanelToggle.style.transform = "";
       btnPanelToggle.classList.toggle("panel-open", open);
-      btnPanelToggle.textContent = open ? "✕" : "◀";
+      btnPanelToggle.textContent = open ? "▶" : "◀";
       btnPanelToggle.setAttribute("aria-label", open ? "Close Panel" : "Open Panel");
-      btnPanelToggle.title = open ? "Close GeoLattice Panel" : "Open GeoLattice Panel";
+      btnPanelToggle.title = open ? "Close GeoLattice Panel (or drag right)" : "Open GeoLattice Panel (or drag left)";
     }
   }
-  btnPanelToggle?.addEventListener("click", () => setSheetOpen(!sidebar.classList.contains("open")));
+  let suppressToggleClickUntil = 0;
+  btnPanelToggle?.addEventListener("click", () => {
+    if (Date.now() < suppressToggleClickUntil) return;
+    setSheetOpen(!sidebar.classList.contains("open"));
+  });
   document.getElementById("btn-sheet-close")?.addEventListener("click", () => setSheetOpen(false));
 
-  // Mobile UX: tapping the map while the bottom-sheet panel is open dismisses the panel cleanly
+  // Mobile UX: tapping the exposed map while the right-side drawer is open dismisses it cleanly
   // (capture phase prevents placing an accidental draft point/vertex on that dismiss tap!)
   const dismissSheetOnMapTap = (ev: Event): void => {
     if (window.innerWidth <= 860 && sidebar.classList.contains("open")) {
@@ -987,48 +994,147 @@ async function bootstrap(): Promise<void> {
   canvas.addEventListener("click", dismissSheetOnMapTap, true);
   canvas.addEventListener("touchend", dismissSheetOnMapTap, true);
 
-  // Mobile UX: dragging the top bar (.sheet-header) of the bottom sheet downward closes it smoothly
-  const sheetHeaderEl = sidebar.querySelector(".sheet-header") as HTMLElement | null;
-  if (sheetHeaderEl) {
-    let sheetDragStartY = 0;
-    let sheetDragDy = 0;
-    let sheetDragging = false;
-    sheetHeaderEl.addEventListener(
+  // Mobile UX: right-edge pull tab supports dragging right->left to open and left->right to close
+  const getDrawerWidth = (): number => sidebar.offsetWidth || Math.min(window.innerWidth * 0.88, 352);
+  if (btnPanelToggle) {
+    let tabStartX = 0;
+    let tabStartTime = 0;
+    let tabWasOpen = false;
+    let tabActive = false;
+    let tabDragged = false;
+    let tabLastDx = 0;
+    btnPanelToggle.addEventListener(
       "touchstart",
       (ev) => {
-        if (window.innerWidth > 860 || !sidebar.classList.contains("open") || ev.touches.length !== 1) return;
-        sheetDragging = true;
-        sheetDragStartY = ev.touches[0].clientY;
-        sheetDragDy = 0;
-        sidebar.style.transition = "none";
+        if (window.innerWidth > 860 || ev.touches.length !== 1) return;
+        tabActive = true;
+        tabDragged = false;
+        tabWasOpen = sidebar.classList.contains("open");
+        tabStartX = ev.touches[0].clientX;
+        tabStartTime = Date.now();
+        tabLastDx = 0;
       },
       { passive: true }
     );
-    sheetHeaderEl.addEventListener(
+    btnPanelToggle.addEventListener(
       "touchmove",
       (ev) => {
-        if (!sheetDragging || ev.touches.length !== 1) return;
-        const dy = Math.max(0, ev.touches[0].clientY - sheetDragStartY);
-        sheetDragDy = dy;
-        if (dy > 2) {
-          ev.preventDefault();
-          sidebar.style.transform = `translateY(${dy}px)`;
+        if (!tabActive || ev.touches.length !== 1) return;
+        const dx = ev.touches[0].clientX - tabStartX;
+        const drawerW = getDrawerWidth();
+        if (!tabDragged && Math.abs(dx) < 6) return;
+        tabDragged = true;
+        ev.preventDefault();
+        sidebar.style.transition = "none";
+        btnPanelToggle.style.transition = "none";
+        if (!tabWasOpen) {
+          const clamped = Math.max(-drawerW, Math.min(0, dx));
+          tabLastDx = clamped;
+          sidebar.style.pointerEvents = "auto";
+          sidebar.style.transform = `translateX(${drawerW + clamped}px)`;
+          btnPanelToggle.style.transform = `translate3d(${clamped}px, -50%, 0)`;
+        } else {
+          const clamped = Math.max(0, Math.min(drawerW, dx));
+          tabLastDx = clamped;
+          sidebar.style.transform = `translateX(${clamped}px)`;
+          btnPanelToggle.style.transform = `translate3d(${-drawerW + clamped}px, -50%, 0)`;
         }
       },
       { passive: false }
     );
-    const finishSheetDrag = (): void => {
-      if (!sheetDragging) return;
-      sheetDragging = false;
-      sidebar.style.transition = "";
-      sidebar.style.transform = "";
-      if (sheetDragDy >= 60) {
-        setSheetOpen(false);
+    const finishTabDrag = (): void => {
+      if (!tabActive) return;
+      tabActive = false;
+      if (!tabDragged) return;
+      suppressToggleClickUntil = Date.now() + 350;
+      const drawerW = getDrawerWidth();
+      const elapsed = Math.max(1, Date.now() - tabStartTime);
+      const vx = Math.abs(tabLastDx) / elapsed;
+      const threshold = Math.min(72, drawerW * 0.22);
+      if (!tabWasOpen) {
+        const shouldOpen = tabLastDx <= -threshold || (tabLastDx <= -24 && vx > 0.32);
+        setSheetOpen(shouldOpen);
+      } else {
+        const shouldClose = tabLastDx >= threshold || (tabLastDx >= 24 && vx > 0.32);
+        setSheetOpen(!shouldClose);
       }
-      sheetDragDy = 0;
+      tabDragged = false;
+      tabLastDx = 0;
     };
-    sheetHeaderEl.addEventListener("touchend", finishSheetDrag, { passive: true });
-    sheetHeaderEl.addEventListener("touchcancel", finishSheetDrag, { passive: true });
+    btnPanelToggle.addEventListener("touchend", finishTabDrag, { passive: true });
+    btnPanelToggle.addEventListener("touchcancel", finishTabDrag, { passive: true });
+  }
+
+  // Mobile UX: dragging the open right-side drawer left->right closes it smoothly (with vertical scroll lock)
+  {
+    let drawerStartX = 0;
+    let drawerStartY = 0;
+    let drawerStartTime = 0;
+    let drawerAxis: "none" | "x" | "y" = "none";
+    let drawerTracking = false;
+    let drawerLastDx = 0;
+    sidebar.addEventListener(
+      "touchstart",
+      (ev) => {
+        if (window.innerWidth > 860 || !sidebar.classList.contains("open") || ev.touches.length !== 1) return;
+        const target = ev.target as HTMLElement | null;
+        if (target && /^(INPUT|TEXTAREA|SELECT|OPTION)$/.test(target.tagName)) return;
+        drawerTracking = true;
+        drawerAxis = "none";
+        drawerStartX = ev.touches[0].clientX;
+        drawerStartY = ev.touches[0].clientY;
+        drawerStartTime = Date.now();
+        drawerLastDx = 0;
+      },
+      { passive: true }
+    );
+    sidebar.addEventListener(
+      "touchmove",
+      (ev) => {
+        if (!drawerTracking || ev.touches.length !== 1) return;
+        const dx = ev.touches[0].clientX - drawerStartX;
+        const dy = ev.touches[0].clientY - drawerStartY;
+        if (drawerAxis === "none") {
+          if (Math.hypot(dx, dy) < 8) return;
+          if (dx > 0 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+            drawerAxis = "x";
+            sidebar.style.transition = "none";
+            if (btnPanelToggle) btnPanelToggle.style.transition = "none";
+          } else {
+            drawerAxis = "y";
+            return;
+          }
+        }
+        if (drawerAxis !== "x") return;
+        ev.preventDefault();
+        const drawerW = getDrawerWidth();
+        const clamped = Math.max(0, Math.min(drawerW, dx));
+        drawerLastDx = clamped;
+        sidebar.style.transform = `translateX(${clamped}px)`;
+        if (btnPanelToggle) {
+          btnPanelToggle.style.transform = `translate3d(${-drawerW + clamped}px, -50%, 0)`;
+        }
+      },
+      { passive: false }
+    );
+    const finishDrawerDrag = (): void => {
+      if (!drawerTracking) return;
+      drawerTracking = false;
+      if (drawerAxis !== "x") {
+        drawerAxis = "none";
+        return;
+      }
+      drawerAxis = "none";
+      const drawerW = getDrawerWidth();
+      const elapsed = Math.max(1, Date.now() - drawerStartTime);
+      const vx = drawerLastDx / elapsed;
+      const threshold = Math.min(75, drawerW * 0.24);
+      const shouldClose = drawerLastDx >= threshold || (drawerLastDx >= 28 && vx > 0.35);
+      setSheetOpen(!shouldClose);
+      drawerLastDx = 0;
+    };
+    sidebar.addEventListener("touchend", finishDrawerDrag, { passive: true });
+    sidebar.addEventListener("touchcancel", finishDrawerDrag, { passive: true });
   }
   document.getElementById("btn-about-mobile")?.addEventListener("click", () => {
     aboutModal.style.display = "flex";

@@ -465,28 +465,17 @@ export function createLayerExplorer(opts: {
     areaCount: number,
     activeCountedInArea: boolean
   ): void {
-    const btnPin = btnOpen.querySelector(".layer-picker-pin") as HTMLElement | null;
+    btnOpen.classList.remove("layer-status-live", "layer-status-sample", "layer-status-draft");
     if (activeLayer && !hiddenSet.has(activeLayer.layerId)) {
       const star = isLayerFavorite(activeLayer) ? "★ " : "";
       const tag = activeLayer.weightClass === "Heavy" ? " [H]" : "";
       const isLive = Boolean(activeLayer.freenetLayerContractId);
       const isSample = opts.defaultDemoIds.has(activeLayer.layerId) && !isLive;
-      if (btnPin) {
-        btnPin.textContent = isLive ? "🟢" : isSample ? "🧪" : "⚠";
-        btnPin.title = isLive
-          ? "LIVE public layer on Freenet P2P"
-          : isSample
-            ? "Built-in Sample layer (local only)"
-            : "Local Draft — NOT published on Freenet yet (may be lost)";
-      }
+      btnOpen.classList.add(isLive ? "layer-status-live" : isSample ? "layer-status-sample" : "layer-status-draft");
       btnLabel.textContent = `${star}${activeLayer.name}${tag}`;
       const statusText = isLive ? "LIVE on Freenet" : isSample ? "Built-in Sample (local)" : "Local Draft — NOT on Freenet";
       btnOpen.title = `${activeLayer.name} (${activeLayer.weightClass} · ${statusText}) — Click to browse or switch layers`;
     } else {
-      if (btnPin) {
-        btnPin.textContent = "📍";
-        btnPin.title = "";
-      }
       btnLabel.textContent =
         hiddenSet.size > 0
           ? `All layers hidden (${hiddenSet.size}) — Explore`

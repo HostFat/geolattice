@@ -120,21 +120,27 @@ async function main() {
     const mobileBrand = (await root.locator("#brand-title").textContent())?.trim();
     const mobilePanelClosed = (await root.locator("#btn-panel-toggle").textContent())?.trim();
     const edgeTabBox = await root.locator("#btn-panel-toggle").boundingBox();
+    const topbarFavCount = await root.locator(".topbar #btn-fav-layer").count();
+    const pickerPinCount = await root.locator("#btn-layer-explorer .layer-picker-pin").count();
+    const pickerBrowseIcon = (await root.locator("#btn-layer-explorer .layer-picker-browse").textContent())?.trim();
     const tmTruncated = await root.locator("#tm-label").evaluate((el) => el.scrollWidth > el.clientWidth + 1);
     if (
       mobileBrand !== "GeoLattice" ||
       mobilePanelClosed !== "◀" ||
       !edgeTabBox ||
       edgeTabBox.x + edgeTabBox.width < 385 ||
+      topbarFavCount !== 0 ||
+      pickerPinCount !== 0 ||
+      pickerBrowseIcon !== "⇄" ||
       boxesOverlap(topbarBox, edgeTabBox) ||
       boxesOverlap(tmBox, edgeTabBox) ||
       tmTruncated
     ) {
       throw new Error(
-        `Mobile compact chrome mismatch: brand="${mobileBrand}", panel="${mobilePanelClosed}", edgeTab=${JSON.stringify(edgeTabBox)}, tmTruncated=${tmTruncated}`
+        `Mobile compact chrome mismatch: brand="${mobileBrand}", panel="${mobilePanelClosed}", edgeTab=${JSON.stringify(edgeTabBox)}, topbarFav=${topbarFavCount}, pickerPin=${pickerPinCount}, browse="${pickerBrowseIcon}", tmTruncated=${tmTruncated}`
       );
     }
-    console.log(`[mobile-audit] Single-row wide mobile topbar (${Math.round(topbarBox.height)}px), right-edge panel tab "◀", and untruncated 2-row Time Machine verified!`);
+    console.log(`[mobile-audit] Single-row ultra-wide mobile topbar (${Math.round(topbarBox.height)}px, no ☆/icon/caret), right-edge tab "◀", and untruncated 2-row Time Machine verified!`);
     console.log(`[mobile-audit] Zero overlap & zero horizontal overflow verified at 390x844!`);
 
     // 2. Open + New Layer via Layer Explorer header (#btn-le-new-layer), verify backdrop click closes it, then reset demo
@@ -162,16 +168,30 @@ async function main() {
     await root.locator("#about-modal").waitFor({ state: "hidden", timeout: 5_000 });
     console.log(`[mobile-audit] Clickable GeoLattice brand guide modal open/backdrop-close OK!`);
 
-    // 3. Tap mobile bottom-sheet toggle (`☰` -> `✕`) -> verify sidebar opens cleanly & ZERO buttons wrap onto 2 lines!
+    // 3. Tap right-edge pull tab (`◀` -> `▶`) -> verify right-side drawer slides in right->left cleanly & ZERO buttons wrap onto 2 lines!
     await root.locator("#btn-panel-toggle").click();
     await page.waitForTimeout(350);
     const mobilePanelOpen = (await root.locator("#btn-panel-toggle").textContent())?.trim();
-    if (mobilePanelOpen !== "✕") {
-      throw new Error(`Expected panel toggle icon to become "✕" when open, got "${mobilePanelOpen}"`);
+    if (mobilePanelOpen !== "▶") {
+      throw new Error(`Expected panel toggle icon to become "▶" when open, got "${mobilePanelOpen}"`);
     }
     const sheetBox = await root.locator("#sidebar").boundingBox();
-    if (!sheetBox || sheetBox.width > 390 || sheetBox.y + sheetBox.height > 844) {
-      throw new Error(`Mobile bottom sheet out of bounds: ${JSON.stringify(sheetBox)}`);
+    const openTabBox = await root.locator("#btn-panel-toggle").boundingBox();
+    if (
+      !sheetBox ||
+      sheetBox.width > 390 ||
+      sheetBox.x < 30 ||
+      sheetBox.x + sheetBox.width > 391 ||
+      sheetBox.y + sheetBox.height > 844 ||
+      !openTabBox ||
+      openTabBox.x < 0 ||
+      Math.abs(openTabBox.x + openTabBox.width - sheetBox.x) > 4
+    ) {
+      throw new Error(`Mobile right-side drawer out of bounds: sheet=${JSON.stringify(sheetBox)}, openTab=${JSON.stringify(openTabBox)}`);
+    }
+    const sidebarFavVisible = await root.locator("#sidebar #btn-fav-layer").isVisible();
+    if (!sidebarFavVisible) {
+      throw new Error("Expected #btn-fav-layer to be visible inside #sidebar LDI card!");
     }
     const wrappedBtns = await root.locator("#sidebar button").evaluateAll((els) =>
       els
@@ -323,14 +343,34 @@ async function main() {
     }
     console.log(`[mobile-audit] Layer Explorer on 390x844 + Unhide 1 -> Hidden (6), Restore All -> Hidden (0) OK!`);
 
-    // 7. Tap-on-map closes open mobile bottom-sheet automatically (#36) + Layer Hub Pins toggle (#31) + GPS confirmation modal (#36)
-    await root.locator("#map-canvas").click({ position: { x: 250, y: 160 } });
+    // 7. Swipe left->right on open right-side drawer closes it + tap-on-map closes it + Layer Hub Pins + GPS modal
+    await root.locator("#sidebar").evaluate((el) => {
+      const mkTouch = (x, y) => new Touch({ identifier: 1, target: el, clientX: x, clientY: y, pageX: x, pageY: y });
+      const t0 = mkTouch(120, 320);
+      el.dispatchEvent(new TouchEvent("touchstart", { touches: [t0], targetTouches: [t0], changedTouches: [t0], bubbles: true, cancelable: true }));
+      const t1 = mkTouch(200, 322);
+      el.dispatchEvent(new TouchEvent("touchmove", { touches: [t1], targetTouches: [t1], changedTouches: [t1], bubbles: true, cancelable: true }));
+      const t2 = mkTouch(290, 324);
+      el.dispatchEvent(new TouchEvent("touchmove", { touches: [t2], targetTouches: [t2], changedTouches: [t2], bubbles: true, cancelable: true }));
+      el.dispatchEvent(new TouchEvent("touchend", { touches: [], targetTouches: [], changedTouches: [t2], bubbles: true, cancelable: true }));
+    });
+    await page.waitForTimeout(300);
+    const drawerAfterSwipe = await root.locator("#sidebar").evaluate((el) => el.classList.contains("open"));
+    if (drawerAfterSwipe) {
+      throw new Error("Expected dragging the right-side drawer left->right to close it!");
+    }
+    console.log(`[mobile-audit] Drag left->right closed right-side drawer cleanly!`);
+
+    // Re-open drawer, then verify tapping the exposed left map strip closes it automatically
+    await root.locator("#btn-panel-toggle").click();
+    await page.waitForTimeout(300);
+    await root.locator("#map-canvas").click({ position: { x: 20, y: 520 } });
     await page.waitForTimeout(300);
     const sheetStillOpen = await root.locator("#sidebar").evaluate((el) => el.classList.contains("open"));
     if (sheetStillOpen) {
-      throw new Error("Expected tapping the map to automatically close the open mobile bottom sheet!");
+      throw new Error("Expected tapping the exposed map strip to automatically close the open right-side drawer!");
     }
-    console.log(`[mobile-audit] Tap-on-map auto-closed mobile bottom sheet cleanly!`);
+    console.log(`[mobile-audit] Tap-on-map auto-closed mobile right-side drawer cleanly!`);
 
     await root.locator("#btn-toggle-hubs").click();
     await page.waitForTimeout(200);

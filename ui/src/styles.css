@@ -322,6 +322,14 @@ button.primary {
   font-weight: 600;
 }
 
+button.fav-layer-btn {
+  flex: 0 0 38px;
+  width: 38px;
+  min-width: 38px;
+  padding: 0;
+  font-size: 16px;
+}
+
 button.fav-active {
   border-color: var(--amber);
   color: var(--amber);
@@ -433,13 +441,31 @@ button.fav-active {
   align-items: center;
   gap: 6px;
   min-width: 170px;
-  max-width: 320px;
-  background: #0f172a;
-  border: 1px solid var(--panel-border);
-  border-radius: 7px;
-  padding: 5px 9px;
+  max-width: 340px;
+  background: rgba(30, 41, 59, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  border-radius: 999px;
+  padding: 5px 11px;
   text-align: left;
   overflow: hidden;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.layer-picker-btn:hover {
+  background: rgba(30, 41, 59, 1);
+  border-color: var(--accent);
+}
+
+.layer-picker-btn.layer-status-live {
+  border-left: 3px solid var(--emerald);
+}
+
+.layer-picker-btn.layer-status-sample {
+  border-left: 3px solid var(--accent);
+}
+
+.layer-picker-btn.layer-status-draft {
+  border-left: 3px solid var(--amber);
 }
 
 .layer-picker-label {
@@ -465,9 +491,12 @@ button.fav-active {
   flex-shrink: 0;
 }
 
-.layer-picker-caret {
-  color: var(--muted);
-  font-size: 11px;
+.layer-picker-browse {
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  opacity: 0.85;
   flex-shrink: 0;
 }
 
@@ -1029,55 +1058,42 @@ details.collapsible-section[open] > summary {
     min-width: 0 !important;
     max-width: none;
     min-height: 34px;
-    padding: 4px 7px;
+    padding: 4px 10px;
     font-size: 12px;
-  }
-
-  .topbar .topbar-icon-btn {
-    width: 34px;
-    min-width: 34px;
-    min-height: 34px;
-    padding: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
   }
 
   .panel-edge-tab {
     position: fixed;
     right: 0;
-    top: 42%;
-    transform: translateY(-50%);
-    z-index: 26;
+    top: 44%;
+    transform: translate3d(0, -50%, 0);
+    z-index: 36;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     width: 28px;
     min-width: 28px;
-    min-height: 58px;
+    min-height: 60px;
     padding: 10px 4px;
     border-radius: 10px 0 0 10px;
     border: 1px solid rgba(56, 189, 248, 0.55);
     border-right: none;
-    background: rgba(15, 23, 42, 0.94);
+    background: rgba(15, 23, 42, 0.95);
     color: var(--accent);
     font-size: 14px;
     font-weight: 700;
     box-shadow: -4px 4px 16px rgba(0, 0, 0, 0.45);
     backdrop-filter: blur(8px);
     cursor: pointer;
-    transition: top 0.2s ease, transform 0.2s ease, background 0.15s ease;
+    touch-action: none;
+    will-change: transform;
+    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), background 0.15s ease, border-color 0.15s ease;
   }
 
   .panel-edge-tab.panel-open {
-    top: 66px;
-    transform: none;
-    z-index: 36;
-    min-height: 40px;
-    width: 32px;
+    transform: translate3d(calc(-1 * min(88vw, 352px)), -50%, 0);
     background: rgba(30, 41, 59, 0.96);
-    border-color: rgba(248, 113, 113, 0.55);
+    border-color: rgba(56, 189, 248, 0.65);
     color: #f8fafc;
   }
 
@@ -1102,24 +1118,28 @@ details.collapsible-section[open] > summary {
     font-size: 16px;
   }
 
-  /* Transform fixed desktop sidebar into a slide-up mobile Bottom Sheet */
+  /* Transform desktop sidebar into a slide-in right-edge mobile drawer (drag left->right to close) */
   .sidebar {
-    top: auto;
-    left: 8px;
-    right: 8px;
-    bottom: calc(82px + env(safe-area-inset-bottom));
-    width: auto;
-    max-height: 64dvh;
-    border-radius: 14px;
-    transform: translateY(calc(100% + 120px));
-    transition: transform 0.22s ease;
+    top: calc(max(8px, env(safe-area-inset-top)) + 54px);
+    left: auto;
+    right: 0;
+    bottom: calc(80px + env(safe-area-inset-bottom));
+    width: min(88vw, 352px);
+    max-height: none;
+    border-radius: 14px 0 0 14px;
+    border-right: none;
+    transform: translateX(calc(100% + 4px));
+    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.24s ease;
     pointer-events: none;
-    box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.55);
+    touch-action: pan-y;
+    will-change: transform;
+    box-shadow: none;
   }
 
   .sidebar.open {
-    transform: translateY(0);
+    transform: translateX(0);
     pointer-events: auto;
+    box-shadow: -10px 0 32px rgba(0, 0, 0, 0.58);
   }
 
   .sheet-header {

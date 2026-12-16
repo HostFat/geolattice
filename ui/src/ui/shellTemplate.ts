@@ -19,13 +19,11 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
       <div class="left-overlay">
         <div class="topbar">
           <button type="button" id="brand-title" class="brand brand-btn" title="About GeoLattice — Censorship-Resistant Maps on Freenet">GeoLattice</button>
-          <button type="button" id="btn-layer-explorer" class="layer-picker-btn" title="Open Layer Explorer">
-            <span class="layer-picker-pin">📍</span>
+          <button type="button" id="btn-layer-explorer" class="layer-picker-btn" title="Browse &amp; switch layers">
             <span id="layer-picker-label" class="layer-picker-label">Loading layers…</span>
             <span id="nearby-layers-badge" class="nearby-badge" style="display:none;"></span>
-            <span class="layer-picker-caret">▾</span>
+            <span class="layer-picker-browse" aria-hidden="true">⇄</span>
           </button>
-          <button id="btn-fav-layer" class="topbar-icon-btn" title="Pin to Favorites ★">☆</button>
           <button type="button" id="node-status" class="pill hide-mobile node-status-btn" title="Freenet node status — click to reconnect">Node: checking…</button>
           <button id="btn-about-open" class="pill hide-mobile" style="cursor:pointer;">About</button>
         </div>
@@ -556,10 +554,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
 
       <aside id="sidebar" class="sidebar simple-mode">
         <div class="sheet-header">
-          <div>
-            <div class="sheet-handle"></div>
-            <strong style="font-size:12px;">GeoLattice Panel</strong>
-          </div>
+          <strong style="font-size:12px;">GeoLattice Panel</strong>
           <div style="display:flex;gap:6px;">
             <button id="btn-about-mobile" class="pill">About</button>
             <button id="btn-sheet-close">Close ✕</button>
@@ -600,6 +595,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <div class="row">
               <button type="button" id="btn-share-active-layer" class="primary" title="Create a shareable Freenet link, Map Card PNG & QR for this layer">🔗 Share</button>
               <button id="btn-layer-still-valid" title="Cast an anonymous 17-bit PoW endorsement (1 per user per 72h) so quality layers rank higher">▲ Endorse</button>
+              <button type="button" id="btn-fav-layer" class="fav-layer-btn" title="Pin active layer to Favorites ★">☆</button>
             </div>
             <div class="row">
               <button id="btn-hide-active-layer" title="Hide the active layer locally (samples or Freenet layers)">Hide Layer</button>
