@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="gl-bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#070d19"/>
+    </linearGradient>
+    <linearGradient id="gl-cyan" x1="12" y1="10" x2="52" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+    <linearGradient id="gl-pin" x1="32" y1="12" x2="32" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7dd3fc"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#gl-bg)" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="2"/>
+  <!-- Geometric latitude/longitude lattice globe -->
+  <circle cx="32" cy="34" r="20" stroke="url(#gl-cyan)" stroke-width="1.8" stroke-opacity="0.75"/>
+  <ellipse cx="32" cy="34" rx="10.5" ry="20" stroke="#38bdf8" stroke-width="1.35" stroke-opacity="0.5"/>
+  <path d="M13 34H51" stroke="#38bdf8" stroke-width="1.35" stroke-opacity="0.48"/>
+  <path d="M16 24.5C21 26.8 26.4 28 32 28C37.6 28 43 26.8 48 24.5" stroke="#38bdf8" stroke-width="1.25" stroke-opacity="0.42"/>
+  <path d="M16 43.5C21 41.2 26.4 40 32 40C37.6 40 43 41.2 48 43.5" stroke="#38bdf8" stroke-width="1.25" stroke-opacity="0.42"/>
+  <!-- Lattice P2P vertices -->
+  <circle cx="21.5" cy="34" r="2.2" fill="#34d399"/>
+  <circle cx="42.5" cy="34" r="2.2" fill="#34d399"/>
+  <circle cx="32" cy="46.5" r="2.1" fill="#38bdf8"/>
+  <!-- Map pin centered on the lattice -->
+  <path d="M32 11C25.9 11 21 15.9 21 22C21 29.8 32 41.2 32 41.2C32 41.2 43 29.8 43 22C43 15.9 38.1 11 32 11Z" fill="#070d19" stroke="url(#gl-pin)" stroke-width="2.4" stroke-linejoin="round"/>
+  <circle cx="32" cy="22" r="4.2" fill="#34d399"/>
+</svg>

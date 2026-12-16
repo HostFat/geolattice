@@ -1,0 +1,21 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "geolattice",
+  "compatibility_date": "2026-12-16",
+  "observability": {
+    "enabled": true
+  },
+  "routes": [
+    {
+      "pattern": "geolattice.org",
+      "custom_domain": true
+    },
+    {
+      "pattern": "www.geolattice.org",
+      "custom_domain": true
+    }
+  ],
+  "assets": {
+    "directory": "site"
+  }
+}

@@ -1,0 +1,19 @@
+# GeoLattice
+
+> Decentralized, censorship-resistant collaborative maps running natively on Freenet P2P.
+
+- Website: https://geolattice.org/
+- Source Code: https://github.com/HostFat/geolattice (LGPL-3.0-or-later)
+- Freenet Web Container ID: `757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN`
+- Local Node URL: http://127.0.0.1:7509/v1/contract/web/757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/
+- Universal Freenet Link: https://freenet.org/open/#757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/
+- Public Web Gateway: https://web.freenet.org/v1/contract/web/757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/
+
+## Core Capabilities
+
+- **Zero-CDN 3-Tier Vector Basemaps**: Tier A bundled offline world + ~4,500 cities, Tier B on-demand Freenet P2P HD tiles & ~73,000 GeoNames municipalities/airports, Tier C modular OpenStreetMap City Street Packs.
+- **13 Rust/WASM Freenet Contracts + User Delegate**: Layer, SpatialBucket, ShardManifest, LdiAnnounce, ModFilter, Signal, PowSignal, MediaChunk, MediaManifest, PointHeavy, Join, TileIndex, and UserDelegate (`user-delegate v0.4`).
+- **Geometries & Media**: Points, directed/undirected LineStrings, and Polygons in Light layers (<= 4 KiB points, <= 512 KiB photos) or Heavy archive layers (<= 64 KiB dossiers, revisions, audio transcripts, <= 24 MiB multi-chunk PDFs/audio/video), plus GeoJSON/KML/GPX import & export.
+- **Privacy & Verification**: Automatic EXIF/GPS stripping before upload, built-in C2PA Content Credentials inspection, optional hybrid post-quantum EXIF encryption (`ML-KEM-768 + X25519`), and opt-in coarse GPS rounding.
+- **Anti-Censorship & Governance**: Time Machine timeline replay & temporal diffs, 1-Click Hard Fork with parent `ForkNotice`, non-destructive `ModFilter` & partial redactions, `OwnerCanary` + contested succession, `Presidio` media quarantine/freeze epochs, `Raid Mode`, delegated Safety Mods, and 72h asymmetric PoW Contest/Defend discovery signals.
+- **Sovereign Custody**: Standard 24-word BIP39 Ed25519 backup/restore, per-layer Forget, one-click identity burn/rotation, and full local workspace wipe.

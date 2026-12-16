@@ -18,3 +18,8 @@ secrets/
 *.tmp
 *.log
 web-container-keys.toml
+
+.dev.vars*
+!.dev.vars.example
+.env*
+!.env.example
