@@ -36,7 +36,7 @@ import { CivicPoint, Coord, PointGeometry, PROVENANCE_COLORS } from "../types/mo
 export interface MapViewport {
   centerLat: number;
   centerLon: number;
-  zoom: number; // 1.5 .. 16
+  zoom: number; // 1.5 .. 18.5
 }
 
 export interface ExtraLayerOverlay {
@@ -253,7 +253,7 @@ export class OfflineVectorMap {
     this.vp = {
       centerLat: clampLat(vp.centerLat ?? this.vp.centerLat),
       centerLon: wrapLon(vp.centerLon ?? this.vp.centerLon),
-      zoom: Math.max(1.5, Math.min(16, vp.zoom ?? this.vp.zoom)),
+      zoom: Math.max(1.5, Math.min(18.5, vp.zoom ?? this.vp.zoom)),
     };
     this.render();
   }
@@ -278,7 +278,7 @@ export class OfflineVectorMap {
   }
 
   zoomAt(canvasX: number, canvasY: number, delta: number): void {
-    const newZoom = Math.max(1.5, Math.min(16, this.vp.zoom + delta));
+    const newZoom = Math.max(1.5, Math.min(18.5, this.vp.zoom + delta));
     if (Math.abs(newZoom - this.vp.zoom) < 1e-6) return;
     const rect = this.canvas.getBoundingClientRect();
     const w = Math.max(320, rect.width);
@@ -697,49 +697,87 @@ export class OfflineVectorMap {
               this.drawRingPath(ln.ring, w, h, lonOff, false);
               ctx.stroke();
             }
-            // Residential streets
+            // Residential streets (scaled clearly up to z18.5)
+            const z = this.vp.zoom;
             ctx.lineCap = "round";
             ctx.lineJoin = "round";
-            ctx.strokeStyle = "rgba(148, 175, 208, 0.42)";
-            ctx.lineWidth = this.vp.zoom >= 14.5 ? 2.0 : 1.05;
+            const resW = z >= 17 ? 4.4 : z >= 15.5 ? 3.1 : z >= 14.5 ? 2.1 : 1.15;
+            if (z >= 15.5) {
+              ctx.strokeStyle = "rgba(8, 15, 28, 0.72)";
+              ctx.lineWidth = resW + 1.8;
+              for (let i = 0; i < tile.lines.length; i++) {
+                const ln = tile.lines[i];
+                if (ln.kind !== GltLineKind.ResidentialRoad || z < ln.minZoom) continue;
+                if (!ringVisible(ln.ring, lonOff)) continue;
+                this.drawRingPath(ln.ring, w, h, lonOff, false);
+                ctx.stroke();
+              }
+            }
+            ctx.strokeStyle = z >= 15.5 ? "rgba(176, 200, 228, 0.68)" : "rgba(148, 175, 208, 0.48)";
+            ctx.lineWidth = resW;
             for (let i = 0; i < tile.lines.length; i++) {
               const ln = tile.lines[i];
-              if (ln.kind !== GltLineKind.ResidentialRoad || this.vp.zoom < ln.minZoom) continue;
+              if (ln.kind !== GltLineKind.ResidentialRoad || z < ln.minZoom) continue;
               if (!ringVisible(ln.ring, lonOff)) continue;
               this.drawRingPath(ln.ring, w, h, lonOff, false);
               ctx.stroke();
             }
             // Secondary & tertiary avenues
-            ctx.strokeStyle = "rgba(176, 204, 232, 0.62)";
-            ctx.lineWidth = this.vp.zoom >= 14 ? 2.6 : 1.5;
+            const secW = z >= 17 ? 5.8 : z >= 15.5 ? 4.0 : z >= 14 ? 2.6 : 1.5;
+            if (z >= 15) {
+              ctx.strokeStyle = "rgba(8, 15, 28, 0.76)";
+              ctx.lineWidth = secW + 2.0;
+              for (let i = 0; i < tile.lines.length; i++) {
+                const ln = tile.lines[i];
+                if (ln.kind !== GltLineKind.SecondaryRoad || z < ln.minZoom) continue;
+                if (!ringVisible(ln.ring, lonOff)) continue;
+                this.drawRingPath(ln.ring, w, h, lonOff, false);
+                ctx.stroke();
+              }
+            }
+            ctx.strokeStyle = "rgba(196, 220, 245, 0.78)";
+            ctx.lineWidth = secW;
             for (let i = 0; i < tile.lines.length; i++) {
               const ln = tile.lines[i];
-              if (ln.kind !== GltLineKind.SecondaryRoad || this.vp.zoom < ln.minZoom) continue;
+              if (ln.kind !== GltLineKind.SecondaryRoad || z < ln.minZoom) continue;
               if (!ringVisible(ln.ring, lonOff)) continue;
               this.drawRingPath(ln.ring, w, h, lonOff, false);
               ctx.stroke();
             }
             // Primary arterials
-            ctx.strokeStyle = "rgba(226, 184, 108, 0.78)";
-            ctx.lineWidth = this.vp.zoom >= 14 ? 3.2 : 2.1;
+            const priW = z >= 17 ? 7.0 : z >= 15.5 ? 5.0 : z >= 14 ? 3.3 : 2.1;
+            if (z >= 14.5) {
+              ctx.strokeStyle = "rgba(8, 15, 28, 0.80)";
+              ctx.lineWidth = priW + 2.2;
+              for (let i = 0; i < tile.lines.length; i++) {
+                const ln = tile.lines[i];
+                if (ln.kind !== GltLineKind.PrimaryRoad || z < ln.minZoom) continue;
+                if (!ringVisible(ln.ring, lonOff)) continue;
+                this.drawRingPath(ln.ring, w, h, lonOff, false);
+                ctx.stroke();
+              }
+            }
+            ctx.strokeStyle = "rgba(236, 194, 114, 0.88)";
+            ctx.lineWidth = priW;
             for (let i = 0; i < tile.lines.length; i++) {
               const ln = tile.lines[i];
-              if (ln.kind !== GltLineKind.PrimaryRoad || this.vp.zoom < ln.minZoom) continue;
+              if (ln.kind !== GltLineKind.PrimaryRoad || z < ln.minZoom) continue;
               if (!ringVisible(ln.ring, lonOff)) continue;
               this.drawRingPath(ln.ring, w, h, lonOff, false);
               ctx.stroke();
             }
             // Motorways / expressways
+            const mwW = z >= 17 ? 8.2 : z >= 15.5 ? 5.8 : 3.6;
             for (let i = 0; i < tile.lines.length; i++) {
               const ln = tile.lines[i];
-              if (ln.kind !== GltLineKind.Motorway || this.vp.zoom < ln.minZoom) continue;
+              if (ln.kind !== GltLineKind.Motorway || z < ln.minZoom) continue;
               if (!ringVisible(ln.ring, lonOff)) continue;
               this.drawRingPath(ln.ring, w, h, lonOff, false);
-              ctx.strokeStyle = "rgba(10, 18, 32, 0.78)";
-              ctx.lineWidth = 4.2;
+              ctx.strokeStyle = "rgba(10, 18, 32, 0.84)";
+              ctx.lineWidth = mwW + 2.4;
               ctx.stroke();
-              ctx.strokeStyle = "rgba(245, 178, 72, 0.9)";
-              ctx.lineWidth = 2.4;
+              ctx.strokeStyle = "rgba(245, 178, 72, 0.94)";
+              ctx.lineWidth = mwW;
               ctx.stroke();
             }
             // Rail & Metro lines
@@ -906,33 +944,96 @@ export class OfflineVectorMap {
             ctx.fillText(label, sx + 2, sy);
           }
 
-          // Street names at z >= 13.0 (deduplicated per visible screen)
+          // Street names at z >= 13.0 — prioritized by road hierarchy & rotated cleanly along the road!
           if (this.vp.zoom >= 13.0) {
-            const seenStreetNames = new Set<string>();
-            ctx.font = "600 9.5px system-ui, -apple-system, sans-serif";
-            for (let i = 0; i < tile.lines.length; i++) {
-              const ln = tile.lines[i];
-              if (!ln.name || seenStreetNames.has(ln.name) || this.vp.zoom < ln.minZoom) continue;
-              if (ln.kind === GltLineKind.ResidentialRoad && this.vp.zoom < 14.2) continue;
-              const c = ln.ring.coords;
-              if (c.length < 4) continue;
-              const midIdx = Math.floor(c.length / 4) * 2;
-              const mlon = c[midIdx];
-              const mlat = c[midIdx + 1];
-              if (mlat < visMinLat || mlat > visMaxLat) continue;
-              const [sx, sy] = this.project(mlon, mlat, w, h, 0);
-              if (sx < 24 || sx > w - 64 || sy < 44 || sy > h - 94) continue;
-              const tw = ctx.measureText(ln.name).width;
-              const box: LabelBox = { x1: sx - 4, y1: sy - 7, x2: sx + tw + 8, y2: sy + 7 };
-              if (collides(placed, box)) continue;
-              placed.push(box);
-              seenStreetNames.add(ln.name);
-              ctx.lineWidth = 2.5;
-              ctx.strokeStyle = "rgba(11, 18, 32, 0.88)";
-              ctx.strokeText(ln.name, sx, sy);
-              ctx.fillStyle = ln.kind === GltLineKind.PrimaryRoad || ln.kind === GltLineKind.Motorway ? "#fde68a" : "#e2e8f0";
-              ctx.fillText(ln.name, sx, sy);
+            const z = this.vp.zoom;
+            const fontPx = z >= 16.5 ? 12.5 : z >= 14.8 ? 11.5 : 10.5;
+            const placedByName = new Map<string, Array<[number, number]>>();
+            const kindPriority: GltLineKind[] = [
+              GltLineKind.Motorway,
+              GltLineKind.PrimaryRoad,
+              GltLineKind.SecondaryRoad,
+              GltLineKind.ResidentialRoad,
+            ];
+            ctx.font = `600 ${fontPx}px system-ui, -apple-system, sans-serif`;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.lineJoin = "round";
+
+            for (const targetKind of kindPriority) {
+              if (targetKind === GltLineKind.ResidentialRoad && z < 14.0) continue;
+              for (let i = 0; i < tile.lines.length; i++) {
+                const ln = tile.lines[i];
+                if (ln.kind !== targetKind || !ln.name || z < ln.minZoom) continue;
+                const c = ln.ring.coords;
+                if (c.length < 4) continue;
+
+                // Pick the longest visible segment on screen for crisp placement & rotation angle
+                let bestSegLen = 0;
+                let bestMx = 0;
+                let bestMy = 0;
+                let bestAngle = 0;
+                for (let j = 0; j + 3 < c.length; j += 2) {
+                  const [x1, y1] = this.project(c[j], c[j + 1], w, h, 0);
+                  const [x2, y2] = this.project(c[j + 2], c[j + 3], w, h, 0);
+                  const mx = (x1 + x2) * 0.5;
+                  const my = (y1 + y2) * 0.5;
+                  if (mx < 28 || mx > w - 64 || my < 46 || my > h - 92) continue;
+                  const segLen = Math.hypot(x2 - x1, y2 - y1);
+                  if (segLen > bestSegLen) {
+                    bestSegLen = segLen;
+                    bestMx = mx;
+                    bestMy = my;
+                    let ang = Math.atan2(y2 - y1, x2 - x1);
+                    if (ang > Math.PI / 2) ang -= Math.PI;
+                    else if (ang < -Math.PI / 2) ang += Math.PI;
+                    bestAngle = ang;
+                  }
+                }
+                if (bestSegLen < (z >= 16 ? 26 : 18)) continue;
+
+                // Allow long avenues to repeat only if spaced >= 240px apart on screen
+                const prevPts = placedByName.get(ln.name);
+                if (prevPts && prevPts.some(([px, py]) => Math.hypot(px - bestMx, py - bestMy) < 240)) {
+                  continue;
+                }
+
+                const tw = ctx.measureText(ln.name).width;
+                const halfW = tw * 0.5 + 3;
+                const halfH = fontPx * 0.65;
+                const cosA = Math.abs(Math.cos(bestAngle));
+                const sinA = Math.abs(Math.sin(bestAngle));
+                // Compact axis-aligned projection of rotated text box (keeps steep streets from blocking parallel neighbors)
+                const effHalfX = Math.max(halfH, halfW * cosA * 0.72 + halfH * sinA);
+                const effHalfY = Math.max(halfH, halfW * sinA * 0.72 + halfH * cosA);
+                const box: LabelBox = {
+                  x1: bestMx - effHalfX,
+                  y1: bestMy - effHalfY,
+                  x2: bestMx + effHalfX,
+                  y2: bestMy + effHalfY,
+                };
+                if (collides(placed, box)) continue;
+                placed.push(box);
+                if (prevPts) prevPts.push([bestMx, bestMy]);
+                else placedByName.set(ln.name, [[bestMx, bestMy]]);
+
+                ctx.save();
+                ctx.translate(bestMx, bestMy);
+                ctx.rotate(bestAngle);
+                ctx.lineWidth = 3.4;
+                ctx.strokeStyle = "rgba(8, 14, 26, 0.94)";
+                ctx.strokeText(ln.name, 0, 0);
+                ctx.fillStyle =
+                  ln.kind === GltLineKind.PrimaryRoad || ln.kind === GltLineKind.Motorway
+                    ? "#fde68a"
+                    : ln.kind === GltLineKind.SecondaryRoad
+                      ? "#f1f5f9"
+                      : "#cbd5e1";
+                ctx.fillText(ln.name, 0, 0);
+                ctx.restore();
+              }
             }
+            ctx.textAlign = "left";
           }
         }
       }

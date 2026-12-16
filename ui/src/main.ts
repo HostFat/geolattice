@@ -401,9 +401,9 @@ async function bootstrap(): Promise<void> {
 
   function setDraftCoord(c: Coord): void {
     draftCoord = { lat: Number(c.lat.toFixed(6)), lon: Number(c.lon.toFixed(6)) };
-    draftLatEl.value = draftCoord.lat.toFixed(4);
-    draftLonEl.value = draftCoord.lon.toFixed(4);
-    draftCoordEl.textContent = `${draftCoord.lat.toFixed(4)}, ${draftCoord.lon.toFixed(4)}`;
+    draftLatEl.value = draftCoord.lat.toFixed(5);
+    draftLonEl.value = draftCoord.lon.toFixed(5);
+    draftCoordEl.textContent = `${draftCoord.lat.toFixed(5)}, ${draftCoord.lon.toFixed(5)}`;
     updateDraftGeometryUi();
   }
   setDraftCoord(draftCoord);
@@ -2163,13 +2163,18 @@ async function bootstrap(): Promise<void> {
         }
       },
       onMapClickCoord: (c) => {
-        const rounded = roundCoordinate(c, gpsState.mode).rounded;
+        // Manual map taps place the pin/vertex freely at exact tapped coordinates (~1 m / 5 decimals).
+        // GPS privacy rounding (`gpsState.mode`) applies ONLY to live GPS sensor readings, never manual drawing!
+        const exact: Coord = {
+          lat: Number(c.lat.toFixed(5)),
+          lon: Number(c.lon.toFixed(5)),
+        };
         if (draftGeomKind === "LineString" || draftGeomKind === "Polygon") {
           if (draftVertices.length < 256) {
-            draftVertices.push({ ...rounded });
+            draftVertices.push({ ...exact });
           }
         }
-        setDraftCoord(rounded);
+        setDraftCoord(exact);
       },
       onSelectLayerHub: (cluster) => {
         if (cluster.layers.length === 1) {

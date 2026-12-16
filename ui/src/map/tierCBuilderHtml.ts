@@ -171,16 +171,18 @@ export function buildStandalonePackBuilderHtml(prefill?: {
 
       <label for="mirror">OpenStreetMap Overpass Mirror</label>
       <select id="mirror">
-        <option value="auto" selected>Auto (smart failover across 4 global mirrors — recommended)</option>
+        <option value="auto" selected>Auto (smart failover across 5 global mirrors — recommended)</option>
         <option value="overpass.private.coffee/api/interpreter">overpass.private.coffee (Fast Community Global)</option>
         <option value="overpass-api.de/api/interpreter">overpass-api.de (Main FOSSGIS Global)</option>
         <option value="maps.vk.com/osm/tools/overpass/api/interpreter">maps.vk.com (High-Capacity Global)</option>
         <option value="overpass.openstreetmap.ru/api/interpreter">overpass.openstreetmap.ru (Community Global)</option>
+        <option value="overpass.osm.jp/api/interpreter">overpass.osm.jp (Global · Japan Hosted)</option>
         <option value="custom">Custom mirror endpoint…</option>
       </select>
       <div id="custom-mirror-wrap" style="display:none;margin-top:6px;">
         <input id="custom-mirror" type="text" placeholder="host/api/interpreter (e.g. overpass.osm.jp/api/interpreter)" />
       </div>
+      <button id="btn-refresh-wiki-mirrors" class="btn-sec" type="button">↻ Refresh Extra Mirrors from OSM Wiki (optional)</button>
 
       <button id="btn-use-gps" class="btn-sec" type="button">📍 Fill Coordinates from Browser GPS (optional)</button>
       <button id="btn-build" class="btn" type="button">⬇ Fetch OpenStreetMap Streets &amp; Save Pack File</button>
@@ -220,6 +222,7 @@ export function buildStandalonePackBuilderHtml(prefill?: {
       const mirrorSelect = $("mirror");
       const customMirrorWrap = $("custom-mirror-wrap");
       const customMirrorInput = $("custom-mirror");
+      const btnRefreshWiki = $("btn-refresh-wiki-mirrors");
       const progWrap = $("prog-wrap");
       const progBar = $("prog-bar");
       const progLabel = $("prog-label");
@@ -230,6 +233,7 @@ export function buildStandalonePackBuilderHtml(prefill?: {
         "overpass-api.de/api/interpreter",
         "maps.vk.com/osm/tools/overpass/api/interpreter",
         "overpass.openstreetmap.ru/api/interpreter",
+        "overpass.osm.jp/api/interpreter",
       ];
 
       function setStatus(msg) {
@@ -286,6 +290,47 @@ export function buildStandalonePackBuilderHtml(prefill?: {
 
       mirrorSelect.addEventListener("change", () => {
         customMirrorWrap.style.display = mirrorSelect.value === "custom" ? "block" : "none";
+      });
+
+      btnRefreshWiki.addEventListener("click", async () => {
+        btnRefreshWiki.disabled = true;
+        setStatus("Querying official OpenStreetMap Wiki for public Overpass mirrors…");
+        try {
+          const wikiUrl =
+            "https" +
+            "://" +
+            "wiki.openstreetmap.org/w/api.php?action=parse&page=Overpass_API&prop=wikitext&format=json&origin=*";
+          const resp = await fetch(wikiUrl);
+          if (!resp.ok) throw new Error("OSM Wiki HTTP " + resp.status);
+          const data = await resp.json();
+          const wt = String((data && data.parse && data.parse.wikitext && data.parse.wikitext["*"]) || "");
+          const secIdx = wt.indexOf("Public Overpass API instances");
+          const slice = secIdx >= 0 ? wt.slice(secIdx, secIdx + 12000) : wt;
+          const re = /https?:\\/\\/([a-z0-9.-]+\\/[a-z0-9/_-]*interpreter)/gi;
+          const blocked = /kumi\\.systems|openstreetmap\\.fr|osm\\.ch|nchc\\.org\\.tw/i;
+          const added = [];
+          let m;
+          while ((m = re.exec(slice)) !== null) {
+            const ep = m[1].replace(/\\/+$/, "");
+            if (blocked.test(ep)) continue;
+            if (ALL_MIRRORS.includes(ep)) continue;
+            ALL_MIRRORS.push(ep);
+            added.push(ep);
+            const opt = document.createElement("option");
+            opt.value = ep;
+            opt.textContent = ep.split("/")[0] + " (from OSM Wiki)";
+            mirrorSelect.insertBefore(opt, mirrorSelect.lastElementChild);
+          }
+          setStatus(
+            added.length > 0
+              ? "✓ Added " + added.length + " extra mirror(s) from OSM Wiki: " + added.map((x) => x.split("/")[0]).join(", ")
+              : "✓ Checked OSM Wiki — all " + ALL_MIRRORS.length + " active global mirrors are already in your list!"
+          );
+        } catch (err) {
+          setStatus("Could not query OSM Wiki: " + (err && err.message ? err.message : String(err)));
+        } finally {
+          btnRefreshWiki.disabled = false;
+        }
       });
 
       function setProgress(pct, label, state) {
@@ -537,8 +582,15 @@ export function buildStandalonePackBuilderHtml(prefill?: {
           }
 
           setProgress(96, "Packaging .osm.json file…", "pulse");
-          const finalJson = JSON.stringify({ elements: mergedElements });
-          const safeSlug = city.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 36) || "city";
+          const finalJson = JSON.stringify({ packName: city, elements: mergedElements });
+          const safeSlug =
+            city
+              .normalize("NFD")
+              .replace(/[\\u0300-\\u036f]/g, "")
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, "-")
+              .replace(/^-+|-+$/g, "")
+              .slice(0, 36) || "city";
           const fileName = safeSlug + ".osm.json";
           const blob = new Blob([finalJson], { type: "application/json" });
           const url = URL.createObjectURL(blob);

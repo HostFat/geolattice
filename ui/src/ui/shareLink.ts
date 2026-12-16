@@ -106,7 +106,7 @@ function parseParamsObject(raw: string): ShareTarget | null {
   const at = parseCoordPair(sp.get("at"));
   const zRaw = sp.get("z");
   const zNum = zRaw !== null ? Number(zRaw) : NaN;
-  const zoom = Number.isFinite(zNum) && zNum >= 1.5 && zNum <= 16 ? zNum : undefined;
+  const zoom = Number.isFinite(zNum) && zNum >= 1.5 && zNum <= 18.5 ? zNum : undefined;
   const tsRaw = sp.get("ts");
   const tsNum = tsRaw !== null ? Number(tsRaw) : NaN;
   const ts = Number.isFinite(tsNum) && tsNum > 1_000_000_000 ? Math.floor(tsNum) : undefined;

@@ -125,7 +125,7 @@ try {
   await frame.locator("#btn-tierc-open").click();
   await frame.locator("#tierc-modal").waitFor({ state: "visible", timeout: 5_000 });
   const tierCText = (await frame.locator("#tierc-modal").textContent()) || "";
-  if (!tierCText.includes("Content-Security-Policy") || !tierCText.includes("Download Offline Street Pack Builder")) {
+  if (!tierCText.includes("Content-Security-Policy") || !tierCText.includes("Download Builder (.html)")) {
     throw new Error("Missing Freenet CSP explanation or Offline Builder download button in Tier C modal!");
   }
   const sampleOsmPayload = JSON.stringify({

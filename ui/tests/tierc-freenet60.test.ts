@@ -218,6 +218,8 @@ describe("Build #60 — Tier C City Street Packs (Scenario A + B) & Freenet v0.2
     expect(html).toContain("overpass.private.coffee");
     expect(html).toContain("maps.vk.com");
     expect(html).toContain("overpass.openstreetmap.ru");
+    expect(html).toContain("overpass.osm.jp");
+    expect(html).toContain("btn-refresh-wiki-mirrors");
     expect(html).not.toContain("kumi.systems");
     expect(html).toContain("custom-mirror");
     expect(html).toContain("btn-paste-geolattice");
@@ -227,6 +229,10 @@ describe("Build #60 — Tier C City Street Packs (Scenario A + B) & Freenet v0.2
     expect(html).toContain("-58.3816");
     // Must contain ZERO literal https:// URLs so ui/dist passes Zero-CDN gate cleanly
     expect(html).not.toMatch(/https?:\/\//i);
+
+    // High urban zoom up to z18.5 supported in share links
+    const highZoom = parseShareTargetFromLocation("", "#l=abc&z=18.5");
+    expect(highZoom?.zoom).toBe(18.5);
 
     // Nearest-city lookup should return Buenos Aires for South America coordinates (never London!)
     const nearBa = findNearestPlaceName(-34.6037, -58.3816, null);

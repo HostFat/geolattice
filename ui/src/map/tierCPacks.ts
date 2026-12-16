@@ -668,10 +668,14 @@ export async function parseTierCImportFile(
   const unzipped = await maybeGunzipBytes(fileBytes);
   const text = new TextDecoder().decode(unzipped);
   const parsed = JSON.parse(text) as Record<string, unknown>;
-  const cleanBaseName = fileName
-    .replace(/\.(glpack|geojson|json|osm|gz)$/gi, "")
-    .replace(/[_-]+/g, " ")
-    .trim() || "City Street Pack";
+  const embeddedName = typeof parsed.packName === "string" ? parsed.packName.trim() : "";
+  const cleanBaseName =
+    embeddedName ||
+    fileName
+      .replace(/(\.osm)?\.(glpack|geojson|json|gz)$/gi, "")
+      .replace(/[_-]+/g, " ")
+      .trim() ||
+    "City Street Pack";
 
   if (parsed.format === "GLPACK1" && Array.isArray(parsed.tiles)) {
     const manifest: TierCPackManifest = {
