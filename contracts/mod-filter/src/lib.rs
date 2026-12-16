@@ -214,12 +214,14 @@ impl ModFilterState {
         true
     }
 
-    pub fn merge_in_place(&mut self, other: Self, params: &ModFilterParams) {
+    pub fn merge_in_place(&mut self, other: Self, params: &ModFilterParams) -> bool {
+        let mut changed = false;
         for (rev, ev) in other.events {
             match self.events.get(&rev) {
                 Some(existing) if ev.event_id() >= existing.event_id() => {}
                 _ => {
                     self.events.insert(rev, ev);
+                    changed = true;
                 }
             }
         }
@@ -230,6 +232,7 @@ impl ModFilterState {
                 Some(existing) if ev.event_id() >= existing.event_id() => {}
                 _ => {
                     self.permanent_illegal.insert(mh, ev);
+                    changed = true;
                 }
             }
         }
@@ -237,9 +240,12 @@ impl ModFilterState {
 
         for (pk, cert) in other.co_mods {
             match self.co_mods.get(&pk) {
-                Some(existing) if cert.seq <= existing.seq => {}
+                Some(existing)
+                    if cert.seq < existing.seq
+                        || (cert.seq == existing.seq && cert.sig.0 >= existing.sig.0) => {}
                 _ => {
                     self.co_mods.insert(pk, cert);
+                    changed = true;
                 }
             }
         }
@@ -251,11 +257,19 @@ impl ModFilterState {
             allowed_actors.insert(*pk);
         }
         for (aid, act) in other.overlay_actions {
-            self.overlay_actions.entry(aid).or_insert(act);
+            if let std::collections::btree_map::Entry::Vacant(v) = self.overlay_actions.entry(aid) {
+                v.insert(act);
+                changed = true;
+            }
         }
+        let act_before = self.overlay_actions.len();
         self.overlay_actions
             .retain(|_, act| allowed_actors.contains(&act.actor_pk));
+        if self.overlay_actions.len() != act_before {
+            changed = true;
+        }
         keep_first_n(&mut self.overlay_actions, MAX_OVERLAY_ACTIONS);
+        changed
     }
 
     pub fn summary(&self) -> BucketSummary {
@@ -352,7 +366,7 @@ impl ContractInterface for ModFilterContract {
         let mut current: ModFilterState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
 
-        let before = current.clone();
+        let mut changed = false;
         for item in data {
             let chunks: [&[u8]; 2] = match &item {
                 UpdateData::State(s) => [s.as_ref(), &[]],
@@ -369,11 +383,13 @@ impl ContractInterface for ModFilterContract {
                 if !incoming.validate_incremental(&current, &params) {
                     return Err(ContractError::InvalidUpdate);
                 }
-                current.merge_in_place(incoming, &params);
+                if current.merge_in_place(incoming, &params) {
+                    changed = true;
+                }
             }
         }
 
-        if current == before {
+        if !changed {
             Ok(UpdateModification::valid(state))
         } else {
             let encoded =
@@ -386,12 +402,9 @@ impl ContractInterface for ModFilterContract {
         parameters: Parameters<'static>,
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
-        let params = ModFilterParams::from_bytes(parameters.as_ref())?;
+        let _ = ModFilterParams::from_bytes(parameters.as_ref())?;
         let decoded: ModFilterState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
-        if !decoded.validate(&params) {
-            return Err(ContractError::InvalidState);
-        }
         Ok(StateSummary::from(decoded.summary().to_bytes().to_vec()))
     }
 
@@ -400,12 +413,9 @@ impl ContractInterface for ModFilterContract {
         state: State<'static>,
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
-        let params = ModFilterParams::from_bytes(parameters.as_ref())?;
+        let _ = ModFilterParams::from_bytes(parameters.as_ref())?;
         let decoded: ModFilterState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
-        if !decoded.validate(&params) {
-            return Err(ContractError::InvalidState);
-        }
         let remote = BucketSummary::from_bytes(summary.as_ref())
             .ok_or(ContractError::InvalidState)?;
         let mask = decoded.summary().diff_mask(&remote);

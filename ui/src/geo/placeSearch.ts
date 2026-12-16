@@ -60,6 +60,26 @@ function normText(s: string): string {
     .trim();
 }
 
+const worldMapNormCache = new WeakMap<
+  GlWorldMap,
+  { citiesNorm: string[]; countriesNorm: string[] }
+>();
+
+function getWorldMapNormNames(worldMap: GlWorldMap): {
+  citiesNorm: string[];
+  countriesNorm: string[];
+} {
+  let cached = worldMapNormCache.get(worldMap);
+  if (!cached) {
+    cached = {
+      citiesNorm: worldMap.cities.map((c) => normText(c.name)),
+      countriesNorm: worldMap.countries.map((co) => normText(co.name)),
+    };
+    worldMapNormCache.set(worldMap, cached);
+  }
+  return cached;
+}
+
 export function parseCoordOrMapUrl(raw: string): OfflinePlaceResult | null {
   const s = raw.trim();
   if (!s) return null;
@@ -190,11 +210,14 @@ export function searchOfflinePlaces(
   };
 
   if (worldMap) {
-    for (const c of worldMap.cities) {
+    const { citiesNorm, countriesNorm } = getWorldMapNormNames(worldMap);
+    for (let i = 0; i < worldMap.cities.length; i++) {
+      const c = worldMap.cities[i];
+      const nameNorm = citiesNorm[i];
       const bonus = 10 + (c.isCapital ? 12 : c.isMajor ? 6 : 2);
-      const sc = scoreName(normText(c.name), bonus);
+      const sc = scoreName(nameNorm, bonus);
       if (sc > 0) {
-        const key = `${normText(c.name)}:${c.lat.toFixed(1)}:${c.lon.toFixed(1)}`;
+        const key = `${nameNorm}:${c.lat.toFixed(1)}:${c.lon.toFixed(1)}`;
         if (seen.has(key)) continue;
         seen.add(key);
         const ccSuffix = c.countryCode ? ` (${c.countryCode})` : "";
@@ -211,8 +234,9 @@ export function searchOfflinePlaces(
         });
       }
     }
-    for (const co of worldMap.countries) {
-      const sc = scoreName(normText(co.name), 0);
+    for (let i = 0; i < worldMap.countries.length; i++) {
+      const co = worldMap.countries[i];
+      const sc = scoreName(countriesNorm[i], 0);
       if (sc > 0) {
         const key = `country:${co.name}`;
         if (seen.has(key)) continue;

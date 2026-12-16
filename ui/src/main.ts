@@ -222,13 +222,50 @@ async function bootstrap(): Promise<void> {
   let ldiDiscoveryInFlight: Promise<{ discoveredCount: number; syncedPoints: number }> | null = null;
   const storageWritable = isLocalStorageWritable();
   const offlineSeedHex = getOrCreateOfflineSeedHex();
+  const MAX_MEDIA_PREVIEW_CACHE = 24;
   const mediaPreviewCache = new Map<string, { url?: string; retired?: boolean; reason?: string; error?: string }>();
+  function setMediaPreviewCache(
+    key: string,
+    val: { url?: string; retired?: boolean; reason?: string; error?: string }
+  ): void {
+    const prev = mediaPreviewCache.get(key);
+    if (prev?.url && prev.url !== val.url) {
+      URL.revokeObjectURL(prev.url);
+    }
+    mediaPreviewCache.delete(key);
+    mediaPreviewCache.set(key, val);
+    while (mediaPreviewCache.size > MAX_MEDIA_PREVIEW_CACHE) {
+      const oldestKey = mediaPreviewCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldestVal = mediaPreviewCache.get(oldestKey);
+      if (oldestVal?.url) URL.revokeObjectURL(oldestVal.url);
+      mediaPreviewCache.delete(oldestKey);
+    }
+  }
+  function clearMediaPreviewCache(): void {
+    for (const v of mediaPreviewCache.values()) {
+      if (v.url) URL.revokeObjectURL(v.url);
+    }
+    mediaPreviewCache.clear();
+  }
+  if (typeof window !== "undefined") {
+    window.addEventListener("pagehide", () => clearMediaPreviewCache());
+  }
   const syncedBucketIds = new Set<string>();
   const heavyFetchInFlight = new Set<string>();
+  let addPointInFlight = false;
   let panSyncTimer: number | null = null;
   let persistDebounceTimer: number | null = null;
   let playTimer: number | null = null;
-  let canarySeq = 1;
+  function stopTimeMachinePlay(): void {
+    if (playTimer !== null) {
+      window.clearInterval(playTimer);
+      playTimer = null;
+    }
+    if (typeof tmPlay !== "undefined" && tmPlay) {
+      tmPlay.textContent = "▶";
+    }
+  }
   const approvedDownloads = new Set<string>();
   const reports: PowReportRecord[] = [];
 
@@ -612,7 +649,13 @@ async function bootstrap(): Promise<void> {
     // 1. Sync LayerContract v0.2 (OwnerCanary liveness proof + live RaidPowEpoch + finalized Successions!)
     if (layer.freenetLayerContractId) {
       try {
-        const lr = await freenetWs.getAndDecodeContract(layer.freenetLayerContractId);
+        const lr = await freenetWs.getAndDecodeContract(
+          layer.freenetLayerContractId,
+          undefined,
+          true,
+          undefined,
+          "layer"
+        );
         if (lr.decodedLayerCanaries && lr.decodedLayerCanaries.length > 0) {
           const latest = lr.decodedLayerCanaries.reduce((a, b) => (b.seq > a.seq ? b : a));
           // Use authoritative on-chain canary timestamp (NEVER Math.max with a fake Date.now()!)
@@ -865,7 +908,8 @@ async function bootstrap(): Promise<void> {
               entry.contractId,
               layer.freenetMediaContracts,
               true,
-              layer.pqExifEnvelopes
+              layer.pqExifEnvelopes,
+              "bucket"
             );
             if (res.decodedBucketPoints !== null) {
               reconcileBucketPointsOnLayer(layer, entry.contractId, res.decodedBucketPoints);
@@ -895,7 +939,13 @@ async function bootstrap(): Promise<void> {
     layer.freenetBucketPointCounts = layer.freenetBucketPointCounts ?? {};
     for (const entry of getLayerBucketEntries(layer, viewportOnly)) {
       try {
-        const res = await freenetWs.getAndDecodeContract(entry.contractId, layer.freenetMediaContracts);
+        const res = await freenetWs.getAndDecodeContract(
+          entry.contractId,
+          layer.freenetMediaContracts,
+          true,
+          undefined,
+          "bucket"
+        );
         if (res.decodedBucketPoints !== null) {
           reconcileBucketPointsOnLayer(layer, entry.contractId, res.decodedBucketPoints);
           layer.freenetBucketPointCounts[entry.shardKey] = res.decodedBucketPoints.length;
@@ -1081,6 +1131,8 @@ async function bootstrap(): Promise<void> {
   });
 
   document.getElementById("btn-reset-demo")?.addEventListener("click", () => {
+    stopTimeMachinePlay();
+    clearMediaPreviewCache();
     clearPersistedWorkspace();
     syncedBucketIds.clear();
     reports.length = 0;
@@ -1386,7 +1438,7 @@ async function bootstrap(): Promise<void> {
     reportTargetPoint.value = pt.pointId;
 
     const escHtml = (s: string) =>
-      s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     const dateStr = new Date(pt.createdTs * 1000).toISOString().slice(0, 10);
     const unreachable = denylistUnreachable.checked;
     const presidioState = evaluatePresidioStatus(layer);
@@ -1428,7 +1480,7 @@ async function bootstrap(): Promise<void> {
             const chunkId = m.freenetChunkContractId ?? binding?.contractId;
             const cachedMedia = cacheKey ? mediaPreviewCache.get(cacheKey) : undefined;
             if (cachedMedia?.retired) {
-              return `<div class="denylist-box hard" data-media-retired="${m.blobHash}">Physically retired on Freenet MediaChunkContract v0.2 — bytes permanently erased (${cachedMedia.reason ?? "Safety Mod"}).</div>`;
+              return `<div class="denylist-box hard" data-media-retired="${escHtml(m.blobHash)}">Physically retired on Freenet MediaChunkContract v0.2 — bytes permanently erased (${escHtml(cachedMedia.reason ?? "Safety Mod")}).</div>`;
             }
             const isVideoMedia =
               m.kind === "Video" || (m.mimeType ?? "").toLowerCase().startsWith("video/");
@@ -1456,7 +1508,7 @@ async function bootstrap(): Promise<void> {
                     ? `<div style="margin:6px 0;"><a data-live-media-doc="${m.blobHash}" href="${cachedMedia.url}" download="geolattice-${m.blobHash.slice(0, 10)}${docExt}" style="color:var(--accent);text-decoration:underline;">Download ${m.mimeType ?? "Document"} (${(m.sizeBytes / 1024).toFixed(1)} KB)</a><div class="mono" style="color:var(--emerald);">Loaded live document from ${srcLabel}</div></div>`
                     : `<div style="margin:6px 0;"><img data-live-media-img="${m.blobHash}" src="${cachedMedia.url}" alt="Live Freenet media" style="max-width:100%;max-height:180px;border-radius:6px;border:1px solid var(--panel-border);" /><div class="mono" style="color:var(--emerald);">Loaded live from ${srcLabel}</div></div>`
               : cachedMedia?.error
-                ? `<div class="mono" style="color:var(--rose);display:flex;align-items:center;gap:6px;flex-wrap:wrap;" data-live-media-error="${m.blobHash}"><span>Media fetch error: ${cachedMedia.error}</span><button type="button" data-retry-media-key="${cacheKey}" style="font-size:10px;padding:2px 6px;">↻ Retry</button></div>`
+                ? `<div class="mono" style="color:var(--rose);display:flex;align-items:center;gap:6px;flex-wrap:wrap;" data-live-media-error="${escHtml(m.blobHash)}"><span>Media fetch error: ${escHtml(cachedMedia.error)}</span><button type="button" data-retry-media-key="${escHtml(cacheKey)}" style="font-size:10px;padding:2px 6px;">↻ Retry</button></div>`
                 : cacheKey || (freenetWs?.connected && layer.freenetLayerContractId)
                   ? `<div class="mono" data-live-media-loading="${m.blobHash}">Deriving &amp; loading live bytes from Freenet ${isManifestMedia ? "MediaManifest + chunks" : "MediaChunkContract"}…</div>`
                   : "";
@@ -1506,7 +1558,7 @@ async function bootstrap(): Promise<void> {
     const redacted = applyOverlayRedactions(pt.bodyText, layer, pt.pointId);
     const ptNotes = (layer.overlayNotes ?? []).filter((n) => n.pointId === pt.pointId);
     const notesHtml = ptNotes
-      .map((n) => `<div class="denylist-box note"><strong>Community ModNote (${n.actor}):</strong> ${n.note}</div>`)
+      .map((n) => `<div class="denylist-box note"><strong>Community ModNote (${escHtml(n.actor)}):</strong> ${escHtml(n.note)}</div>`)
       .join("");
     const ptReports = reports.filter((r) => r.targetPointId === pt.pointId);
     const reportsHtml = ptReports.length
@@ -1599,11 +1651,11 @@ async function bootstrap(): Promise<void> {
     const redactedBadgeHtml =
       redacted.redactedCount > 0 ? ` <span class="pill warn">${redacted.redactedCount} redacted</span>` : "";
     const bodyBlockHtml = isLongBody
-      ? `<div class="inspector-body-box" data-inspector-body>${redacted.text}</div>
+      ? `<div class="inspector-body-box" data-inspector-body>${escHtml(redacted.text)}</div>
          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:2px 0 6px;">
            <button type="button" class="inspector-body-toggle" data-toggle-inspector-body>Expand full text (${redacted.text.length.toLocaleString()} chars)</button>${redactedBadgeHtml}
          </div>`
-      : `<div style="margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere;">${redacted.text}${redactedBadgeHtml}</div>`;
+      : `<div style="margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere;">${escHtml(redacted.text)}${redactedBadgeHtml}</div>`;
 
     const ptCoord =
       pt.geometry.kind === "Point"
@@ -2082,9 +2134,7 @@ async function bootstrap(): Promise<void> {
               "Physically retired by Layer Owner / Safety Mod"
             );
             const mKey = `manifest:${hash}`;
-            const old = mediaPreviewCache.get(mKey);
-            if (old?.url) URL.revokeObjectURL(old.url);
-            mediaPreviewCache.set(mKey, {
+            setMediaPreviewCache(mKey, {
               retired: true,
               reason: `${ret.retiredChunks}/${ret.totalChunks} chunks erased`,
             });
@@ -2114,9 +2164,7 @@ async function bootstrap(): Promise<void> {
               chunkKey,
               "Physically retired by Layer Owner / Safety Mod"
             );
-            const old = mediaPreviewCache.get(chunkId);
-            if (old?.url) URL.revokeObjectURL(old.url);
-            mediaPreviewCache.set(chunkId, {
+            setMediaPreviewCache(chunkId, {
               retired: true,
               reason: `retirement_id=${ret.retirementIdHex.slice(0, 12)}…`,
             });
@@ -2153,22 +2201,32 @@ async function bootstrap(): Promise<void> {
     });
 
     // Block 3 + Multi-user + Heavy Multi-Chunk: Auto-derive & fetch ANY live MediaChunkContract or MediaManifestContract!
+    // Respect denylist & Presidio quarantine fail-closed: NEVER auto-fetch hard-blocked or unapproved soft/quarantined blobs.
     if (freenetWs?.connected) {
       for (const m of pt.media) {
         if (retiredSet.has(m.blobHash)) continue;
+        const fetchDec = evaluateDenylistPolicy(m, unreachable || presidioState !== "Normal");
+        if (fetchDec.action === "block_hard") continue;
+        if (
+          (fetchDec.action === "click_to_download_soft" ||
+            fetchDec.action === "click_to_download_fail_soft") &&
+          !approvedDownloads.has(m.blobHash)
+        ) {
+          continue;
+        }
         const isManifestMedia =
           Boolean(m.isMultiChunkManifest) || m.sizeBytes > 512 * 1024 || m.kind === "Video";
         if (isManifestMedia && /^[0-9a-f]{64}$/i.test(m.blobHash)) {
           const mKey = `manifest:${m.blobHash}`;
           if (mediaPreviewCache.has(mKey)) continue;
-          mediaPreviewCache.set(mKey, {});
+          setMediaPreviewCache(mKey, {});
           void freenetWs
             .fetchMediaManifestAndReassemble(layer, m.blobHash)
             .then((res) => {
               m.chunkCount = res.chunkCount;
               m.freenetManifestContractId = res.manifestContractId;
               if (res.retired) {
-                mediaPreviewCache.set(mKey, {
+                setMediaPreviewCache(mKey, {
                   retired: true,
                   reason: res.retirementReason ?? "Chunk retired on-chain",
                 });
@@ -2179,14 +2237,14 @@ async function bootstrap(): Promise<void> {
                 const copy = new Uint8Array(res.bytes.length);
                 copy.set(res.bytes);
                 const url = URL.createObjectURL(new Blob([copy], { type: res.mimeType }));
-                mediaPreviewCache.set(mKey, { url, retired: false });
+                setMediaPreviewCache(mKey, { url, retired: false });
               }
               if (selectedPoint?.pointId === pt.pointId) {
                 renderInspector(pt);
               }
             })
             .catch((err) => {
-              mediaPreviewCache.set(mKey, { error: (err as Error).message });
+              setMediaPreviewCache(mKey, { error: (err as Error).message });
               if (selectedPoint?.pointId === pt.pointId) {
                 renderInspector(pt);
               }
@@ -2220,7 +2278,7 @@ async function bootstrap(): Promise<void> {
             }
             return;
           }
-          mediaPreviewCache.set(chunkId, {}); // mark in-flight
+          setMediaPreviewCache(chunkId, {}); // mark in-flight
           try {
             let chunk = await freenetWs!.fetchMediaChunk(chunkId).catch(async (firstErr) => {
               // Succession continuity fallback: try deriving with genesisOwnerPk if active ownerPk missed!
@@ -2233,7 +2291,7 @@ async function bootstrap(): Promise<void> {
               throw firstErr;
             });
             if (chunk.retired) {
-              mediaPreviewCache.set(chunkId, {
+              setMediaPreviewCache(chunkId, {
                 retired: true,
                 reason: chunk.retirementReason ?? "Retired on-chain",
               });
@@ -2245,13 +2303,16 @@ async function bootstrap(): Promise<void> {
               const copy = new Uint8Array(chunk.bytes.length);
               copy.set(chunk.bytes);
               const url = URL.createObjectURL(new Blob([copy], { type: mime }));
-              mediaPreviewCache.set(chunkId, { url, retired: false });
+              setMediaPreviewCache(chunkId, { url, retired: false });
             }
             if (selectedPoint?.pointId === pt.pointId) {
               renderInspector(pt);
             }
           } catch (err) {
-            mediaPreviewCache.set(chunkId, { error: (err as Error).message });
+            setMediaPreviewCache(chunkId, { error: (err as Error).message });
+            if (selectedPoint?.pointId === pt.pointId) {
+              renderInspector(pt);
+            }
           }
         };
         void resolveAndFetch();
@@ -2316,11 +2377,12 @@ async function bootstrap(): Promise<void> {
             for (const entry of visibleEntries) {
               try {
                 if (active.weightClass === "Heavy" && entry.cell) {
+                  const shardFloor = entry.floorQ8 ?? active.pointPowFloorQ8;
                   const tile = await freenetWs.discoverTileIndexPoints(
                     active,
                     entry.cell,
                     entry.epoch ?? 0,
-                    active.pointPowFloorQ8
+                    shardFloor
                   );
                   active.freenetTileIndices = active.freenetTileIndices ?? {};
                   active.freenetTileIndices[entry.shardKey] = {
@@ -2328,6 +2390,8 @@ async function bootstrap(): Promise<void> {
                     keyHex: tile.tileKeyHex,
                     cell: entry.cell,
                     epoch: entry.epoch ?? 0,
+                    floorQ8: shardFloor,
+                    ownerPk: entry.ownerPk ?? active.ownerPk,
                   };
                   const existingById = new Map(active.points.map((p) => [p.pointId, p]));
                   for (const pin of tile.points) {
@@ -2344,7 +2408,8 @@ async function bootstrap(): Promise<void> {
                     entry.contractId,
                     active.freenetMediaContracts,
                     true,
-                    active.pqExifEnvelopes
+                    active.pqExifEnvelopes,
+                    "bucket"
                   );
                   if (res.decodedBucketPoints !== null) {
                     reconcileBucketPointsOnLayer(active, entry.contractId, res.decodedBucketPoints);
@@ -2437,6 +2502,9 @@ async function bootstrap(): Promise<void> {
     const layer = layers[activeLayerIdx];
     if (!layer) {
       map.setPoints([]);
+      map.setExtraLayerOverlays([]);
+      map.setCrossLayerOverlay(null);
+      map.setTemporalDiffHighlight(null);
       tmLabel.textContent = `0 visible · Hidden (${hiddenLayerIds.size})`;
       btnFavLayer.textContent = "☆";
       btnFavLayer.classList.remove("fav-active");
@@ -2514,7 +2582,8 @@ async function bootstrap(): Promise<void> {
       .map((id, idx) => {
         const ovL = layers.find((l) => l.layerId === id);
         if (!ovL) return null;
-        const ovSnap = evaluateTimeMachine(ovL, cutoffTs, applyModFilter);
+        const ovCutoff = ovL.freenetLayerContractId ? cutoffTs : Math.max(cutoffTs, DEMO_NOW_TS);
+        const ovSnap = evaluateTimeMachine(ovL, ovCutoff, applyModFilter);
         return {
           layerId: ovL.layerId,
           layerName: ovL.name,
@@ -2577,7 +2646,8 @@ async function bootstrap(): Promise<void> {
     if (crossedLayerId) {
       const layerB = layers.find((l) => l.layerId === crossedLayerId);
       if (layerB) {
-        const snapB = evaluateTimeMachine(layerB, cutoffTs, applyModFilter);
+        const bCutoff = layerB.freenetLayerContractId ? cutoffTs : Math.max(cutoffTs, DEMO_NOW_TS);
+        const snapB = evaluateTimeMachine(layerB, bCutoff, applyModFilter);
         const joinRes = computeCrossLayerJoin(layer, layerB, filteredVisible, snapB.visiblePoints, crossRadiusMeters);
         map.setCrossLayerOverlay({
           layerName: layerB.name,
@@ -2637,7 +2707,11 @@ async function bootstrap(): Promise<void> {
 
     const buckets = classifyLayerBuckets(layer, cutoffTs);
     const vitality = computeEvergreenVitality(layer);
-    const sigStat = evaluatePowSignalStatus(layer);
+    const medianDeboost = computeNetworkMedianDeboost(layers, explorerGovPrefs.btcAnchoredOnly);
+    const sigStat = evaluatePowSignalStatus(layer, {
+      networkMedianDeboost: medianDeboost,
+      btcAnchoredOnly: explorerGovPrefs.btcAnchoredOnly,
+    });
     const sigClass = sigStat === "Normal" ? "ok" : sigStat === "Contested" ? "warn" : "danger";
     layerBucketsRow.innerHTML =
       buckets.map((b) => `<span class="pill ok">${b}</span>`).join("") +
@@ -2995,13 +3069,17 @@ async function bootstrap(): Promise<void> {
     shareCopyStatus.textContent = ok ? "✓ Local node link copied!" : "Select & copy the link above.";
   });
   btnShareNative.addEventListener("click", async () => {
-    if (!activeShareContext || typeof navigator === "undefined" || typeof navigator.share !== "function") return;
+    if (typeof navigator === "undefined" || typeof navigator.share !== "function") return;
     const primaryUrl = shareUrlFreenet.value.trim() || shareUrlLocal.value.trim();
+    if (!primaryUrl) return;
+    const shareTitle = activeShareContext
+      ? activeShareContext.point
+        ? `${activeShareContext.layer.name} — ${activeShareContext.point.categoryLabel}`
+        : activeShareContext.layer.name
+      : shareModalTitle.textContent || "GeoLattice";
     try {
       await navigator.share({
-        title: activeShareContext.point
-          ? `${activeShareContext.layer.name} — ${activeShareContext.point.categoryLabel}`
-          : activeShareContext.layer.name,
+        title: shareTitle,
         url: primaryUrl,
       });
     } catch {
@@ -3588,7 +3666,11 @@ async function bootstrap(): Promise<void> {
     hiddenLayerIds.delete(layerId);
     overlayLayerIds = overlayLayerIds.filter((x) => x !== layerId);
     if (crossedLayerId === layerId) crossedLayerId = null;
-    if (activeLayerIdx >= layers.length) activeLayerIdx = Math.max(0, layers.length - 1);
+    if (idx < activeLayerIdx) {
+      activeLayerIdx -= 1;
+    } else if (activeLayerIdx >= layers.length) {
+      activeLayerIdx = Math.max(0, layers.length - 1);
+    }
     ensureActiveLayerVisible();
     selectedPoint = null;
     await persistWorkspace();
@@ -3811,7 +3893,6 @@ async function bootstrap(): Promise<void> {
   const drawGeomReadoutEl = document.getElementById("draw-geom-readout") as HTMLElement | null;
   const measureBarEl = document.getElementById("measure-bar") as HTMLElement | null;
   const measureReadoutEl = document.getElementById("measure-readout") as HTMLElement | null;
-  const btnMeasureToggle = document.getElementById("btn-measure-toggle") as HTMLButtonElement | null;
   const layerPackBannerEl = document.getElementById("layer-pack-banner") as HTMLElement | null;
   const layerPackBannerTextEl = document.getElementById("layer-pack-banner-text") as HTMLElement | null;
   const btnLayerPackLoad = document.getElementById("btn-layer-pack-load") as HTMLButtonElement | null;
@@ -3849,15 +3930,10 @@ async function bootstrap(): Promise<void> {
     } else if (initialCoord) {
       measureCoords = [{ ...initialCoord }];
     }
-    btnMeasureToggle?.classList.toggle("active", measureActive);
     map.setMeasurePoints(measureCoords);
     renderMeasureBar();
   }
 
-  btnMeasureToggle?.addEventListener("click", () => {
-    setMeasureMode(!measureActive);
-    if (measureActive && window.innerWidth <= 860) setSheetOpen(false);
-  });
   document.getElementById("btn-measure-undo")?.addEventListener("click", () => {
     measureCoords.pop();
     map.setMeasurePoints(measureCoords);
@@ -3898,6 +3974,10 @@ async function bootstrap(): Promise<void> {
     const isNodeLive = Boolean(freenetWs?.delegateReady);
 
     if (qpNewLayerFieldsEl) qpNewLayerFieldsEl.style.display = isNew ? "block" : "none";
+    const qpTierRowEl = document.getElementById("qp-new-layer-tier-row");
+    if (qpTierRowEl) {
+      qpTierRowEl.style.display = isNew && qpNewLayerMode === "public" ? "flex" : "none";
+    }
     qpPublishModeBar?.querySelectorAll<HTMLButtonElement>("button[data-qp-mode]").forEach((b) => {
       b.classList.toggle("active", b.dataset.qpMode === qpNewLayerMode);
     });
@@ -4410,8 +4490,12 @@ async function bootstrap(): Promise<void> {
           ? `Signing & publishing ${qpGeomKind} to Freenet…`
           : `Signing local draft ${qpGeomKind}…`;
       }
-      await handleAddPoint();
-      if (quickPinModalEl) quickPinModalEl.style.display = "none";
+      const addedOk = await handleAddPoint();
+      if (addedOk) {
+        if (quickPinModalEl) quickPinModalEl.style.display = "none";
+      } else if (qpStatusEl) {
+        qpStatusEl.textContent = powStatusEl.textContent || "Could not add feature — check inputs and try again.";
+      }
     } catch (err) {
       if (qpStatusEl) qpStatusEl.textContent = `Error: ${(err as Error).message}`;
     } finally {
@@ -4594,14 +4678,30 @@ async function bootstrap(): Promise<void> {
   }
 
   function runUnifiedSearch(raw: string, limit = 12): OfflinePlaceResult[] {
+    const activeId = layers[activeLayerIdx]?.layerId ?? null;
+    const idPk = freenetWs?.identityPublicKeyHex ?? null;
+    const medianDeboost = computeNetworkMedianDeboost(layers, explorerGovPrefs.btcAnchoredOnly);
+    const searchableLayers = layers.filter((l) => {
+      if (hiddenLayerIds.has(l.layerId)) return false;
+      if (l.layerId === activeId || isLayerFavorite(l) || (idPk && l.ownerPk === idPk)) return true;
+      if (!explorerGovPrefs.showNsfw && sanitizeContentRating(l.contentRating) === "NSFW") return false;
+      if (!explorerGovPrefs.showDeboosted) {
+        const st = evaluatePowSignalStatus(l, {
+          networkMedianDeboost: medianDeboost,
+          btcAnchoredOnly: explorerGovPrefs.btcAnchoredOnly,
+        });
+        if (st === "Deboosted") return false;
+      }
+      return true;
+    });
     const pointHits = searchPointsAcrossLayers(
       raw,
-      layers,
+      searchableLayers,
       hiddenLayerIds,
-      layers[activeLayerIdx]?.layerId ?? null,
+      activeId,
       Math.min(5, limit)
     );
-    const layerHits = searchLayersByQuery(raw, layers, hiddenLayerIds, Math.min(3, limit));
+    const layerHits = searchLayersByQuery(raw, searchableLayers, hiddenLayerIds, Math.min(3, limit));
     const placeHits = searchOfflinePlaces(
       raw,
       map.getWorldMap(),
@@ -4662,7 +4762,14 @@ async function bootstrap(): Promise<void> {
     });
   }
 
-  placeSearchInput?.addEventListener("input", () => renderPlaceSearchSuggestions(placeSearchInput.value));
+  let placeSearchDebounceTimer: number | null = null;
+  placeSearchInput?.addEventListener("input", () => {
+    if (placeSearchDebounceTimer !== null) window.clearTimeout(placeSearchDebounceTimer);
+    placeSearchDebounceTimer = window.setTimeout(() => {
+      placeSearchDebounceTimer = null;
+      renderPlaceSearchSuggestions(placeSearchInput.value);
+    }, 120);
+  });
   placeSearchInput?.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter") {
       ev.preventDefault();
@@ -4974,9 +5081,9 @@ async function bootstrap(): Promise<void> {
               dagParentsHex: [],
               isEvent: false,
             });
-            const isNewShard = !layer.freenetBuckets?.[res.shardKey];
-            layer.freenetBuckets = layer.freenetBuckets ?? {};
-            layer.freenetBuckets[res.shardKey] = {
+            const isNewShard = !layer.freenetTileIndices?.[res.shardKey];
+            layer.freenetTileIndices = layer.freenetTileIndices ?? {};
+            layer.freenetTileIndices[res.shardKey] = {
               contractId: res.tileContractId,
               keyHex: res.tileKeyHex,
               cell: res.pointCellU64,
@@ -5171,7 +5278,8 @@ async function bootstrap(): Promise<void> {
       } else if (first.geometry.kind === "LineString") {
         draftGeomKind = "LineString";
         draftVertices = [...first.geometry.vertices];
-        draftDirectedEl.checked = Boolean(first.geometry.directed);
+        draftDirected = Boolean(first.geometry.directed);
+        draftDirectedEl.checked = draftDirected;
       } else {
         draftGeomKind = "Polygon";
         draftVertices = [...first.geometry.outer];
@@ -5384,6 +5492,7 @@ async function bootstrap(): Promise<void> {
 
   function switchToLayer(idx: number): void {
     if (idx < 0 || idx >= layers.length) return;
+    stopTimeMachinePlay();
     activeLayerIdx = idx;
     const active = layers[activeLayerIdx];
     syncTimeMachineRangeForLayer(active);
@@ -5474,18 +5583,47 @@ async function bootstrap(): Promise<void> {
       try {
         const live = await freenetWs.publishPowSignalBallot(layer, direction, nowTs, clampedBits);
         ensureLayerGovDefaults(layer, nowTs);
+        const anchored = Boolean(live.btcAnchorHeight);
         if (direction === "Deboost") layer.powSignal!.deboostUnits += live.workUnits;
         else layer.powSignal!.defendUnits += live.workUnits;
         if (!layer.powSignal!.epochSeries || layer.powSignal!.epochSeries.length === 0) {
           layer.powSignal!.epochSeries = [
-            { epoch72h: curEpoch, deboostUnits: layer.powSignal!.deboostUnits, defendUnits: layer.powSignal!.defendUnits },
+            {
+              epoch72h: curEpoch,
+              deboostUnits: layer.powSignal!.deboostUnits,
+              defendUnits: layer.powSignal!.defendUnits,
+              btcAnchoredDeboostUnits: anchored && direction === "Deboost" ? live.workUnits : 0,
+              btcAnchoredDefendUnits: anchored && direction === "Defend" ? live.workUnits : 0,
+            },
             { epoch72h: Math.max(0, curEpoch - 1), deboostUnits: layer.powSignal!.prevDeboostUnits, defendUnits: layer.powSignal!.prevDefendUnits },
             { epoch72h: Math.max(0, curEpoch - 2), deboostUnits: 0, defendUnits: 0 },
             { epoch72h: Math.max(0, curEpoch - 3), deboostUnits: 0, defendUnits: 0 },
           ];
         } else if (layer.powSignal!.epochSeries[0].epoch72h === curEpoch) {
-          if (direction === "Deboost") layer.powSignal!.epochSeries[0].deboostUnits += live.workUnits;
-          else layer.powSignal!.epochSeries[0].defendUnits += live.workUnits;
+          if (direction === "Deboost") {
+            layer.powSignal!.epochSeries[0].deboostUnits += live.workUnits;
+            if (anchored) {
+              layer.powSignal!.epochSeries[0].btcAnchoredDeboostUnits =
+                (layer.powSignal!.epochSeries[0].btcAnchoredDeboostUnits ?? 0) + live.workUnits;
+            }
+          } else {
+            layer.powSignal!.epochSeries[0].defendUnits += live.workUnits;
+            if (anchored) {
+              layer.powSignal!.epochSeries[0].btcAnchoredDefendUnits =
+                (layer.powSignal!.epochSeries[0].btcAnchoredDefendUnits ?? 0) + live.workUnits;
+            }
+          }
+        } else if (curEpoch > layer.powSignal!.epochSeries[0].epoch72h) {
+          layer.powSignal!.epochSeries = [
+            {
+              epoch72h: curEpoch,
+              deboostUnits: direction === "Deboost" ? live.workUnits : 0,
+              defendUnits: direction === "Defend" ? live.workUnits : 0,
+              btcAnchoredDeboostUnits: anchored && direction === "Deboost" ? live.workUnits : 0,
+              btcAnchoredDefendUnits: anchored && direction === "Defend" ? live.workUnits : 0,
+            },
+            ...layer.powSignal!.epochSeries,
+          ].slice(0, 4);
         }
         await persistWorkspace();
         const medianDeboost = computeNetworkMedianDeboost(layers, explorerGovPrefs.btcAnchoredOnly);
@@ -5513,7 +5651,6 @@ async function bootstrap(): Promise<void> {
     ensureLayerGovDefaults(target, cutoffTs);
     const next = !isLayerFavorite(target);
     target.favorite = next;
-    target.subscribed = undefined;
     vitalityStatus.textContent = next
       ? `Added ★ "${target.name}" to Favorites (persisted in user-delegate).`
       : `Removed ★ "${target.name}" from Favorites.`;
@@ -5673,21 +5810,20 @@ async function bootstrap(): Promise<void> {
 
   tmPlay.addEventListener("click", () => {
     if (playTimer !== null) {
-      window.clearInterval(playTimer);
-      playTimer = null;
-      tmPlay.textContent = "▶";
+      stopTimeMachinePlay();
       return;
     }
-    if (cutoffTs >= DEMO_NOW_TS) cutoffTs = DEMO_NOW_TS - 90 * DAY;
+    const minTs = Number(tmSlider.min) || (DEMO_NOW_TS - 90 * DAY);
+    const maxTs = Number(tmSlider.max) || DEMO_NOW_TS;
+    if (cutoffTs >= maxTs) cutoffTs = minTs;
     tmPlay.textContent = "⏸";
     playTimer = window.setInterval(() => {
-      cutoffTs = Math.min(DEMO_NOW_TS, cutoffTs + 3 * DAY);
+      const curMax = Number(tmSlider.max) || maxTs;
+      cutoffTs = Math.min(curMax, cutoffTs + 3 * DAY);
       tmSlider.value = String(cutoffTs);
       refreshLayerView();
-      if (cutoffTs >= DEMO_NOW_TS && playTimer !== null) {
-        window.clearInterval(playTimer);
-        playTimer = null;
-        tmPlay.textContent = "▶";
+      if (cutoffTs >= curMax) {
+        stopTimeMachinePlay();
       }
     }, 350);
   });
@@ -5985,22 +6121,35 @@ async function bootstrap(): Promise<void> {
   });
 
   // Add signed feature (Point / LineString / Polygon + Category/Provenance/Tags/DAG + Image/PDF/Audio + Real UTC clock)
-  async function handleAddPoint(): Promise<void> {
-    if (!wasm) return;
+  async function handleAddPoint(): Promise<boolean> {
+    if (!wasm || addPointInFlight) return false;
     const text = newTextEl.value.trim() || "New civic observation";
     const layer = layers[activeLayerIdx];
     if (!layer) {
       powStatusEl.textContent = "Create or unhide a layer first before adding a feature.";
-      return;
+      return false;
     }
     if (draftGeomKind === "LineString" && draftVertices.length < 2) {
       powStatusEl.textContent = "LineString requires at least 2 vertices (click map or press + Vertex).";
-      return;
+      return false;
     }
     if (draftGeomKind === "Polygon" && draftVertices.length < 3) {
       powStatusEl.textContent = "Polygon requires at least 3 vertices (click map or press + Vertex).";
-      return;
+      return false;
     }
+    addPointInFlight = true;
+    const addBtnEl = document.getElementById("btn-add-point") as HTMLButtonElement | null;
+    if (addBtnEl) addBtnEl.disabled = true;
+    try {
+      return await handleAddPointInner(layer, text);
+    } finally {
+      addPointInFlight = false;
+      if (addBtnEl) addBtnEl.disabled = false;
+    }
+  }
+
+  async function handleAddPointInner(layer: CivicLayer, text: string): Promise<boolean> {
+    if (!wasm) return false;
 
     const draftGeometry = buildDraftGeometry();
     const geomCenter: Coord = (() => {
@@ -6071,6 +6220,7 @@ async function bootstrap(): Promise<void> {
           kind: number;
           capture_day_utc: number;
           exif_encrypted_hash_hex?: string | null;
+          c2pa_sidecar_hash_hex?: string | null;
           cover_hash_hex?: string | null;
           duration_ms?: number | null;
         }> = [];
@@ -6080,12 +6230,31 @@ async function bootstrap(): Promise<void> {
           const rawBuf = new Uint8Array(await selectedFile.arrayBuffer());
           const uploadDayUtc = Math.floor(nowTs / 86_400);
           if (isSelectedImage) {
+            const rawHex = bytesToHex(rawBuf);
+            let c2paSidecarHash: string | undefined;
+            let c2paSummary: string | undefined;
+            try {
+              const c2pa = wasm.inspectC2paManifest(rawHex);
+              if (c2pa.present && c2pa.manifest_jumb_hex) {
+                powStatusEl.textContent = `C2PA manifest detected (${c2pa.signing_alg ?? c2pa.status}) — uploading C2PA sidecar chunk…`;
+                const c2paChunk = await freenetWs.publishMediaChunk(
+                  layer,
+                  hexToBytes(c2pa.manifest_jumb_hex),
+                  "application/octet-stream"
+                );
+                c2paSidecarHash = c2paChunk.blobHashHex;
+                c2paSummary = `✓ C2PA (${c2pa.status === "c2pa_cose_signed" ? `COSE ${c2pa.signing_alg ?? "signed"}` : c2pa.status}) · gen=${c2pa.claim_generator ?? "unknown"} · ${c2pa.manifest_bytes} B`;
+              }
+            } catch {
+              // non-fatal if image has no C2PA
+            }
             powStatusEl.textContent = "Sanitizing photo EXIF/GPS for Heavy layer…";
             const prepPhoto = await sanitizeAndPreparePhoto(
               rawBuf,
               selectedFile.type || "image/jpeg",
               nowTs,
-              wasm
+              wasm,
+              rawHex
             );
             const uploaded = await freenetWs.publishMediaChunk(layer, prepPhoto.bytes, prepPhoto.mimeType);
             layer.freenetMediaContracts = layer.freenetMediaContracts ?? {};
@@ -6094,13 +6263,47 @@ async function bootstrap(): Promise<void> {
               keyHex: uploaded.chunkKeyHex,
               mimeType: uploaded.mimeType,
             };
+            let pqEnvelopeHash: string | undefined;
+            let pqEnvelopeHex: string | undefined;
+            if (attachPqExif) {
+              powStatusEl.textContent = "Sealing opt-in PQ EXIF envelope (ML-KEM-768 + X25519 + XChaCha20-Poly1305)…";
+              let recipientBundleCborHex = recipientBundleInput;
+              if (!recipientBundleCborHex) {
+                const myPqSeed = await resolveCurrentPqSeedHex();
+                recipientBundleCborHex = wasm.derivePqPublicBundle(myPqSeed).bundle_cbor_hex;
+              }
+              const exifJson = buildPqExifMetadataJson({
+                sanitized: prepPhoto,
+                fileName: selectedFile.name,
+                coarseLat: geomCenter.lat,
+                coarseLon: geomCenter.lon,
+                sealedAtTs: nowTs,
+              });
+              const sealed = wasm.sealPqExifEnvelope({
+                recipientBundleCborHex,
+                plaintextJson: exifJson,
+                entropyHex: random32BytesHex(),
+                blobHashHex: uploaded.blobHashHex,
+              });
+              pqEnvelopeHex = sealed.envelope_cbor_hex;
+              powStatusEl.textContent = "Publishing sealed PQ EXIF envelope to Freenet MediaChunkContract…";
+              const envChunk = await freenetWs.publishMediaChunk(
+                layer,
+                hexToBytes(pqEnvelopeHex),
+                "application/octet-stream"
+              );
+              pqEnvelopeHash = envChunk.blobHashHex;
+              layer.pqExifEnvelopes = layer.pqExifEnvelopes ?? {};
+              layer.pqExifEnvelopes[pqEnvelopeHash] = pqEnvelopeHex;
+            }
             heavyMediaRpc.push({
               blob_hash_hex: uploaded.blobHashHex,
               mime_id: uploaded.mimeId,
               size_bytes: uploaded.sizeBytes,
               kind: 0,
               capture_day_utc: prepPhoto.captureDayUtc,
-              exif_encrypted_hash_hex: null,
+              exif_encrypted_hash_hex: pqEnvelopeHash ?? null,
+              c2pa_sidecar_hash_hex: c2paSidecarHash ?? null,
             });
             heavyUiMedia.push({
               blobHash: uploaded.blobHashHex,
@@ -6112,6 +6315,12 @@ async function bootstrap(): Promise<void> {
               rawExifDateTime: prepPhoto.rawExifDateTime,
               freenetChunkContractId: uploaded.chunkContractId,
               freenetChunkKeyHex: uploaded.chunkKeyHex,
+              hasPqExif: Boolean(pqEnvelopeHex),
+              pqExifEnvelopeHash: pqEnvelopeHash,
+              pqExifEnvelopeHex: pqEnvelopeHex,
+              hasC2pa: Boolean(c2paSidecarHash),
+              c2paSidecarHash,
+              c2paSummary,
             });
           } else {
             const resolvedMime = inferNonImageMime(selectedFile);
@@ -6295,10 +6504,11 @@ async function bootstrap(): Promise<void> {
           text: `✅ Published LIVE on Freenet in "${layer.name}"`,
           shareCtx: { layerId: layer.layerId, pointId: createdHeavy.pointId },
         });
+        return true;
       } catch (err) {
         powStatusEl.textContent = `Heavy publish error: ${(err as Error).message}`;
+        return false;
       }
-      return;
     }
 
     if (freenetWs?.delegateReady && layer.freenetLayerContractId) {
@@ -6337,11 +6547,13 @@ async function bootstrap(): Promise<void> {
         if (selectedFile) {
           const rawBuf = new Uint8Array(await selectedFile.arrayBuffer());
           if (isSelectedImage) {
+            // Compute raw hex ONCE for both C2PA inspection and EXIF extraction!
+            const rawHex = bytesToHex(rawBuf);
             // Inspect real C2PA Content Credentials JUMBF manifest BEFORE stripping metadata!
             let c2paSidecarHash: string | undefined;
             let c2paSummary: string | undefined;
             try {
-              const c2pa = wasm.inspectC2paManifest(bytesToHex(rawBuf));
+              const c2pa = wasm.inspectC2paManifest(rawHex);
               if (c2pa.present && c2pa.manifest_jumb_hex) {
                 powStatusEl.textContent = `C2PA manifest detected (${c2pa.signing_alg ?? c2pa.status}) — uploading C2PA sidecar chunk…`;
                 const c2paChunk = await freenetWs.publishMediaChunk(
@@ -6361,7 +6573,8 @@ async function bootstrap(): Promise<void> {
               rawBuf,
               selectedFile.type || "image/jpeg",
               nowTs,
-              wasm
+              wasm,
+              rawHex
             );
 
             const resizeTag = prepPhoto.wasResized
@@ -6540,7 +6753,8 @@ async function bootstrap(): Promise<void> {
             pub.bucketContractId,
             layer.freenetMediaContracts,
             false,
-            layer.pqExifEnvelopes
+            layer.pqExifEnvelopes,
+            "bucket"
           );
           authoritativeCount = liveBucket.decodedBucketPoints?.length ?? 1;
           if (liveBucket.decodedBucketPoints) {
@@ -6556,7 +6770,7 @@ async function bootstrap(): Promise<void> {
           await persistWorkspace();
           refreshLayerView();
           powStatusEl.textContent = `Warning: feature ${pub.pointIdHex.slice(0, 12)}… was evicted by the 360-point cap on shard ${pub.pointCellU64.slice(-6)} (${authoritativeCount} pts on node).`;
-          return;
+          return false;
         }
 
         const created =
@@ -6619,10 +6833,11 @@ async function bootstrap(): Promise<void> {
           text: `✅ Published LIVE on Freenet in "${layer.name}"`,
           shareCtx: { layerId: layer.layerId, pointId: created.pointId },
         });
+        return true;
       } catch (err) {
         powStatusEl.textContent = `Bucket publish error: ${(err as Error).message}`;
+        return false;
       }
-      return;
     }
 
     const offlineMedia: CivicPoint["media"] = [];
@@ -6676,7 +6891,7 @@ async function bootstrap(): Promise<void> {
         } else {
           if (rawBuf.length === 0 || rawBuf.length > 512 * 1024) {
             powStatusEl.textContent = `Attachment size ${(rawBuf.length / 1024).toFixed(1)} KiB exceeds 512 KiB limit.`;
-            return;
+            return false;
           }
           const resolvedMime = inferNonImageMime(selectedFile);
           const isAudio = resolvedMime.startsWith("audio/");
@@ -6692,7 +6907,7 @@ async function bootstrap(): Promise<void> {
         }
       } catch (err) {
         powStatusEl.textContent = `Media preparation error: ${(err as Error).message}`;
-        return;
+        return false;
       }
     }
 
@@ -6752,6 +6967,7 @@ async function bootstrap(): Promise<void> {
       live: false,
       text: `⚠ Saved locally only in "${layer.name}" (not on Freenet yet)`,
     });
+    return true;
   }
   document.getElementById("btn-add-point")?.addEventListener("click", () => {
     void handleAddPoint();
@@ -6775,29 +6991,46 @@ async function bootstrap(): Promise<void> {
   // ModFilter composer (Block 2: live delegate-signed ModFilterContract v0.2 PUT/UPDATE when published!)
   document.getElementById("btn-mod-apply")?.addEventListener("click", async () => {
     const layer = layers[activeLayerIdx];
+    if (!layer) {
+      modStatus.textContent = "No active layer selected.";
+      return;
+    }
     try {
-      const ev = appendModFilterEvent(layer, {
-        action: modAction.value as ModAction,
-        targetPointId: modTargetPoint.value || layer.points[0]?.pointId || "",
-        targetMediaHash: modMediaHash.value,
-        reason: modReason.value,
-        declaredTs: freenetWs?.delegateReady && layer.freenetLayerContractId ? liveNowTs() : cutoffTs,
-      });
+      const targetPointId = modTargetPoint.value || layer.points[0]?.pointId || "";
+      const action = modAction.value as ModAction;
+      const targetMediaHash = modMediaHash.value;
+      const reason = modReason.value;
+      const declaredTs = freenetWs?.delegateReady && layer.freenetLayerContractId ? liveNowTs() : cutoffTs;
       if (freenetWs?.delegateReady && layer.freenetLayerContractId) {
-        modStatus.textContent = `Signing ModFilter rev=${ev.rev} inside user-delegate & syncing ModFilterContract v0.2…`;
+        const nextRev = layer.modEvents.reduce((m, e) => Math.max(m, e.rev), 0) + 1;
+        modStatus.textContent = `Signing ModFilter rev=${nextRev} inside user-delegate & syncing ModFilterContract v0.2…`;
         const live = await freenetWs.publishModFilterEvent(layer, {
-          rev: ev.rev,
-          declaredTs: ev.declaredTs,
-          targetPointIdHex: ev.targetPointId,
-          targetMediaHashHex: ev.targetMediaHash,
-          action: ev.action,
+          rev: nextRev,
+          declaredTs,
+          targetPointIdHex: targetPointId,
+          targetMediaHashHex: targetMediaHash || undefined,
+          action,
           reasonCode: 1,
+        });
+        const ev = appendModFilterEvent(layer, {
+          action,
+          targetPointId,
+          targetMediaHash,
+          reason,
+          declaredTs,
         });
         layer.freenetModFilterContractId = live.modFilterContractId;
         layer.freenetModFilterKeyHex = live.modFilterKeyHex;
         await persistWorkspace();
         modStatus.textContent = `ModFilter LIVE on Freenet! rev=${ev.rev} (${ev.action}) · ContractId=${live.modFilterContractId}`;
       } else {
+        const ev = appendModFilterEvent(layer, {
+          action,
+          targetPointId,
+          targetMediaHash,
+          reason,
+          declaredTs,
+        });
         schedulePersistWorkspace();
         modStatus.textContent = `Event rev=${ev.rev} (${ev.action}) on ${ev.targetPointId} recorded locally.`;
       }
@@ -6811,6 +7044,10 @@ async function bootstrap(): Promise<void> {
   document.getElementById("btn-pow-report")?.addEventListener("click", async () => {
     if (!wasm) return;
     const layer = layers[activeLayerIdx];
+    if (!layer) {
+      reportStatus.textContent = "No active layer selected.";
+      return;
+    }
     const targetId = reportTargetPoint.value.trim() || layer.points[0]?.pointId || "pt-london-01";
     const reasonCode = Number(reportReason.value);
     const reasonLabel = reportReason.options[reportReason.selectedIndex]?.text || "Report";
@@ -6908,6 +7145,10 @@ async function bootstrap(): Promise<void> {
   function triggerFork(kind: ForkKind): void {
     if (!wasm) return;
     const parent = layers[activeLayerIdx];
+    if (!parent) {
+      forkStatus.textContent = "No active layer selected to fork.";
+      return;
+    }
     const res = createOneClickFork(parent, kind, forkName.value, cutoffTs, wasm);
     if (kind === "hard") {
       res.forkLayer.freenetJoinContractId = undefined;
@@ -7212,37 +7453,46 @@ async function bootstrap(): Promise<void> {
       successionStatusEl.textContent = "Paste a valid WeightedAck CBOR hex bundle first.";
       return;
     }
-    const proposal = (layer.successions ?? [])[0];
-    if (!proposal) {
+    const proposals = layer.successions ?? [];
+    if (proposals.length === 0) {
       successionStatusEl.textContent = "No active succession proposal on this layer yet.";
       return;
     }
-    try {
-      const check = wasm.assembleSuccessionSnapshot({
-        layerIdHex: layer.layerId,
-        depth: proposal.depth,
-        prevOwnerPkHex: layer.ownerPk,
-        lastCanarySeq: Math.max(1, layer.ownerCanarySeq ?? 1),
-        lastCanaryTs: Math.max(0, Math.floor(layer.ownerCanaryTs || 0)),
-        newOwnerPkHex: proposal.candidatePk,
-        weightedAcksCborHex: [rawHex],
-        minPointPowQ8: layer.genesisPointPowFloorQ8 ?? layer.pointPowFloorQ8,
-        qSuccessionMin: 32,
-      });
-      layer.weightedAckBundles = layer.weightedAckBundles ?? {};
-      const key = `${check.claim_id_hex}:${wasm.blake3Hex(rawHex).slice(0, 16)}`;
-      layer.weightedAckBundles[key] = {
-        claimId: check.claim_id_hex,
-        ackerPk: key,
-        weight: check.total_weight,
-        ackCborHex: rawHex,
-      };
-      if (ackInput) ackInput.value = "";
-      renderSuccessionList(layer);
-      successionStatusEl.textContent = `Imported verified WeightedAck (+${check.total_weight} weight) for claim ${check.claim_id_hex.slice(0, 12)}….`;
-    } catch (err) {
-      successionStatusEl.textContent = `WeightedAck rejected: ${(err as Error).message}`;
+    let matchedCheck: ReturnType<typeof wasm.assembleSuccessionSnapshot> | null = null;
+    let lastErr: Error | null = null;
+    for (const proposal of proposals) {
+      try {
+        matchedCheck = wasm.assembleSuccessionSnapshot({
+          layerIdHex: layer.layerId,
+          depth: proposal.depth,
+          prevOwnerPkHex: layer.ownerPk,
+          lastCanarySeq: Math.max(1, layer.ownerCanarySeq ?? 1),
+          lastCanaryTs: Math.max(0, Math.floor(layer.ownerCanaryTs || 0)),
+          newOwnerPkHex: proposal.candidatePk,
+          weightedAcksCborHex: [rawHex],
+          minPointPowQ8: layer.genesisPointPowFloorQ8 ?? layer.pointPowFloorQ8,
+          qSuccessionMin: 32,
+        });
+        break;
+      } catch (err) {
+        lastErr = err as Error;
+      }
     }
+    if (!matchedCheck) {
+      successionStatusEl.textContent = `WeightedAck rejected: ${lastErr?.message ?? "No matching succession proposal"}`;
+      return;
+    }
+    layer.weightedAckBundles = layer.weightedAckBundles ?? {};
+    const key = `${matchedCheck.claim_id_hex}:${wasm.blake3Hex(rawHex).slice(0, 16)}`;
+    layer.weightedAckBundles[key] = {
+      claimId: matchedCheck.claim_id_hex,
+      ackerPk: key,
+      weight: matchedCheck.total_weight,
+      ackCborHex: rawHex,
+    };
+    if (ackInput) ackInput.value = "";
+    renderSuccessionList(layer);
+    successionStatusEl.textContent = `Imported verified WeightedAck (+${matchedCheck.total_weight} weight) for claim ${matchedCheck.claim_id_hex.slice(0, 12)}….`;
   });
 
   document.getElementById("btn-propose-succession")?.addEventListener("click", async () => {
@@ -7334,13 +7584,17 @@ async function bootstrap(): Promise<void> {
   document.getElementById("btn-canary-refresh")?.addEventListener("click", async () => {
     if (!wasm) return;
     const layer = layers[activeLayerIdx];
-    const nextSeq = Math.max(canarySeq, layer.ownerCanarySeq ?? 1) + 1;
+    if (!layer) {
+      canaryStatusEl.textContent = "No active layer selected.";
+      return;
+    }
+    const prevSeq = layer.ownerCanarySeq ?? 1;
+    const nextSeq = prevSeq + 1;
     if (freenetWs?.delegateReady && layer.freenetLayerContractId && layer.freenetLayerKeyHex) {
       const nowTs = liveNowTs();
       canaryStatusEl.textContent = `Signing OwnerCanary seq=${nextSeq} inside user-delegate & updating LayerContract v0.2…`;
       try {
         const res = await freenetWs.publishOwnerCanaryUpdate(layer, nextSeq, nowTs);
-        canarySeq = res.seq;
         layer.ownerCanarySeq = res.seq;
         layer.ownerCanaryTs = nowTs;
         // Keep public LDI pt_bucket & activity day fresh whenever the owner refreshes their canary!
@@ -7366,8 +7620,7 @@ async function bootstrap(): Promise<void> {
       }
       return;
     }
-    const refreshed = refreshOwnerCanary(layer, nextSeq - 1, cutoffTs, wasm);
-    canarySeq = refreshed.seq;
+    const refreshed = refreshOwnerCanary(layer, prevSeq, cutoffTs, wasm);
     layer.ownerCanarySeq = refreshed.seq;
     schedulePersistWorkspace();
     canaryStatusEl.textContent = `OwnerCanary seq=${refreshed.seq} refreshed locally · anchor=${refreshed.freshnessAnchorHex.slice(0, 16)}…`;
@@ -7417,6 +7670,7 @@ async function bootstrap(): Promise<void> {
 
   document.getElementById("btn-export-snapshot")?.addEventListener("click", () => {
     const layer = layers[activeLayerIdx];
+    if (!layer) return;
     const json = exportLayerSnapshotJson(layer);
     const blob = new Blob([json], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -7433,6 +7687,7 @@ async function bootstrap(): Promise<void> {
 
   document.getElementById("btn-overlay-redact")?.addEventListener("click", async () => {
     const layer = layers[activeLayerIdx];
+    if (!layer) return;
     ensureLayerGovDefaults(layer, cutoffTs);
     const pid = modTargetPoint.value.trim() || selectedPoint?.pointId || layer.points[0]?.pointId;
     const phrase = overlayRedactPhrase.value.trim();
@@ -7467,6 +7722,7 @@ async function bootstrap(): Promise<void> {
 
   document.getElementById("btn-overlay-note")?.addEventListener("click", async () => {
     const layer = layers[activeLayerIdx];
+    if (!layer) return;
     ensureLayerGovDefaults(layer, cutoffTs);
     const pid = modTargetPoint.value.trim() || selectedPoint?.pointId || layer.points[0]?.pointId;
     const note = overlayNoteText.value.trim();
@@ -7505,6 +7761,7 @@ async function bootstrap(): Promise<void> {
 
   document.getElementById("btn-presidio-advance")?.addEventListener("click", async () => {
     const layer = layers[activeLayerIdx];
+    if (!layer) return;
     ensureLayerGovDefaults(layer, cutoffTs);
     const nextEpoch = layer.presidio!.epoch + 1;
     if (freenetWs?.delegateReady && layer.freenetLayerContractId && layer.freenetLayerKeyHex) {
@@ -7558,17 +7815,14 @@ async function bootstrap(): Promise<void> {
             await persistWorkspace();
             safetyModStatus.textContent = `SafetyMod REVOKED LIVE on Freenet (${res.revocationIdHex.slice(0, 12)}…) · pk:${target.modPk.slice(0, 10)}…`;
             renderSafetyModList(layer);
-    renderForkNoticesList(layer);
-    renderSuccessionList(layer);
           } catch (err) {
             safetyModStatus.textContent = `SafetyMod revoke error: ${(err as Error).message}`;
           }
           return;
         }
         target.revoked = true;
+        schedulePersistWorkspace();
         renderSafetyModList(layer);
-    renderForkNoticesList(layer);
-    renderSuccessionList(layer);
       });
     });
   }
@@ -7599,8 +7853,6 @@ async function bootstrap(): Promise<void> {
         await persistWorkspace();
         safetyModStatus.textContent = `SafetyMod DELEGATED LIVE on Freenet! pk:${res.modPkHex.slice(0, 12)}… · id=${res.delegationIdHex.slice(0, 12)}…`;
         renderSafetyModList(layer);
-    renderForkNoticesList(layer);
-    renderSuccessionList(layer);
       } catch (err) {
         safetyModStatus.textContent = `SafetyMod delegation error: ${(err as Error).message}`;
       }
@@ -7616,14 +7868,14 @@ async function bootstrap(): Promise<void> {
       delegationCborHex: "",
     });
     safetyModPkInput.value = "";
+    schedulePersistWorkspace();
     safetyModStatus.textContent = `SafetyMod pk:${modPk.slice(0, 12)}… delegated in local preview.`;
     renderSafetyModList(layer);
-    renderForkNoticesList(layer);
-    renderSuccessionList(layer);
   });
 
   document.getElementById("btn-raid-mode")?.addEventListener("click", async () => {
     const layer = layers[activeLayerIdx];
+    if (!layer) return;
     ensureLayerGovDefaults(layer, cutoffTs);
     const nextEpoch = (layer.raidPowEpoch ?? 0) + 1;
     const elevatedFloorQ8 = Math.min(21 * 256, layer.pointPowFloorQ8 + 2 * 256);
@@ -7706,8 +7958,10 @@ async function bootstrap(): Promise<void> {
         btcAnchoredDefendUnits?: number;
       }>
     >();
+    let signalWindowFetched = false;
     try {
       signalWindow = await freenetWs.fetchPowSignalEpochWindow(liveNowTs(), 4);
+      signalWindowFetched = true;
     } catch {
       // no signals in recent 72h epochs yet
     }
@@ -7724,7 +7978,16 @@ async function bootstrap(): Promise<void> {
           }>
         | undefined
     ): void => {
-      if (!series || series.length === 0) return;
+      if (!series || series.length === 0) {
+        if (signalWindowFetched && target.powSignal) {
+          target.powSignal.deboostUnits = 0;
+          target.powSignal.defendUnits = 0;
+          target.powSignal.prevDeboostUnits = 0;
+          target.powSignal.prevDefendUnits = 0;
+          target.powSignal.epochSeries = [];
+        }
+        return;
+      }
       ensureLayerGovDefaults(target, liveNowTs());
       target.powSignal!.deboostUnits = series[0]?.deboostUnits ?? 0;
       target.powSignal!.defendUnits = series[0]?.defendUnits ?? 0;
@@ -7750,6 +8013,7 @@ async function bootstrap(): Promise<void> {
       ldiResults.push(...settled);
     }
 
+    const pendingMetaTargets: CivicLayer[] = [];
     for (const res of ldiResults) {
       if (!res) continue;
       try {
@@ -7770,9 +8034,9 @@ async function bootstrap(): Promise<void> {
           let targetLayer: CivicLayer;
           if (existingIdx >= 0) {
             const ex = layers[existingIdx];
-            ex.freenetLdiContractId = remoteLayer.freenetLdiContractId;
-            ex.freenetLdiKeyHex = remoteLayer.freenetLdiKeyHex;
-            ex.freenetLdiRecordCborHex = remoteLayer.freenetLdiRecordCborHex;
+            if (remoteLayer.freenetLdiContractId) ex.freenetLdiContractId = remoteLayer.freenetLdiContractId;
+            if (remoteLayer.freenetLdiKeyHex) ex.freenetLdiKeyHex = remoteLayer.freenetLdiKeyHex;
+            if (remoteLayer.freenetLdiRecordCborHex) ex.freenetLdiRecordCborHex = remoteLayer.freenetLdiRecordCborHex;
             if (remoteLayer.ldiProtectedSlot) ex.ldiProtectedSlot = true;
             applyEpochSeriesToLayer(ex, series);
             targetLayer = ex;
@@ -7794,44 +8058,51 @@ async function bootstrap(): Promise<void> {
             discoveredCount += 1;
             targetLayer = remoteLayer;
           }
-
-          // O(1) lazy LDI discovery: only resolve lightweight LAYER_META title/description/rating here;
-          // full ShardManifest / SpatialBucket / Signal / Join sync runs lazily on active layer selection
-          // (and NEVER auto-fetches NSFW layers while `showNsfw === false`!).
-          if (targetLayer.name.startsWith("Freenet Layer ")) {
-            try {
-              const mf = await freenetWs.discoverOwnerModFilter(targetLayer, 1_500);
-              targetLayer.freenetModFilterContractId = mf.contractId;
-              targetLayer.freenetModFilterKeyHex = mf.keyHex;
-              if (mf.layerMeta) {
-                targetLayer.name = mf.layerMeta.name;
-                if (mf.layerMeta.description) {
-                  targetLayer.description = mf.layerMeta.description;
-                }
-                if (mf.layerMeta.contentRating) {
-                  targetLayer.contentRating = mf.layerMeta.contentRating;
-                  if (
-                    mf.layerMeta.contentRating === "NSFW" &&
-                    !explorerGovPrefs.showNsfw &&
-                    firstNewIdx !== null &&
-                    layers[firstNewIdx]?.layerId === targetLayer.layerId
-                  ) {
-                    firstNewIdx = null;
-                  }
-                }
-                if (mf.layerMeta.packCid) {
-                  targetLayer.recommendedTierCPackCid = mf.layerMeta.packCid;
-                  targetLayer.recommendedTierCPackName = mf.layerMeta.packName;
-                }
-              }
-            } catch {
-              // owner may not have published LAYER_META ModFilter yet
-            }
+          if (targetLayer.name.startsWith("Freenet Layer ") && !pendingMetaTargets.includes(targetLayer)) {
+            pendingMetaTargets.push(targetLayer);
           }
         }
       } catch {
         // no LDI contract at this (tier, cell) yet
       }
+    }
+
+    // Resolve lightweight LAYER_META title/description/rating in parallel batches of 4
+    // (full ShardManifest / SpatialBucket / Signal / Join sync runs lazily on active layer selection).
+    for (let i = 0; i < pendingMetaTargets.length; i += 4) {
+      const metaBatch = pendingMetaTargets.slice(i, i + 4);
+      await Promise.all(
+        metaBatch.map(async (targetLayer) => {
+          try {
+            const mf = await freenetWs!.discoverOwnerModFilter(targetLayer, 1_500);
+            targetLayer.freenetModFilterContractId = mf.contractId;
+            targetLayer.freenetModFilterKeyHex = mf.keyHex;
+            if (mf.layerMeta) {
+              targetLayer.name = mf.layerMeta.name;
+              if (mf.layerMeta.description) {
+                targetLayer.description = mf.layerMeta.description;
+              }
+              if (mf.layerMeta.contentRating) {
+                targetLayer.contentRating = mf.layerMeta.contentRating;
+                if (
+                  mf.layerMeta.contentRating === "NSFW" &&
+                  !explorerGovPrefs.showNsfw &&
+                  firstNewIdx !== null &&
+                  layers[firstNewIdx]?.layerId === targetLayer.layerId
+                ) {
+                  firstNewIdx = null;
+                }
+              }
+              if (mf.layerMeta.packCid) {
+                targetLayer.recommendedTierCPackCid = mf.layerMeta.packCid;
+                targetLayer.recommendedTierCPackName = mf.layerMeta.packName;
+              }
+            }
+          } catch {
+            // owner may not have published LAYER_META ModFilter yet
+          }
+        })
+      );
     }
 
     if (selectFirstDiscovered && firstNewIdx !== null) {
@@ -7990,13 +8261,11 @@ async function bootstrap(): Promise<void> {
             const demoIds = new Set(baseDemos.map((d) => d.layerId));
             for (const custom of validSaved) {
               if (!demoIds.has(custom.layerId)) {
-                // Keep explicit favorite flag untouched (never auto-star on upgrade/reload!)
-                custom.subscribed = undefined;
                 mergedLayers.push(custom);
               }
             }
           } else {
-            mergedLayers = validSaved.map((c) => ({ ...c, subscribed: undefined }));
+            mergedLayers = [...validSaved];
           }
           if (mergedLayers.length > 0) {
             layers.splice(0, layers.length, ...mergedLayers);
@@ -8153,8 +8422,14 @@ async function bootstrap(): Promise<void> {
           if (!wasm) return;
           try {
             const decoded = wasm.decodeSpatialBucketState(stateHex);
+            const decodedLayerId = decoded.points[0]?.layer_id_hex;
             const targetLayer =
-              layers.find((l) => getLayerBucketIds(l).includes(cid)) ?? layers[activeLayerIdx];
+              (decodedLayerId ? layers.find((l) => l.layerId === decodedLayerId) : undefined) ??
+              layers.find((l) => getLayerBucketIds(l).includes(cid));
+            if (!targetLayer) {
+              freenetSyncStatus.textContent = `Live P2P UpdateNotification on ${cid.slice(0, 14)}… (${decoded.points.length} bucket pts for untracked layer)`;
+              return;
+            }
             const rec = reconcileBucketPointsOnLayer(
               targetLayer,
               cid,
@@ -8331,12 +8606,14 @@ async function bootstrap(): Promise<void> {
       freenetSyncStatus.textContent = "Enter a valid 64-character hex Ed25519 seed first.";
       return;
     }
-    if (
-      typeof window !== "undefined" &&
-      !window.confirm(
-        "Overwrite the current 'default' Ed25519 identity in user-delegate with this seed? Make sure you backed up the existing seed first."
-      )
-    ) {
+    const confirmedSeed = await openAppConfirm({
+      title: "Overwrite Identity Seed?",
+      message:
+        "Overwrite the current 'default' Ed25519 identity in user-delegate with this seed? Make sure you backed up the existing seed first.",
+      confirmLabel: "Import Seed",
+      danger: true,
+    });
+    if (!confirmedSeed) {
       freenetSyncStatus.textContent = "Seed import cancelled.";
       return;
     }
@@ -8411,13 +8688,13 @@ async function bootstrap(): Promise<void> {
       if (candidateLayers.length === 0) {
         throw new Error("Invalid workspace JSON schema (no valid CivicLayer entries found).");
       }
-      if (
-        typeof window !== "undefined" &&
-        !window.confirm(
-          `Replace current workspace (${layers.length} layers) with ${candidateLayers.length} imported layer(s)?`
-        )
-      ) {
-        freenetImportWsFile.value = "";
+      const confirmedWs = await openAppConfirm({
+        title: "Replace Workspace?",
+        message: `Replace current workspace (${layers.length} layers) with ${candidateLayers.length} imported layer(s)?`,
+        confirmLabel: "Replace Workspace",
+        danger: true,
+      });
+      if (!confirmedWs) {
         freenetSyncStatus.textContent = "Workspace import cancelled.";
         return;
       }
@@ -8426,6 +8703,11 @@ async function bootstrap(): Promise<void> {
             (l) => l.freenetLayerContractId && l.ownerPk !== freenetWs?.identityPublicKeyHex
           ).length
         : 0;
+      stopTimeMachinePlay();
+      selectedPoint = null;
+      overlayLayerIds = [];
+      crossedLayerId = null;
+      compareBaseTs = null;
       hiddenLayerIds.clear();
       if (Array.isArray(parsed.hiddenLayerIds)) {
         for (const h of parsed.hiddenLayerIds) {
@@ -8436,15 +8718,16 @@ async function bootstrap(): Promise<void> {
       layers.forEach((l) => ensureLayerGovDefaults(l, DEMO_NOW_TS));
       activeLayerIdx = Math.max(0, Math.min(layers.length - 1, parsed.activeLayerIdx ?? 0));
       ensureActiveLayerVisible();
+      syncTimeMachineRangeForLayer(layers[activeLayerIdx]);
       let syncedPts = 0;
       if (freenetWs?.connected && layers[activeLayerIdx]) {
         syncedPts = await syncAllLayerContractsFromNode(layers[activeLayerIdx], true);
       }
       await persistWorkspace();
       rebuildLayerDropdown();
+      renderInspector(null);
       centerOnActiveLayer();
       refreshLayerView();
-      freenetImportWsFile.value = "";
       const ownerWarn =
         foreignOwners > 0
           ? ` (note: ${foreignOwners} imported layer(s) belong to another owner key — import matching seed to retire media/update canary)`
@@ -8452,6 +8735,8 @@ async function bootstrap(): Promise<void> {
       freenetSyncStatus.textContent = `Imported workspace OK (${layers.length} layers, ${syncedPts} live bucket pts synced & persisted).${ownerWarn}`;
     } catch (err) {
       freenetSyncStatus.textContent = `Import workspace error: ${(err as Error).message}`;
+    } finally {
+      freenetImportWsFile.value = "";
     }
   });
 
@@ -8646,6 +8931,7 @@ async function bootstrap(): Promise<void> {
         layer.freenetBucketContractId = undefined;
         layer.freenetBucketKeyHex = undefined;
         layer.freenetBuckets = {};
+        layer.freenetTileIndices = {};
         layer.freenetBucketPointCounts = {};
         layer.freenetModFilterContractId = undefined;
         layer.freenetModFilterKeyHex = undefined;
@@ -8653,6 +8939,9 @@ async function bootstrap(): Promise<void> {
         layer.freenetSignalKeyHex = undefined;
         layer.freenetShardManifestContractId = undefined;
         layer.freenetShardManifestKeyHex = undefined;
+        overlayLayerIds = overlayLayerIds.map((id) => (id === prevLayerId ? res.layerIdHex : id));
+        if (crossedLayerId === prevLayerId) crossedLayerId = res.layerIdHex;
+        if (hiddenLayerIds.delete(prevLayerId)) hiddenLayerIds.add(res.layerIdHex);
       }
 
       // Multi-user discovery: announce layer into public ownerless LdiAnnounceContract!
@@ -8794,11 +9083,15 @@ async function bootstrap(): Promise<void> {
       const layer = layers[activeLayerIdx];
       const res = await freenetWs.getAndDecodeContract(
         cid,
-        layer.freenetMediaContracts,
+        layer?.freenetMediaContracts,
         true,
-        layer.pqExifEnvelopes
+        layer?.pqExifEnvelopes
       );
       if (res.decodedBucketPoints !== null) {
+        if (!layer) {
+          freenetSyncStatus.textContent = `GET OK on ${cid.slice(0, 14)}… (${res.stateBytes} B · ${res.decodedBucketPoints.length} bucket pts, no active layer selected).`;
+          return;
+        }
         // Guard #8 fix: verify decoded bucket points actually match a layer_id (never silently inject into wrong layer!)
         const foreignPoint = res.decodedBucketPoints.find((p) => p.layerId !== layer.layerId);
         let targetLayer = layer;
@@ -8815,35 +9108,37 @@ async function bootstrap(): Promise<void> {
         freenetSyncStatus.textContent = `GET + SUBSCRIBE OK on ${cid.slice(0, 14)}… (${res.stateBytes} B · ${rec.total} bucket pts decoded, +${rec.added} new, -${rec.pruned} pruned).`;
       } else if (res.decodedLayerCanaries !== null) {
         const maxSeq = res.decodedLayerCanaries.reduce((m, c) => Math.max(m, c.seq), 0);
-        if (maxSeq > 0) {
-          layer.ownerCanarySeq = Math.max(layer.ownerCanarySeq ?? 0, maxSeq);
+        if (layer) {
+          if (maxSeq > 0) {
+            layer.ownerCanarySeq = Math.max(layer.ownerCanarySeq ?? 0, maxSeq);
+          }
+          if (res.decodedLayerRaid && res.decodedLayerRaid.pow_epoch >= (layer.raidPowEpoch ?? 0)) {
+            layer.raidPowEpoch = res.decodedLayerRaid.pow_epoch;
+            layer.pointPowFloorQ8 = Math.max(
+              layer.pointPowFloorQ8,
+              res.decodedLayerRaid.elevated_point_pow_q8
+            );
+          }
+          if (res.decodedLayerPresidioEpoch && res.decodedLayerPresidioEpoch > (layer.presidio?.epoch ?? 1)) {
+            ensureLayerGovDefaults(layer, liveNowTs());
+            layer.presidio!.epoch = res.decodedLayerPresidioEpoch;
+            layer.presidio!.mediaInEpoch = 0;
+          }
+          if (res.decodedLayerSafetyMods) {
+            layer.safetyMods = res.decodedLayerSafetyMods.map((d) => ({
+              delegationId: d.delegation_id_hex,
+              ownerPk: d.owner_pk_hex,
+              modPk: d.mod_pk_hex,
+              delegatedSeq: d.delegated_seq,
+              revoked: d.revoked,
+              delegationCborHex: d.delegation_cbor_hex,
+            }));
+          }
+          if (res.decodedLayerSuccessions && res.decodedLayerSuccessions.length > 0) {
+            mergeLayerSuccessions(layer, res.decodedLayerSuccessions);
+          }
+          refreshLayerView();
         }
-        if (res.decodedLayerRaid && res.decodedLayerRaid.pow_epoch >= (layer.raidPowEpoch ?? 0)) {
-          layer.raidPowEpoch = res.decodedLayerRaid.pow_epoch;
-          layer.pointPowFloorQ8 = Math.max(
-            layer.pointPowFloorQ8,
-            res.decodedLayerRaid.elevated_point_pow_q8
-          );
-        }
-        if (res.decodedLayerPresidioEpoch && res.decodedLayerPresidioEpoch > (layer.presidio?.epoch ?? 1)) {
-          ensureLayerGovDefaults(layer, liveNowTs());
-          layer.presidio!.epoch = res.decodedLayerPresidioEpoch;
-          layer.presidio!.mediaInEpoch = 0;
-        }
-        if (res.decodedLayerSafetyMods) {
-          layer.safetyMods = res.decodedLayerSafetyMods.map((d) => ({
-            delegationId: d.delegation_id_hex,
-            ownerPk: d.owner_pk_hex,
-            modPk: d.mod_pk_hex,
-            delegatedSeq: d.delegated_seq,
-            revoked: d.revoked,
-            delegationCborHex: d.delegation_cbor_hex,
-          }));
-        }
-        if (res.decodedLayerSuccessions && res.decodedLayerSuccessions.length > 0) {
-          mergeLayerSuccessions(layer, res.decodedLayerSuccessions);
-        }
-        refreshLayerView();
         const raidInfo = res.decodedLayerRaid
           ? `, raid_epoch=${res.decodedLayerRaid.pow_epoch} (${(res.decodedLayerRaid.elevated_point_pow_q8 / 256).toFixed(1)}b)`
           : "";
@@ -8862,14 +9157,16 @@ async function bootstrap(): Promise<void> {
       } else if (res.decodedModFilter !== null) {
         freenetSyncStatus.textContent = `GET + SUBSCRIBE OK on ${cid.slice(0, 14)}… (${res.stateBytes} B ModFilterContract · events=${res.decodedModFilter.events.length}, perm_illegal=${res.decodedModFilter.permanent_illegal_hashes.length}).`;
       } else if (res.decodedSignals !== null) {
-        if (res.decodedSignals.successions.length > 0) {
+        if (layer && res.decodedSignals.successions.length > 0) {
           mergeLayerSuccessions(layer, res.decodedSignals.successions);
           refreshLayerView();
         }
         freenetSyncStatus.textContent = `GET + SUBSCRIBE OK on ${cid.slice(0, 14)}… (${res.stateBytes} B SignalContract · reports=${res.decodedSignals.reports.length}, successions=${res.decodedSignals.successions.length}, total=${res.decodedSignals.total_signals}).`;
       } else if (res.decodedJoinNotices !== null) {
-        layer.forkNotices = res.decodedJoinNotices.forkNotices;
-        refreshLayerView();
+        if (layer) {
+          layer.forkNotices = res.decodedJoinNotices.forkNotices;
+          refreshLayerView();
+        }
         freenetSyncStatus.textContent = `GET + SUBSCRIBE OK on ${cid.slice(0, 14)}… (${res.stateBytes} B JoinContract · fork_notices=${res.decodedJoinNotices.forkNotices.length}, members=${res.decodedJoinNotices.memberCount}).`;
       } else if (res.decodedMediaChunk !== null) {
         const exifSource =

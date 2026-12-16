@@ -554,46 +554,6 @@ impl RedactionRule {
     }
 }
 
-/// Apply non-destructive partial redaction to a text string (UTF-8 safe).
-pub fn apply_redaction(text: &str, rule: &RedactionRule) -> String {
-    let mut out = text.to_string();
-    let hash_matches = rule
-        .content_hash
-        .map(|h| h == blake3_hash(text.as_bytes()))
-        .unwrap_or(true);
-    if hash_matches && !rule.spans.is_empty() {
-        let chars: Vec<char> = out.chars().collect();
-        let mut mask = vec![false; chars.len()];
-        for &(s, e) in &rule.spans {
-            let start = (s as usize).min(chars.len());
-            let end = (e as usize).min(chars.len());
-            for m in &mut mask[start..end] {
-                *m = true;
-            }
-        }
-        let mut rebuilt = String::with_capacity(out.len());
-        let mut in_redacted = false;
-        for (i, ch) in chars.into_iter().enumerate() {
-            if mask[i] {
-                if !in_redacted {
-                    rebuilt.push_str("[redacted]");
-                    in_redacted = true;
-                }
-            } else {
-                in_redacted = false;
-                rebuilt.push(ch);
-            }
-        }
-        out = rebuilt;
-    }
-    for phrase in &rule.phrases {
-        if !phrase.is_empty() {
-            out = out.replace(phrase, "[redacted]");
-        }
-    }
-    out
-}
-
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct OverlayCoModCert {
     pub layer_id: Hash32,

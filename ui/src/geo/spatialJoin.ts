@@ -155,6 +155,22 @@ export function geometryDistanceMeters(
   return { distanceMeters: best, inside: false };
 }
 
+function geometryBbox(g: PointGeometry): { minLat: number; maxLat: number; minLon: number; maxLon: number } {
+  const pts = geometrySampleCoords(g);
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLon = Infinity;
+  let maxLon = -Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    if (p.lat < minLat) minLat = p.lat;
+    if (p.lat > maxLat) maxLat = p.lat;
+    if (p.lon < minLon) minLon = p.lon;
+    if (p.lon > maxLon) maxLon = p.lon;
+  }
+  return { minLat, maxLat, minLon, maxLon };
+}
+
 /**
  * Cross two layers spatially within `radiusMeters` (default 500 m, including 0 m polygon containment).
  */
@@ -170,17 +186,24 @@ export function computeCrossLayerJoin(
   const matchedAIds = new Set<string>();
   const matchedBIds = new Set<string>();
 
-  // Quick bounding-box prefilter in degrees (~111 km per degree)
-  const padDeg = Math.max(0.02, (radiusMeters / 111_000) * 2.5);
-  const anchorsB = ptsB.map((pb) => ({ pb, c: geometryAnchor(pb.geometry) }));
+  // Bounding-box prefilter in degrees (~111 km per degree) for ALL geometry types (Point, LineString, Polygon)
+  const padLat = Math.max(0.01, (radiusMeters / 111_000) * 1.5);
+  const preB = ptsB.map((pb) => {
+    const c = geometryAnchor(pb.geometry);
+    const box = geometryBbox(pb.geometry);
+    const padLon = padLat / Math.max(0.15, Math.cos((c.lat * Math.PI) / 180));
+    return { pb, c, box, padLon };
+  });
 
   for (const pa of ptsA) {
     const ca = geometryAnchor(pa.geometry);
-    for (const { pb, c: cb } of anchorsB) {
+    const boxA = geometryBbox(pa.geometry);
+    for (const { pb, c: cb, box: boxB, padLon } of preB) {
       if (
-        pa.geometry.kind === "Point" &&
-        pb.geometry.kind === "Point" &&
-        (Math.abs(ca.lat - cb.lat) > padDeg || Math.abs(ca.lon - cb.lon) > padDeg * 2)
+        boxA.maxLat + padLat < boxB.minLat ||
+        boxB.maxLat + padLat < boxA.minLat ||
+        boxA.maxLon + padLon < boxB.minLon ||
+        boxB.maxLon + padLon < boxA.minLon
       ) {
         continue;
       }

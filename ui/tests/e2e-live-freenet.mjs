@@ -475,8 +475,12 @@ async function main() {
     await root.locator("#btn-layer-still-valid").click();
     await root
       .locator("#vitality-status")
-      .filter({ hasText: "Evergreen LayerVote LIVE on LDI" })
+      .filter({ hasText: /Endorsed LIVE on LDI|Evergreen LayerVote LIVE on LDI/ })
       .waitFor({ timeout: 30_000 });
+    const powSigDet = root.locator("#pow-signals-details");
+    if ((await powSigDet.getAttribute("open")) === null) {
+      await powSigDet.locator("summary").click();
+    }
     await root.locator("#btn-signal-defend").click();
     await root
       .locator("#vitality-status")
@@ -593,6 +597,7 @@ async function main() {
     await root.locator("#tab-btn-explore").click();
     await root.locator("#freenet-seed-box").fill(seedB);
     await root.locator("#btn-freenet-import-seed").click();
+    await root.locator("#btn-app-dialog-ok").click();
     await root
       .locator("#freenet-sync-status")
       .filter({ hasText: /Imported Ed25519 identity pk:/ })
@@ -800,6 +805,7 @@ async function main() {
     // =========================================================================
     await root.locator("#freenet-seed-box").fill(seedA);
     await root.locator("#btn-freenet-import-seed").click();
+    await root.locator("#btn-app-dialog-ok").click();
     await root
       .locator("#freenet-sync-status")
       .filter({ hasText: new RegExp(`Imported Ed25519 identity pk:${pkA.slice(0, 14)}`, "i") })
@@ -819,6 +825,7 @@ async function main() {
     await root.locator("#tab-btn-explore").click();
     await root.locator("#freenet-seed-box").fill(seedB);
     await root.locator("#btn-freenet-import-seed").click();
+    await root.locator("#btn-app-dialog-ok").click();
     await root
       .locator("#freenet-sync-status")
       .filter({ hasText: new RegExp(`Imported Ed25519 identity pk:${pkB.slice(0, 14)}`, "i") })
@@ -871,6 +878,7 @@ async function main() {
     // Restore Owner pk_A & test live SafetyModRevocation!
     await root.locator("#freenet-seed-box").fill(seedA);
     await root.locator("#btn-freenet-import-seed").click();
+    await root.locator("#btn-app-dialog-ok").click();
     await root
       .locator("#freenet-sync-status")
       .filter({ hasText: new RegExp(`Imported Ed25519 identity pk:${pkA.slice(0, 14)}`, "i") })
@@ -886,6 +894,7 @@ async function main() {
 
     // Confirmed Workspace Import
     await root.locator("#freenet-import-ws-file").setInputFiles(wsPathA);
+    await root.locator("#btn-app-dialog-ok").click();
     await root
       .locator("#freenet-sync-status")
       .filter({ hasText: "Imported workspace OK" })

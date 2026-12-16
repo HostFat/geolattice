@@ -151,10 +151,6 @@ pub enum RpcRequest {
         contract_key_hex: String,
         state_hex: String,
     },
-    /// Encode a native `ContractRequest::Subscribe` frame.
-    FreenetEncodeSubscribeContract {
-        contract_id: String,
-    },
     /// Encode a native `ContractRequest::Unsubscribe` frame (Freenet v0.2.178+ / freenet-stdlib 0.12.4).
     FreenetEncodeUnsubscribeContract {
         contract_id: String,
@@ -293,6 +289,8 @@ pub enum RpcRequest {
         anchor0_hex: String,
         anchor1_hex: String,
         sig_hex: String,
+        #[serde(default)]
+        succession_snapshot_cbor_hex: Option<String>,
     },
     /// Step 1 of delegate-signed `ModFilterEvent` for `ModFilterContract v0.2`.
     PrepareModFilterEvent {
@@ -354,7 +352,10 @@ pub enum RpcRequest {
     /// Deterministically derive `MediaChunkContract v0.2` address from `(blob_hash, layer_id, owner_pk, quorum)`
     /// so ANY third-party user can fetch and display photos attached by other authors without private maps!
     DeriveMediaChunkContract {
+        #[serde(default)]
         media_chunk_wasm_hex: String,
+        #[serde(default)]
+        code_hash_hex: Option<String>,
         blob_hash_hex: String,
         layer_id_hex: String,
         layer_owner_pk_hex: String,
@@ -363,7 +364,10 @@ pub enum RpcRequest {
     },
     /// Deterministically derive `SpatialBucketContract` address from `(layer_id, cell, epoch, floor, owner_pk)`.
     DeriveSpatialBucketContract {
+        #[serde(default)]
         spatial_bucket_wasm_hex: String,
+        #[serde(default)]
+        code_hash_hex: Option<String>,
         layer_id_hex: String,
         h3_cell_u64: String,
         #[serde(default)]
@@ -373,7 +377,10 @@ pub enum RpcRequest {
     },
     /// Deterministically derive `ShardManifestContract v0.2` address for a `layer_id` (`shard_key=0`).
     DeriveShardManifestContract {
+        #[serde(default)]
         shard_manifest_wasm_hex: String,
+        #[serde(default)]
+        code_hash_hex: Option<String>,
         layer_id_hex: String,
     },
     /// Step 1 of registering a geographic bucket shard in public `ShardManifestContract v0.3`.
@@ -458,11 +465,13 @@ pub enum RpcRequest {
         #[serde(default)]
         status: Option<u8>,
     },
-    /// Decode public `LdiAnnounceState` CBOR into discoverable layers (deriving `LayerContract` IDs if `layer_wasm_hex` is given).
+    /// Decode public `LdiAnnounceState` CBOR into discoverable layers (deriving `LayerContract` IDs if `layer_code_hash_hex` or `layer_wasm_hex` is given).
     DecodeLdiAnnounceState {
         state_hex: String,
         #[serde(default)]
         layer_wasm_hex: Option<String>,
+        #[serde(default)]
+        layer_code_hash_hex: Option<String>,
     },
     /// Build a 1-ping `LdiAnnounceState` delta (containing the layer's `AnnounceRecord` + `VitalityPing` PoW).
     BuildLdiVitalityPing {
@@ -476,7 +485,10 @@ pub enum RpcRequest {
     },
     /// Deterministically derive 72h `PowSignalContract` address (`Deboost` / `Defend`).
     DerivePowSignalContract {
+        #[serde(default)]
         pow_signal_wasm_hex: String,
+        #[serde(default)]
+        code_hash_hex: Option<String>,
         epoch_72h: u32,
     },
     /// Build a 1-ballot `PowSignalState` delta (or return challenge before solving PoW).
@@ -533,7 +545,10 @@ pub enum RpcRequest {
     /// Deterministically derive `ModFilterContract v0.2` address for `(layer_id, authority_pk)`
     /// so third-party readers auto-discover the Layer Owner's `Hide`/`Unhide` log and layer title metadata.
     DeriveModFilterContract {
+        #[serde(default)]
         mod_filter_wasm_hex: String,
+        #[serde(default)]
+        code_hash_hex: Option<String>,
         layer_id_hex: String,
         authority_pk_hex: String,
     },
@@ -572,6 +587,8 @@ pub enum RpcRequest {
         min_floor_q8: u16,
         owner_pk_hex: String,
         sig_hex: String,
+        #[serde(default)]
+        succession_snapshot_cbor_hex: Option<String>,
     },
     /// Decode a 0.05° point shard cell u64 back to its approximate `(lat, lon)` center for viewport-driven lazy sync.
     DecodePointCellCenter {
@@ -589,6 +606,8 @@ pub enum RpcRequest {
         presidio_epoch: u64,
         signer_pk_hex: String,
         sig_hex: String,
+        #[serde(default)]
+        succession_snapshot_cbor_hex: Option<String>,
     },
     /// Step 1 of delegate-signed `OverlayAction::RedactPoint` for `ModFilterContract v0.2`.
     PrepareRedactAction {
@@ -610,7 +629,10 @@ pub enum RpcRequest {
     },
     /// Deterministically derive a layer's public `SignalContract` address (`Report` / `Countersign` / `Dispute`).
     DeriveSignalContract {
+        #[serde(default)]
         signal_wasm_hex: String,
+        #[serde(default)]
+        code_hash_hex: Option<String>,
         layer_id_hex: String,
     },
     /// Step 1 of delegate-signed + PoW `SignalRecord` for `SignalContract`.
@@ -659,6 +681,8 @@ pub enum RpcRequest {
         mod_pk_hex: String,
         delegated_seq: u64,
         sig_hex: String,
+        #[serde(default)]
+        succession_snapshot_cbor_hex: Option<String>,
     },
     /// Step 1 of delegate-signed `SafetyModRevocation` for `LayerContract v0.2`.
     PrepareSafetyModRevocation {
@@ -672,10 +696,15 @@ pub enum RpcRequest {
         target_delegation_id_hex: String,
         owner_pk_hex: String,
         sig_hex: String,
+        #[serde(default)]
+        succession_snapshot_cbor_hex: Option<String>,
     },
     /// Deterministically derive a parent layer's public `OpenWithPow` `JoinContract` address for Hard Fork discovery.
     DeriveJoinContract {
+        #[serde(default)]
         join_wasm_hex: String,
+        #[serde(default)]
+        code_hash_hex: Option<String>,
         parent_layer_id_hex: String,
     },
     /// Step 1 of delegate-signed + PoW `ForkNoticeRecord` for `JoinContract`.
@@ -703,6 +732,8 @@ pub enum RpcRequest {
         state_hex: String,
         #[serde(default)]
         layer_wasm_hex: Option<String>,
+        #[serde(default)]
+        layer_code_hash_hex: Option<String>,
     },
     /// Compute canonical deterministic `SuccessionSnapshot::claim_id()` for a succession proposal.
     ComputeSuccessionClaimId {
@@ -736,12 +767,6 @@ pub enum RpcRequest {
         declared_day: u32,
         pow_nonce: u64,
         sig_hex: String,
-    },
-    /// Verify a full-quorum offline-verifiable `SuccessionSnapshot` CBOR and emit a `LayerState` delta for `LayerContract v0.2`.
-    FinalizeLayerSuccessionUpdate {
-        snapshot_cbor_hex: String,
-        min_point_pow_q8: u16,
-        q_succession_min: u32,
     },
     /// Step 1 of delegate-signed `WeightedAck` for `SuccessionSnapshot`: filters contributor's eligible `PointHeader`s and returns signing bytes.
     PrepareWeightedAck {
@@ -861,7 +886,10 @@ pub enum RpcRequest {
     },
     /// Deterministically derive `TileIndexContract` ID for a Heavy layer shard `(layer_id, h3_cell, epoch, floor)`.
     DeriveTileIndexContract {
+        #[serde(default)]
         tile_index_wasm_hex: String,
+        #[serde(default)]
+        code_hash_hex: Option<String>,
         layer_id_hex: String,
         h3_cell_u64: String,
         epoch: u32,
@@ -869,7 +897,10 @@ pub enum RpcRequest {
     },
     /// Deterministically derive `PointHeavyContract` ID for `(layer_id, point_id, owner_pk, is_event, floor)`.
     DerivePointHeavyContract {
+        #[serde(default)]
         point_heavy_wasm_hex: String,
+        #[serde(default)]
+        code_hash_hex: Option<String>,
         layer_id_hex: String,
         point_id_hex: String,
         layer_owner_pk_hex: String,
@@ -921,7 +952,10 @@ pub enum RpcRequest {
     },
     /// Deterministically derive `MediaManifestContract` ID from `blob_hash`.
     DeriveMediaManifestContract {
+        #[serde(default)]
         media_manifest_wasm_hex: String,
+        #[serde(default)]
+        code_hash_hex: Option<String>,
         blob_hash_hex: String,
     },
     /// Decode `MediaManifestState` CBOR into ordered chunk hashes & metadata.
@@ -1702,18 +1736,6 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 "frame_hex": encode_hex(&frame),
             }))
         }
-        RpcRequest::FreenetEncodeSubscribeContract { contract_id } => {
-            let cid = ContractInstanceId::from_str(&contract_id).map_err(|e| e.to_string())?;
-            let req = ClientRequest::ContractOp(ContractRequest::Subscribe {
-                key: cid,
-                summary: None,
-            });
-            let frame = bincode::serialize(&req).map_err(|e| e.to_string())?;
-            Ok(serde_json::json!({
-                "contract_id": contract_id,
-                "frame_hex": encode_hex(&frame),
-            }))
-        }
         RpcRequest::FreenetEncodeUnsubscribeContract { contract_id } => {
             let cid = ContractInstanceId::from_str(&contract_id).map_err(|e| e.to_string())?;
             let req = ClientRequest::ContractOp(ContractRequest::Unsubscribe { key: cid });
@@ -1807,9 +1829,6 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                         overwrite: overwrite.unwrap_or(true),
                     }
                 }
-                "get_public_key" => DelegateCommand::GetPublicKey {
-                    alias: alias.unwrap_or_else(|| "default".into()),
-                },
                 "list_keys" => DelegateCommand::ListKeys,
                 "sign_payload" => {
                     let payload = decode_hex(payload_hex.as_deref().unwrap_or(""))
@@ -1833,17 +1852,6 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 "export_key_seed" => DelegateCommand::ExportKeySeed {
                     alias: alias.unwrap_or_else(|| "default".into()),
                 },
-                "create_pq_key" => {
-                    let seed_bytes = decode_hex(seed_hex.as_deref().unwrap_or(""))
-                        .map_err(|e| e.to_string())?;
-                    let seed: [u8; 32] = seed_bytes
-                        .try_into()
-                        .map_err(|_| "seed_hex must be 32 bytes".to_string())?;
-                    DelegateCommand::CreatePqKey {
-                        alias: alias.unwrap_or_else(|| "default".into()),
-                        seed_entropy: seed,
-                    }
-                }
                 other => return Err(format!("unsupported delegate cmd_op: {other}")),
             };
             let cmd_cbor = cbor_encode_canonical(&cmd)?;
@@ -2471,6 +2479,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             anchor0_hex,
             anchor1_hex,
             sig_hex,
+            succession_snapshot_cbor_hex,
         } => {
             let layer_id = parse_hash32(&layer_id_hex)?;
             let owner_pk = parse_pubkey(&owner_pk_hex)?;
@@ -2487,6 +2496,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             };
             canary.verify_self(&layer_id).map_err(|e| e.to_string())?;
             let cid = canary.canary_id();
+            let successions = parse_optional_succession_map(succession_snapshot_cbor_hex.as_deref())?;
 
             #[derive(Serialize)]
             struct LayerStateDeltaWire {
@@ -2494,7 +2504,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 co_mod_certs: BTreeMap<Hash32, ()>,
                 co_mod_revocations: BTreeMap<Hash32, ()>,
                 pow_ratchets: BTreeMap<u32, ()>,
-                successions: BTreeMap<Hash32, ()>,
+                successions: BTreeMap<Hash32, SuccessionSnapshot>,
             }
             let mut canaries = BTreeMap::new();
             canaries.insert(owner_pk, canary);
@@ -2503,7 +2513,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 co_mod_certs: BTreeMap::new(),
                 co_mod_revocations: BTreeMap::new(),
                 pow_ratchets: BTreeMap::new(),
-                successions: BTreeMap::new(),
+                successions,
             };
             let state_cbor = cbor_encode_canonical(&state)?;
             Ok(serde_json::json!({
@@ -2762,18 +2772,20 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             let raw = decode_hex(&state_hex).map_err(|e| e.to_string())?;
             let decoded: MediaChunkStateDec =
                 cbor_decode_strict(&raw).map_err(|e| format!("media-chunk decode failed: {e}"))?;
-            let (data_hex, size_bytes) = match decoded.data {
+            let (data_hex, size_bytes, blake3_hex) = match decoded.data {
                 Some(b) => {
                     let len = b.len();
-                    (Some(encode_hex(&b)), len)
+                    let digest = encode_hex(blake3::hash(&b).as_bytes());
+                    (Some(encode_hex(&b)), len, Some(digest))
                 }
-                None => (None, 0),
+                None => (None, 0, None),
             };
             Ok(serde_json::json!({
                 "retired": decoded.retired.is_some(),
                 "retirement_reason": decoded.retired.map(|r| r.reason),
                 "data_hex": data_hex,
                 "size_bytes": size_bytes,
+                "blake3_hex": blake3_hex,
             }))
         }
         RpcRequest::PrepareMediaRetirement {
@@ -2853,12 +2865,12 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
         }
         RpcRequest::DeriveMediaChunkContract {
             media_chunk_wasm_hex,
+            code_hash_hex,
             blob_hash_hex,
             layer_id_hex,
             layer_owner_pk_hex,
             safety_mod_quorum,
         } => {
-            let wasm = decode_hex(&media_chunk_wasm_hex).map_err(|e| e.to_string())?;
             let quorum = safety_mod_quorum.unwrap_or(1);
             #[derive(Serialize)]
             struct LayerRetirementBindingWire {
@@ -2888,7 +2900,11 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 retirement_authority,
             };
             let params_cbor = cbor_encode_canonical(&params)?;
-            let (cid, key_hex) = derive_contract_id_and_key(&wasm, &params_cbor)?;
+            let (cid, key_hex) = derive_from_wasm_or_code_hash(
+                code_hash_hex.as_deref(),
+                &media_chunk_wasm_hex,
+                &params_cbor,
+            )?;
             Ok(serde_json::json!({
                 "contract_id": cid,
                 "contract_key_hex": key_hex,
@@ -2897,13 +2913,13 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
         }
         RpcRequest::DeriveSpatialBucketContract {
             spatial_bucket_wasm_hex,
+            code_hash_hex,
             layer_id_hex,
             h3_cell_u64,
             epoch,
             floor_q8,
             layer_owner_pk_hex,
         } => {
-            let wasm = decode_hex(&spatial_bucket_wasm_hex).map_err(|e| e.to_string())?;
             let cell: u64 = h3_cell_u64
                 .parse()
                 .map_err(|_| "invalid h3_cell_u64".to_string())?;
@@ -2931,7 +2947,11 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 max_revisions: 180,
             };
             let params_cbor = cbor_encode_canonical(&params)?;
-            let (cid, key_hex) = derive_contract_id_and_key(&wasm, &params_cbor)?;
+            let (cid, key_hex) = derive_from_wasm_or_code_hash(
+                code_hash_hex.as_deref(),
+                &spatial_bucket_wasm_hex,
+                &params_cbor,
+            )?;
             Ok(serde_json::json!({
                 "contract_id": cid,
                 "contract_key_hex": key_hex,
@@ -2940,11 +2960,15 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
         }
         RpcRequest::DeriveShardManifestContract {
             shard_manifest_wasm_hex,
+            code_hash_hex,
             layer_id_hex,
         } => {
-            let wasm = decode_hex(&shard_manifest_wasm_hex).map_err(|e| e.to_string())?;
             let params_cbor = encode_shard_manifest_params(parse_hash32(&layer_id_hex)?)?;
-            let (cid, key_hex) = derive_contract_id_and_key(&wasm, &params_cbor)?;
+            let (cid, key_hex) = derive_from_wasm_or_code_hash(
+                code_hash_hex.as_deref(),
+                &shard_manifest_wasm_hex,
+                &params_cbor,
+            )?;
             Ok(serde_json::json!({
                 "contract_id": cid,
                 "contract_key_hex": key_hex,
@@ -3300,6 +3324,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
         RpcRequest::DecodeLdiAnnounceState {
             state_hex,
             layer_wasm_hex,
+            layer_code_hash_hex,
         } => {
             #[derive(Serialize, Deserialize)]
             struct LdiAnnounceStateDec {
@@ -3311,25 +3336,25 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             let raw = decode_hex(&state_hex).map_err(|e| e.to_string())?;
             let decoded: LdiAnnounceStateDec =
                 cbor_decode_strict(&raw).map_err(|e| format!("ldi-announce decode failed: {e}"))?;
-            let layer_wasm = match layer_wasm_hex {
-                Some(ref h) if !h.is_empty() => Some(decode_hex(h).map_err(|e| e.to_string())?),
-                _ => None,
-            };
+            let layer_code_hash = resolve_optional_code_hash(
+                layer_code_hash_hex.as_deref(),
+                layer_wasm_hex.as_deref(),
+            )?;
+            let mut vitality_totals: BTreeMap<Hash32, u32> = BTreeMap::new();
+            for ((_, ping_lid, _), vp) in &decoded.vitality_pings {
+                let acc = vitality_totals.entry(*ping_lid).or_insert(0);
+                *acc = acc.saturating_add(vp.kind.weight());
+            }
             let cfg = PowCurveConfig::default();
             let mut out_entries = Vec::with_capacity(decoded.entries.len());
             for (lid, rec) in &decoded.entries {
-                let mut vitality_score = 0u32;
-                for ((_, ping_lid, _), vp) in &decoded.vitality_pings {
-                    if ping_lid == lid {
-                        vitality_score = vitality_score.saturating_add(vp.kind.weight());
-                    }
-                }
+                let vitality_score = vitality_totals.get(lid).copied().unwrap_or(0);
                 let cell = rec.entry.cell;
                 let (center_lat, center_lon) = decode_geo_cell_center(cell, rec.genesis.ldi_tier);
                 let rec_cbor = cbor_encode_canonical(rec)?;
                 let mut layer_contract_id: Option<String> = None;
                 let mut layer_contract_key_hex: Option<String> = None;
-                if let Some(ref lw) = layer_wasm {
+                if let Some(ch) = layer_code_hash {
                     #[derive(Serialize)]
                     struct LayerParamsWire {
                         genesis: LayerGenesis,
@@ -3346,7 +3371,9 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                         q_succession_min: 32,
                     };
                     if let Ok(lp_cbor) = cbor_encode_canonical(&lp) {
-                        if let Ok((cid, khex)) = derive_contract_id_and_key(lw, &lp_cbor) {
+                        if let Ok((cid, khex)) =
+                            derive_contract_id_and_key_from_code_hash(ch, &lp_cbor)
+                        {
                             layer_contract_id = Some(cid);
                             layer_contract_key_hex = Some(khex);
                         }
@@ -3462,16 +3489,20 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
         }
         RpcRequest::DerivePowSignalContract {
             pow_signal_wasm_hex,
+            code_hash_hex,
             epoch_72h,
         } => {
-            let wasm = decode_hex(&pow_signal_wasm_hex).map_err(|e| e.to_string())?;
             let params = PowSignalParams {
                 scope: PowSignalScope::LdiLayer,
                 epoch_72h,
                 salt: *b"geolattice-sigv1",
             };
             let params_cbor = cbor_encode_canonical(&params)?;
-            let (cid, key_hex) = derive_contract_id_and_key(&wasm, &params_cbor)?;
+            let (cid, key_hex) = derive_from_wasm_or_code_hash(
+                code_hash_hex.as_deref(),
+                &pow_signal_wasm_hex,
+                &params_cbor,
+            )?;
             Ok(serde_json::json!({
                 "contract_id": cid,
                 "contract_key_hex": key_hex,
@@ -3594,12 +3625,9 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             let is_anchored = |b: &PowSignalBallot| -> bool {
                 match b.btc_anchor {
                     Some(a) if a.is_valid() => {
-                        if verified_set.is_empty() {
-                            // Fail-open recognition when oracle cache is unavailable: still requires a syntactically valid anchor
-                            true
-                        } else {
-                            verified_set.contains(&(a.height, a.hash_prefix))
-                        }
+                        // Fail-closed for BTC-only subtotals when oracle cache has no verified headers:
+                        // unverified/fabricated anchors must never pass the explicit BTC-only filter.
+                        !verified_set.is_empty() && verified_set.contains(&(a.height, a.hash_prefix))
                     }
                     _ => false,
                 }
@@ -3694,10 +3722,10 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
         }
         RpcRequest::DeriveModFilterContract {
             mod_filter_wasm_hex,
+            code_hash_hex,
             layer_id_hex,
             authority_pk_hex,
         } => {
-            let wasm = decode_hex(&mod_filter_wasm_hex).map_err(|e| e.to_string())?;
             #[derive(Serialize)]
             struct ModFilterParamsWire {
                 layer_id: Hash32,
@@ -3709,7 +3737,11 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 authority_pk: parse_pubkey(&authority_pk_hex)?,
                 max_events: 4_096,
             })?;
-            let (cid, key_hex) = derive_contract_id_and_key(&wasm, &params_cbor)?;
+            let (cid, key_hex) = derive_from_wasm_or_code_hash(
+                code_hash_hex.as_deref(),
+                &mod_filter_wasm_hex,
+                &params_cbor,
+            )?;
             Ok(serde_json::json!({
                 "contract_id": cid,
                 "contract_key_hex": key_hex,
@@ -3826,6 +3858,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             min_floor_q8,
             owner_pk_hex,
             sig_hex,
+            succession_snapshot_cbor_hex,
         } => {
             let layer_id = parse_hash32(&layer_id_hex)?;
             let owner_pk = parse_pubkey(&owner_pk_hex)?;
@@ -3847,6 +3880,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             raid.verify_self(&layer_id, min_floor_q8, ceiling)
                 .map_err(|e| e.to_string())?;
             let eid = raid.epoch_id();
+            let successions = parse_optional_succession_map(succession_snapshot_cbor_hex.as_deref())?;
 
             #[derive(Serialize)]
             struct LayerStateRaidDeltaWire {
@@ -3854,7 +3888,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 co_mod_certs: BTreeMap<Hash32, ()>,
                 co_mod_revocations: BTreeMap<Hash32, ()>,
                 pow_ratchets: BTreeMap<u32, ()>,
-                successions: BTreeMap<Hash32, ()>,
+                successions: BTreeMap<Hash32, SuccessionSnapshot>,
                 raid_pow_epoch: Option<RaidPowEpoch>,
             }
             let state_cbor = cbor_encode_canonical(&LayerStateRaidDeltaWire {
@@ -3862,7 +3896,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 co_mod_certs: BTreeMap::new(),
                 co_mod_revocations: BTreeMap::new(),
                 pow_ratchets: BTreeMap::new(),
-                successions: BTreeMap::new(),
+                successions,
                 raid_pow_epoch: Some(raid),
             })?;
             Ok(serde_json::json!({
@@ -3904,6 +3938,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             presidio_epoch,
             signer_pk_hex,
             sig_hex,
+            succession_snapshot_cbor_hex,
         } => {
             let layer_id = parse_hash32(&layer_id_hex)?;
             let signer_pk = parse_pubkey(&signer_pk_hex)?;
@@ -3920,13 +3955,14 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             adv.verify_against_owners(&layer_id, &owners)
                 .map_err(|e| e.to_string())?;
             let aid = adv.advance_id();
+            let successions = parse_optional_succession_map(succession_snapshot_cbor_hex.as_deref())?;
             #[derive(Serialize)]
             struct LayerStatePresidioDeltaWire {
                 canaries: BTreeMap<PubKey, SignedOwnerCanary>,
                 co_mod_certs: BTreeMap<Hash32, ()>,
                 co_mod_revocations: BTreeMap<Hash32, ()>,
                 pow_ratchets: BTreeMap<u32, ()>,
-                successions: BTreeMap<Hash32, ()>,
+                successions: BTreeMap<Hash32, SuccessionSnapshot>,
                 presidio_advance: Option<PresidioEpochAdvance>,
             }
             let state_cbor = cbor_encode_canonical(&LayerStatePresidioDeltaWire {
@@ -3934,7 +3970,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 co_mod_certs: BTreeMap::new(),
                 co_mod_revocations: BTreeMap::new(),
                 pow_ratchets: BTreeMap::new(),
-                successions: BTreeMap::new(),
+                successions,
                 presidio_advance: Some(adv),
             })?;
             Ok(serde_json::json!({
@@ -4032,11 +4068,15 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
         }
         RpcRequest::DeriveSignalContract {
             signal_wasm_hex,
+            code_hash_hex,
             layer_id_hex,
         } => {
-            let wasm = decode_hex(&signal_wasm_hex).map_err(|e| e.to_string())?;
             let params_cbor = encode_signal_params(parse_hash32(&layer_id_hex)?)?;
-            let (cid, key_hex) = derive_contract_id_and_key(&wasm, &params_cbor)?;
+            let (cid, key_hex) = derive_from_wasm_or_code_hash(
+                code_hash_hex.as_deref(),
+                &signal_wasm_hex,
+                &params_cbor,
+            )?;
             Ok(serde_json::json!({
                 "contract_id": cid,
                 "contract_key_hex": key_hex,
@@ -4237,6 +4277,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             mod_pk_hex,
             delegated_seq,
             sig_hex,
+            succession_snapshot_cbor_hex,
         } => {
             let layer_id = parse_hash32(&layer_id_hex)?;
             let del = SafetyModDelegation {
@@ -4250,13 +4291,14 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             del.verify_self(&layer_id).map_err(|e| e.to_string())?;
             let did = del.delegation_id();
             let del_cbor = cbor_encode_canonical(&del)?;
+            let successions = parse_optional_succession_map(succession_snapshot_cbor_hex.as_deref())?;
             #[derive(Serialize)]
             struct LayerStateSafetyModDeltaWire {
                 canaries: BTreeMap<PubKey, SignedOwnerCanary>,
                 co_mod_certs: BTreeMap<Hash32, ()>,
                 co_mod_revocations: BTreeMap<Hash32, ()>,
                 pow_ratchets: BTreeMap<u32, ()>,
-                successions: BTreeMap<Hash32, ()>,
+                successions: BTreeMap<Hash32, SuccessionSnapshot>,
                 safety_mod_delegations: BTreeMap<Hash32, SafetyModDelegation>,
             }
             let mut safety_mod_delegations = BTreeMap::new();
@@ -4266,7 +4308,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 co_mod_certs: BTreeMap::new(),
                 co_mod_revocations: BTreeMap::new(),
                 pow_ratchets: BTreeMap::new(),
-                successions: BTreeMap::new(),
+                successions,
                 safety_mod_delegations,
             })?;
             Ok(serde_json::json!({
@@ -4296,6 +4338,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             target_delegation_id_hex,
             owner_pk_hex,
             sig_hex,
+            succession_snapshot_cbor_hex,
         } => {
             let layer_id = parse_hash32(&layer_id_hex)?;
             let rev = SafetyModRevocation {
@@ -4307,13 +4350,14 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             };
             rev.verify_self(&layer_id).map_err(|e| e.to_string())?;
             let rid = rev.revocation_id();
+            let successions = parse_optional_succession_map(succession_snapshot_cbor_hex.as_deref())?;
             #[derive(Serialize)]
             struct LayerStateSafetyModRevokeDeltaWire {
                 canaries: BTreeMap<PubKey, SignedOwnerCanary>,
                 co_mod_certs: BTreeMap<Hash32, ()>,
                 co_mod_revocations: BTreeMap<Hash32, ()>,
                 pow_ratchets: BTreeMap<u32, ()>,
-                successions: BTreeMap<Hash32, ()>,
+                successions: BTreeMap<Hash32, SuccessionSnapshot>,
                 safety_mod_revocations: BTreeMap<Hash32, SafetyModRevocation>,
             }
             let mut safety_mod_revocations = BTreeMap::new();
@@ -4323,7 +4367,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 co_mod_certs: BTreeMap::new(),
                 co_mod_revocations: BTreeMap::new(),
                 pow_ratchets: BTreeMap::new(),
-                successions: BTreeMap::new(),
+                successions,
                 safety_mod_revocations,
             })?;
             Ok(serde_json::json!({
@@ -4333,13 +4377,17 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
         }
         RpcRequest::DeriveJoinContract {
             join_wasm_hex,
+            code_hash_hex,
             parent_layer_id_hex,
         } => {
-            let wasm = decode_hex(&join_wasm_hex).map_err(|e| e.to_string())?;
             let parent_layer_id = parse_hash32(&parent_layer_id_hex)?;
             let (params, join_id) = canonical_fork_join_params(parent_layer_id);
             let params_cbor = cbor_encode_canonical(&params)?;
-            let (cid, key_hex) = derive_contract_id_and_key(&wasm, &params_cbor)?;
+            let (cid, key_hex) = derive_from_wasm_or_code_hash(
+                code_hash_hex.as_deref(),
+                &join_wasm_hex,
+                &params_cbor,
+            )?;
             Ok(serde_json::json!({
                 "contract_id": cid,
                 "contract_key_hex": key_hex,
@@ -4463,6 +4511,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
         RpcRequest::DecodeJoinState {
             state_hex,
             layer_wasm_hex,
+            layer_code_hash_hex,
         } => {
             #[derive(Serialize, Deserialize)]
             struct JoinStateDec {
@@ -4472,10 +4521,10 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             let raw = decode_hex(&state_hex).map_err(|e| e.to_string())?;
             let decoded: JoinStateDec =
                 cbor_decode_strict(&raw).map_err(|e| format!("join decode failed: {e}"))?;
-            let layer_wasm = match layer_wasm_hex {
-                Some(ref h) if !h.is_empty() => Some(decode_hex(h).map_err(|e| e.to_string())?),
-                _ => None,
-            };
+            let layer_code_hash = resolve_optional_code_hash(
+                layer_code_hash_hex.as_deref(),
+                layer_wasm_hex.as_deref(),
+            )?;
             let cfg = PowCurveConfig::default();
             let mut notices = Vec::with_capacity(decoded.fork_notices.len());
             for notice in decoded.fork_notices.values() {
@@ -4489,7 +4538,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 let g_cbor = cbor_encode_canonical(&notice.fork_genesis)?;
                 let mut fork_layer_contract_id: Option<String> = None;
                 let mut fork_layer_contract_key_hex: Option<String> = None;
-                if let Some(ref lw) = layer_wasm {
+                if let Some(ch) = layer_code_hash {
                     #[derive(Serialize)]
                     struct LayerParamsWire {
                         genesis: LayerGenesis,
@@ -4512,7 +4561,9 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                         q_succession_min: 32,
                     };
                     if let Ok(lp_cbor) = cbor_encode_canonical(&lp) {
-                        if let Ok((cid, khex)) = derive_contract_id_and_key(lw, &lp_cbor) {
+                        if let Ok((cid, khex)) =
+                            derive_contract_id_and_key_from_code_hash(ch, &lp_cbor)
+                        {
                             fork_layer_contract_id = Some(cid);
                             fork_layer_contract_key_hex = Some(khex);
                         }
@@ -4660,47 +4711,6 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 "claim_id_hex": claim_id.to_hex(),
                 "params_hex": encode_hex(&params_cbor),
                 "state_delta_hex": encode_hex(&state_cbor),
-            }))
-        }
-        RpcRequest::FinalizeLayerSuccessionUpdate {
-            snapshot_cbor_hex,
-            min_point_pow_q8,
-            q_succession_min,
-        } => {
-            let raw = decode_hex(&snapshot_cbor_hex).map_err(|e| e.to_string())?;
-            let snap: SuccessionSnapshot = cbor_decode_strict(&raw)
-                .map_err(|e| format!("invalid SuccessionSnapshot CBOR: {e}"))?;
-            let total_weight = snap
-                .verify_offline(&snap.layer_id, min_point_pow_q8, q_succession_min)
-                .map_err(|e| e.to_string())?;
-            let cid = snap.claim_id();
-            let candidate_pk_hex = snap.new_owner_pk.to_hex();
-            let depth = snap.depth;
-            let ack_count = snap.acks.len();
-            #[derive(Serialize)]
-            struct LayerStateSuccessionDeltaWire {
-                canaries: BTreeMap<PubKey, SignedOwnerCanary>,
-                co_mod_certs: BTreeMap<Hash32, ()>,
-                co_mod_revocations: BTreeMap<Hash32, ()>,
-                pow_ratchets: BTreeMap<u32, ()>,
-                successions: BTreeMap<Hash32, SuccessionSnapshot>,
-            }
-            let mut successions = BTreeMap::new();
-            successions.insert(cid, snap);
-            let state_cbor = cbor_encode_canonical(&LayerStateSuccessionDeltaWire {
-                canaries: BTreeMap::new(),
-                co_mod_certs: BTreeMap::new(),
-                co_mod_revocations: BTreeMap::new(),
-                pow_ratchets: BTreeMap::new(),
-                successions,
-            })?;
-            Ok(serde_json::json!({
-                "claim_id_hex": cid.to_hex(),
-                "candidate_pk_hex": candidate_pk_hex,
-                "depth": depth,
-                "ack_count": ack_count,
-                "total_weight": total_weight,
-                "state_hex": encode_hex(&state_cbor),
             }))
         }
         RpcRequest::PrepareWeightedAck {
@@ -5229,6 +5239,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
         }
         RpcRequest::DeriveTileIndexContract {
             tile_index_wasm_hex,
+            code_hash_hex,
             layer_id_hex,
             h3_cell_u64,
             epoch,
@@ -5252,17 +5263,19 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 max_points: 1024,
             };
             let params_cbor = cbor_encode_canonical(&params)?;
-            let wasm = decode_hex(&tile_index_wasm_hex).map_err(|e| e.to_string())?;
-            let code = ContractCode::from(wasm);
-            let key = ContractKey::from_params_and_code(Parameters::from(params_cbor), &code);
-            let key_bincode = bincode::serialize(&key).map_err(|e| e.to_string())?;
+            let (cid, key_hex) = derive_from_wasm_or_code_hash(
+                code_hash_hex.as_deref(),
+                &tile_index_wasm_hex,
+                &params_cbor,
+            )?;
             Ok(serde_json::json!({
-                "contract_id": key.id().to_string(),
-                "contract_key_hex": encode_hex(&key_bincode),
+                "contract_id": cid,
+                "contract_key_hex": key_hex,
             }))
         }
         RpcRequest::DerivePointHeavyContract {
             point_heavy_wasm_hex,
+            code_hash_hex,
             layer_id_hex,
             point_id_hex,
             layer_owner_pk_hex,
@@ -5291,13 +5304,14 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 max_transcripts: 16,
             };
             let params_cbor = cbor_encode_canonical(&params)?;
-            let wasm = decode_hex(&point_heavy_wasm_hex).map_err(|e| e.to_string())?;
-            let code = ContractCode::from(wasm);
-            let key = ContractKey::from_params_and_code(Parameters::from(params_cbor), &code);
-            let key_bincode = bincode::serialize(&key).map_err(|e| e.to_string())?;
+            let (cid, key_hex) = derive_from_wasm_or_code_hash(
+                code_hash_hex.as_deref(),
+                &point_heavy_wasm_hex,
+                &params_cbor,
+            )?;
             Ok(serde_json::json!({
-                "contract_id": key.id().to_string(),
-                "contract_key_hex": encode_hex(&key_bincode),
+                "contract_id": cid,
+                "contract_key_hex": key_hex,
             }))
         }
         RpcRequest::DecodeTileIndexState { state_hex } => {
@@ -5597,6 +5611,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
         }
         RpcRequest::DeriveMediaManifestContract {
             media_manifest_wasm_hex,
+            code_hash_hex,
             blob_hash_hex,
         } => {
             #[derive(Serialize)]
@@ -5608,13 +5623,14 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 expected_blob_hash: parse_hash32(&blob_hash_hex)?,
                 min_pow_q8: 12 * 256,
             })?;
-            let mm_wasm = decode_hex(&media_manifest_wasm_hex).map_err(|e| e.to_string())?;
-            let mm_code = ContractCode::from(mm_wasm);
-            let mm_key = ContractKey::from_params_and_code(Parameters::from(params_cbor), &mm_code);
-            let mm_key_bincode = bincode::serialize(&mm_key).map_err(|e| e.to_string())?;
+            let (cid, key_hex) = derive_from_wasm_or_code_hash(
+                code_hash_hex.as_deref(),
+                &media_manifest_wasm_hex,
+                &params_cbor,
+            )?;
             Ok(serde_json::json!({
-                "contract_id": mm_key.id().to_string(),
-                "contract_key_hex": encode_hex(&mm_key_bincode),
+                "contract_id": cid,
+                "contract_key_hex": key_hex,
             }))
         }
         RpcRequest::DecodeMediaManifestState { state_hex } => {
@@ -5703,7 +5719,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 transcripts: BTreeMap<Hash32, AudioTranscriptRecord>,
             }
             let raw_existing = decode_hex(&existing_state_hex).map_err(|e| e.to_string())?;
-            let mut full_state: PointHeavyStateFullWire = cbor_decode_strict(&raw_existing)
+            let full_state: PointHeavyStateFullWire = cbor_decode_strict(&raw_existing)
                 .map_err(|e| format!("invalid existing PointHeavyState CBOR: {e}"))?;
             let Some(ref target_pt) = full_state.point else {
                 return Err("existing PointHeavyState has no base point".into());
@@ -5736,8 +5752,15 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             rev.verify_against(&target_pt.header, &owner_set, floor_q8)
                 .map_err(|e| e.to_string())?;
             let rev_id = rev.revision_id();
-            full_state.revisions.insert(rev_id, rev);
-            let state_cbor = cbor_encode_canonical(&full_state)?;
+            // Emit a minimal 1-revision delta so updates never hit the 32-revision cap before merge_in_place prunes.
+            let mut delta_revs = BTreeMap::new();
+            delta_revs.insert(rev_id, rev);
+            let delta_state = PointHeavyStateFullWire {
+                point: Some(target_pt.clone()),
+                revisions: delta_revs,
+                transcripts: BTreeMap::new(),
+            };
+            let state_cbor = cbor_encode_canonical(&delta_state)?;
             Ok(serde_json::json!({
                 "revision_id_hex": rev_id.to_hex(),
                 "state_delta_hex": encode_hex(&state_cbor),
@@ -5803,7 +5826,7 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
                 transcripts: BTreeMap<Hash32, AudioTranscriptRecord>,
             }
             let raw_existing = decode_hex(&existing_state_hex).map_err(|e| e.to_string())?;
-            let mut full_state: PointHeavyStateFullWire = cbor_decode_strict(&raw_existing)
+            let full_state: PointHeavyStateFullWire = cbor_decode_strict(&raw_existing)
                 .map_err(|e| format!("invalid existing PointHeavyState CBOR: {e}"))?;
             let Some(ref target_pt) = full_state.point else {
                 return Err("existing PointHeavyState has no base point".into());
@@ -5844,8 +5867,15 @@ fn handle_rpc(req: RpcRequest) -> Result<serde_json::Value, String> {
             tr.verify_self(&lid, &pid, TRANSCRIPT_MIN_POW_Q8)
                 .map_err(|e| e.to_string())?;
             let tid = tr.transcript_id();
-            full_state.transcripts.insert(tid, tr);
-            let state_cbor = cbor_encode_canonical(&full_state)?;
+            // Emit a minimal 1-transcript delta so updates never hit the 16-transcript cap before merge_in_place prunes.
+            let mut delta_tr = BTreeMap::new();
+            delta_tr.insert(tid, tr);
+            let delta_state = PointHeavyStateFullWire {
+                point: Some(target_pt.clone()),
+                revisions: BTreeMap::new(),
+                transcripts: delta_tr,
+            };
+            let state_cbor = cbor_encode_canonical(&delta_state)?;
             Ok(serde_json::json!({
                 "transcript_id_hex": tid.to_hex(),
                 "state_delta_hex": encode_hex(&state_cbor),
@@ -5942,6 +5972,46 @@ fn derive_contract_id_and_key_from_code_hash(
         .map_err(|e| format!("from_params failed: {e}"))?;
     let key_bincode = bincode::serialize(&key).map_err(|e| e.to_string())?;
     Ok((key.id().to_string(), encode_hex(&key_bincode)))
+}
+
+fn derive_from_wasm_or_code_hash(
+    code_hash_hex: Option<&str>,
+    wasm_hex: &str,
+    params_cbor: &[u8],
+) -> Result<(String, String), String> {
+    if let Some(ch_hex) = code_hash_hex.filter(|s| !s.is_empty()) {
+        let ch = parse_hash32(ch_hex)?;
+        return derive_contract_id_and_key_from_code_hash(ch.0, params_cbor);
+    }
+    let wasm = decode_hex(wasm_hex).map_err(|e| e.to_string())?;
+    derive_contract_id_and_key(&wasm, params_cbor)
+}
+
+fn resolve_optional_code_hash(
+    code_hash_hex: Option<&str>,
+    wasm_hex: Option<&str>,
+) -> Result<Option<[u8; 32]>, String> {
+    if let Some(ch_hex) = code_hash_hex.filter(|s| !s.is_empty()) {
+        return Ok(Some(parse_hash32(ch_hex)?.0));
+    }
+    if let Some(wh) = wasm_hex.filter(|s| !s.is_empty()) {
+        let wasm = decode_hex(wh).map_err(|e| e.to_string())?;
+        return Ok(Some(*blake3::hash(&wasm).as_bytes()));
+    }
+    Ok(None)
+}
+
+fn parse_optional_succession_map(
+    snapshot_cbor_hex: Option<&str>,
+) -> Result<BTreeMap<Hash32, SuccessionSnapshot>, String> {
+    let mut map = BTreeMap::new();
+    if let Some(hex_str) = snapshot_cbor_hex.filter(|s| !s.is_empty()) {
+        let raw = decode_hex(hex_str).map_err(|e| e.to_string())?;
+        let snap: SuccessionSnapshot = cbor_decode_strict(&raw)
+            .map_err(|e| format!("invalid succession_snapshot_cbor_hex: {e}"))?;
+        map.insert(snap.claim_id(), snap);
+    }
+    Ok(map)
 }
 
 /// Frozen `freenet-migrate` pointer contract code hash (never moves).
@@ -6283,7 +6353,8 @@ fn parse_tiff_exif_datetime(tiff: &[u8]) -> Option<String> {
         _ => return None,
     };
     let read_u16 = |off: usize| -> Option<u16> {
-        let s = tiff.get(off..off + 2)?;
+        let end = off.checked_add(2)?;
+        let s = tiff.get(off..end)?;
         Some(if le {
             u16::from_le_bytes([s[0], s[1]])
         } else {
@@ -6291,7 +6362,8 @@ fn parse_tiff_exif_datetime(tiff: &[u8]) -> Option<String> {
         })
     };
     let read_u32 = |off: usize| -> Option<u32> {
-        let s = tiff.get(off..off + 4)?;
+        let end = off.checked_add(4)?;
+        let s = tiff.get(off..end)?;
         Some(if le {
             u32::from_le_bytes([s[0], s[1], s[2], s[3]])
         } else {
@@ -6305,20 +6377,21 @@ fn parse_tiff_exif_datetime(tiff: &[u8]) -> Option<String> {
     let read_ifd_ascii = |ifd_off: usize, target_tag: u16| -> Option<String> {
         let count = read_u16(ifd_off)? as usize;
         for i in 0..count {
-            let ent = ifd_off + 2 + i * 12;
-            if ent + 12 > tiff.len() {
+            let ent = ifd_off.checked_add(2)?.checked_add(i.checked_mul(12)?)?;
+            if ent.checked_add(12).map_or(true, |e| e > tiff.len()) {
                 break;
             }
             let tag = read_u16(ent)?;
-            let typ = read_u16(ent + 2)?;
-            let len = read_u32(ent + 4)? as usize;
+            let typ = read_u16(ent.checked_add(2)?)?;
+            let len = read_u32(ent.checked_add(4)?)? as usize;
             if tag == target_tag && typ == 2 && len >= 10 {
                 let data_off = if len <= 4 {
-                    ent + 8
+                    ent.checked_add(8)?
                 } else {
-                    read_u32(ent + 8)? as usize
+                    read_u32(ent.checked_add(8)?)? as usize
                 };
-                let slice = tiff.get(data_off..data_off + len)?;
+                let data_end = data_off.checked_add(len)?;
+                let slice = tiff.get(data_off..data_end)?;
                 let trimmed = slice.split(|&b| b == 0).next().unwrap_or(slice);
                 return std::str::from_utf8(trimmed).ok().map(|s| s.trim().to_string());
             }
@@ -6329,12 +6402,12 @@ fn parse_tiff_exif_datetime(tiff: &[u8]) -> Option<String> {
     let count0 = read_u16(ifd0_off)? as usize;
     let mut exif_ifd_off: Option<usize> = None;
     for i in 0..count0 {
-        let ent = ifd0_off + 2 + i * 12;
-        if ent + 12 > tiff.len() {
+        let ent = ifd0_off.checked_add(2)?.checked_add(i.checked_mul(12)?)?;
+        if ent.checked_add(12).map_or(true, |e| e > tiff.len()) {
             break;
         }
         if read_u16(ent)? == 0x8769 {
-            exif_ifd_off = Some(read_u32(ent + 8)? as usize);
+            exif_ifd_off = Some(read_u32(ent.checked_add(8)?)? as usize);
             break;
         }
     }
@@ -6434,18 +6507,20 @@ mod opt_byte_vec_wire {
 
 #[no_mangle]
 pub extern "C" fn gl_alloc(len: usize) -> *mut u8 {
-    let mut buf = Vec::<u8>::with_capacity(len);
-    let ptr = buf.as_mut_ptr();
-    std::mem::forget(buf);
-    ptr
+    if len == 0 {
+        return std::ptr::null_mut();
+    }
+    let boxed: Box<[u8]> = vec![0u8; len].into_boxed_slice();
+    Box::into_raw(boxed) as *mut u8
 }
 
 /// # Safety
-/// Must only be called with a pointer and capacity returned by `gl_alloc` or `gl_rpc`.
+/// Must only be called with a pointer and exact byte length returned by `gl_alloc` or `gl_rpc`.
 #[no_mangle]
 pub unsafe extern "C" fn gl_dealloc(ptr: *mut u8, len: usize) {
     if !ptr.is_null() && len > 0 {
-        drop(Vec::from_raw_parts(ptr, len, len));
+        let raw_slice = std::ptr::slice_from_raw_parts_mut(ptr, len);
+        drop(Box::from_raw(raw_slice));
     }
 }
 
@@ -6455,16 +6530,18 @@ pub unsafe extern "C" fn gl_dealloc(ptr: *mut u8, len: usize) {
 /// `ptr..ptr+len` must be valid UTF-8 bytes allocated with `gl_alloc`.
 #[no_mangle]
 pub unsafe extern "C" fn gl_rpc(ptr: *const u8, len: usize) -> u64 {
-    let slice = std::slice::from_raw_parts(ptr, len);
+    let slice = if ptr.is_null() || len == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(ptr, len)
+    };
     let req_str = match std::str::from_utf8(slice) {
         Ok(s) => s,
         Err(_) => r#"{"op":"invalid"}"#,
     };
-    let mut out = dispatch_rpc_str(req_str).into_bytes();
-    out.shrink_to_fit();
-    let out_ptr = out.as_mut_ptr() as u64;
-    let out_len = out.len() as u64;
-    std::mem::forget(out);
+    let boxed: Box<[u8]> = dispatch_rpc_str(req_str).into_bytes().into_boxed_slice();
+    let out_len = boxed.len() as u64;
+    let out_ptr = Box::into_raw(boxed) as *mut u8 as u64;
     (out_ptr << 32) | out_len
 }
 
@@ -6674,7 +6751,7 @@ mod tests {
 
         // Also test full-quorum SuccessionSnapshot -> FinalizeLayerSuccessionUpdate -> DecodeLayerState
         use geolattice_common::types::WeightedAck;
-        let mut snap = SuccessionSnapshot {
+        let snap = SuccessionSnapshot {
             layer_id,
             depth: 1,
             prev_owner_pk: owner_pk,
@@ -6719,12 +6796,17 @@ mod tests {
             sig: Sig64::ZERO,
         };
         wack.sig = sign_ed25519(&acker_b_seed, &wack.signing_bytes()).1;
-        snap.acks.insert(acker_b_pk, wack);
-        let snap_hex = encode_hex(&cbor_encode_canonical(&snap).unwrap());
+        let wack_hex = encode_hex(&cbor_encode_canonical(&wack).unwrap());
 
         let fin_layer = rpc_ok(serde_json::json!({
-            "op": "finalize_layer_succession_update",
-            "snapshot_cbor_hex": snap_hex,
+            "op": "assemble_succession_snapshot",
+            "layer_id_hex": layer_id.to_hex(),
+            "depth": 1,
+            "prev_owner_pk_hex": owner_pk.to_hex(),
+            "last_canary_seq": 1,
+            "last_canary_ts": 1_800_000_000u64,
+            "new_owner_pk_hex": cand_pk.to_hex(),
+            "weighted_acks_cbor_hex": [wack_hex],
             "min_point_pow_q8": 6 * 256,
             "q_succession_min": 4,
         }));
@@ -6907,6 +6989,7 @@ const C2PA_UUID_CLAIM: [u8; 16] = [
 const C2PA_UUID_SIGNATURE: [u8; 16] = [
     0x63, 0x32, 0x63, 0x73, 0x00, 0x11, 0x00, 0x10, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,
 ];
+#[cfg(test)]
 const C2PA_UUID_ASSERTION: [u8; 16] = [
     0x63, 0x62, 0x6f, 0x72, 0x00, 0x11, 0x00, 0x10, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,
 ];
@@ -6979,18 +7062,23 @@ fn extract_c2pa_jumbf(data: &[u8]) -> Option<Vec<u8>> {
     // 3. PNG `caBX` ancillary chunk
     if data.len() >= 16 && &data[0..8] == b"\x89PNG\r\n\x1a\n" {
         let mut i = 8usize;
-        while i + 12 <= data.len() {
+        while i.checked_add(12).map_or(false, |e| e <= data.len()) {
             let clen = u32::from_be_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]) as usize;
             let ctype = &data[i + 4..i + 8];
             let start = i + 8;
-            let end = start.saturating_add(clen);
-            if end + 4 > data.len() {
+            let Some(end) = start.checked_add(clen) else {
+                break;
+            };
+            let Some(next_i) = end.checked_add(4) else {
+                break;
+            };
+            if next_i > data.len() {
                 break;
             }
             if ctype == b"caBX" && clen >= 28 && &data[start + 4..start + 8] == b"jumb" {
                 return Some(data[start..end].to_vec());
             }
-            i = end + 4;
+            i = next_i;
         }
     }
     None
@@ -7099,11 +7187,11 @@ fn walk_jumbf_boxes(slice: &[u8], depth: u8, out: &mut C2paParsedSummary) {
     let mut current_uuid: Option<[u8; 16]> = None;
     let mut current_label: Option<String> = None;
 
-    while i + 8 <= slice.len() {
+    while i.checked_add(8).map_or(false, |e| e <= slice.len()) {
         let len32 = u32::from_be_bytes([slice[i], slice[i + 1], slice[i + 2], slice[i + 3]]) as usize;
         let btype = &slice[i + 4..i + 8];
         let (hdr_len, box_len) = if len32 == 1 {
-            if i + 16 > slice.len() {
+            if i.checked_add(16).map_or(true, |e| e > slice.len()) {
                 break;
             }
             let len64 = u64::from_be_bytes([
@@ -7115,17 +7203,23 @@ fn walk_jumbf_boxes(slice: &[u8], depth: u8, out: &mut C2paParsedSummary) {
                 slice[i + 13],
                 slice[i + 14],
                 slice[i + 15],
-            ]) as usize;
-            (16usize, len64)
+            ]);
+            let Ok(len_usize) = usize::try_from(len64) else {
+                break;
+            };
+            (16usize, len_usize)
         } else if len32 == 0 {
             (8usize, slice.len() - i)
         } else {
             (8usize, len32)
         };
-        if box_len < hdr_len || i + box_len > slice.len() {
+        let Some(box_end) = i.checked_add(box_len) else {
+            break;
+        };
+        if box_len < hdr_len || box_end > slice.len() {
             break;
         }
-        let body = &slice[i + hdr_len..i + box_len];
+        let body = &slice[i + hdr_len..box_end];
 
         if btype == b"jumb" {
             walk_jumbf_boxes(body, depth + 1, out);

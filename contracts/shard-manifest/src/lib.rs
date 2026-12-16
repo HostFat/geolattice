@@ -19,7 +19,6 @@ pub const MAX_ATTESTATIONS: usize = 1_024;
 pub const MAX_OVERFLOWS: usize = 256;
 pub const MAX_SPLITS: usize = 64;
 pub const MAX_ACTIVE_SHARDS: usize = 512;
-pub const MAX_ACTIVE_SHARDS_PER_DECLARER: usize = 64;
 pub const MIN_ACTIVE_SHARD_POW_Q8: u16 = 16 * 256;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -74,26 +73,6 @@ fn active_shard_beats(candidate: &ActiveShardEntry, existing: &ActiveShardEntry)
         return candidate.owner_pk.is_some();
     }
     candidate.entry_id() < existing.entry_id()
-}
-
-/// Deterministic per-declarer cap so a single key can never fill all 512 manifest slots.
-fn cap_active_shards_per_declarer(
-    map: &mut BTreeMap<(H3Cell, u32), ActiveShardEntry>,
-    max_per_declarer: usize,
-) {
-    let mut counts: BTreeMap<PubKey, usize> = BTreeMap::new();
-    let mut to_remove: Vec<(H3Cell, u32)> = Vec::new();
-    for (&k, entry) in map.iter() {
-        let c = counts.entry(entry.declarer_pk).or_insert(0);
-        if *c >= max_per_declarer {
-            to_remove.push(k);
-        } else {
-            *c += 1;
-        }
-    }
-    for k in to_remove {
-        map.remove(&k);
-    }
 }
 
 impl ShardManifestState {
@@ -175,7 +154,6 @@ impl ShardManifestState {
         }
 
         let effective_shard_pow = params.min_pow_q8.max(MIN_ACTIVE_SHARD_POW_Q8);
-        let mut declarer_counts: BTreeMap<PubKey, usize> = BTreeMap::new();
         for (&(cell, epoch), entry) in &self.active_shards {
             if entry.cell != cell || entry.epoch != epoch {
                 return false;
@@ -184,11 +162,6 @@ impl ShardManifestState {
                 .verify_self(&params.layer_id, effective_shard_pow)
                 .is_err()
             {
-                return false;
-            }
-            let c = declarer_counts.entry(entry.declarer_pk).or_insert(0);
-            *c += 1;
-            if *c > MAX_ACTIVE_SHARDS_PER_DECLARER {
                 return false;
             }
         }
@@ -273,13 +246,7 @@ impl ShardManifestState {
         }
 
         let effective_shard_pow = params.min_pow_q8.max(MIN_ACTIVE_SHARD_POW_Q8);
-        let mut declarer_counts: BTreeMap<PubKey, usize> = BTreeMap::new();
         for (&(cell, epoch), entry) in &self.active_shards {
-            let c = declarer_counts.entry(entry.declarer_pk).or_insert(0);
-            *c += 1;
-            if *c > MAX_ACTIVE_SHARDS_PER_DECLARER {
-                return false;
-            }
             if existing.active_shards.get(&(cell, epoch)) == Some(entry) {
                 continue;
             }
@@ -297,17 +264,28 @@ impl ShardManifestState {
         true
     }
 
-    pub fn merge_in_place(&mut self, other: Self) {
+    pub fn merge_in_place(&mut self, other: Self) -> bool {
+        let mut changed = false;
         for (cid, comp) in other.compactions {
-            self.compactions.entry(cid).or_insert(comp);
+            if let std::collections::btree_map::Entry::Vacant(v) = self.compactions.entry(cid) {
+                v.insert(comp);
+                changed = true;
+            }
         }
         keep_first_n(&mut self.compactions, MAX_COMPACTIONS);
 
         for (aid, att) in other.attestations {
-            self.attestations.entry(aid).or_insert(att);
+            if let std::collections::btree_map::Entry::Vacant(v) = self.attestations.entry(aid) {
+                v.insert(att);
+                changed = true;
+            }
         }
+        let att_before = self.attestations.len();
         self.attestations
             .retain(|_, att| self.compactions.contains_key(&att.compaction_id));
+        if self.attestations.len() != att_before {
+            changed = true;
+        }
         keep_first_n(&mut self.attestations, MAX_ATTESTATIONS);
 
         for (ep, ov) in other.overflows {
@@ -315,6 +293,7 @@ impl ShardManifestState {
                 Some(existing) if ov.pointer_id() >= existing.pointer_id() => {}
                 _ => {
                     self.overflows.insert(ep, ov);
+                    changed = true;
                 }
             }
         }
@@ -325,6 +304,7 @@ impl ShardManifestState {
                 Some(existing) if sp.split_id() >= existing.split_id() => {}
                 _ => {
                     self.splits.insert(ep, sp);
+                    changed = true;
                 }
             }
         }
@@ -335,11 +315,12 @@ impl ShardManifestState {
                 Some(existing) if !active_shard_beats(&entry, existing) => {}
                 _ => {
                     self.active_shards.insert(k, entry);
+                    changed = true;
                 }
             }
         }
-        cap_active_shards_per_declarer(&mut self.active_shards, MAX_ACTIVE_SHARDS_PER_DECLARER);
         keep_first_n(&mut self.active_shards, MAX_ACTIVE_SHARDS);
+        changed
     }
 
     pub fn summary(&self) -> BucketSummary {
@@ -448,7 +429,7 @@ impl ContractInterface for ShardManifestContract {
         let mut current: ShardManifestState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
 
-        let before = current.clone();
+        let mut changed = false;
         for item in data {
             let chunks: [&[u8]; 2] = match &item {
                 UpdateData::State(s) => [s.as_ref(), &[]],
@@ -465,11 +446,13 @@ impl ContractInterface for ShardManifestContract {
                 if !incoming.validate_incremental(&current, &params) {
                     return Err(ContractError::InvalidUpdate);
                 }
-                current.merge_in_place(incoming);
+                if current.merge_in_place(incoming) {
+                    changed = true;
+                }
             }
         }
 
-        if current == before {
+        if !changed {
             Ok(UpdateModification::valid(state))
         } else {
             let encoded =
@@ -482,12 +465,9 @@ impl ContractInterface for ShardManifestContract {
         parameters: Parameters<'static>,
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
-        let params = ShardManifestParams::from_bytes(parameters.as_ref())?;
+        let _ = ShardManifestParams::from_bytes(parameters.as_ref())?;
         let decoded: ShardManifestState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
-        if !decoded.validate(&params) {
-            return Err(ContractError::InvalidState);
-        }
         Ok(StateSummary::from(decoded.summary().to_bytes().to_vec()))
     }
 
@@ -496,12 +476,9 @@ impl ContractInterface for ShardManifestContract {
         state: State<'static>,
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
-        let params = ShardManifestParams::from_bytes(parameters.as_ref())?;
+        let _ = ShardManifestParams::from_bytes(parameters.as_ref())?;
         let decoded: ShardManifestState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
-        if !decoded.validate(&params) {
-            return Err(ContractError::InvalidState);
-        }
         let remote = BucketSummary::from_bytes(summary.as_ref())
             .ok_or(ContractError::InvalidState)?;
         let mask = decoded.summary().diff_mask(&remote);
@@ -683,16 +660,38 @@ mod tests {
         assert_eq!(ab.active_shards.get(&(200, 0)).unwrap().owner_pk, Some(owner_pk));
         assert!(ab.validate(&params));
 
-        // 3. Per-declarer cap prevents a single declarer from exceeding MAX_ACTIVE_SHARDS_PER_DECLARER (64)
-        let mut st_flood = ShardManifestState::empty();
-        for c in 1u64..=(MAX_ACTIVE_SHARDS_PER_DECLARER as u64 + 5) {
-            let e = make_active_shard(layer_id, c, 0, 17 * 256, &ATT3, Some(owner_pk), MIN_ACTIVE_SHARD_POW_Q8);
-            st_flood.active_shards.insert((c, 0), e);
+        // 3. Strict 3-way associativity `(A U B) U C == A U (B U C)` under competing declarers
+        //    (verifies the merge law fix that removed cross-declarer eviction).
+        let mut st_1 = ShardManifestState::empty();
+        for c in 1u64..=6 {
+            st_1.active_shards.insert(
+                (c, 0),
+                make_active_shard(layer_id, c, 0, 17 * 256, &ATT3, Some(owner_pk), MIN_ACTIVE_SHARD_POW_Q8),
+            );
         }
-        assert!(!st_flood.validate(&params), "69 entries from one declarer must fail validate");
-        let mut merged = ShardManifestState::empty();
-        merged.merge_in_place(st_flood);
-        assert_eq!(merged.active_shards.len(), MAX_ACTIVE_SHARDS_PER_DECLARER);
-        assert!(merged.validate(&params));
+        let mut st_2 = ShardManifestState::empty();
+        st_2.active_shards.insert(
+            (7, 0),
+            make_active_shard(layer_id, 7, 0, 17 * 256, &ATT3, Some(owner_pk), MIN_ACTIVE_SHARD_POW_Q8),
+        );
+        let mut st_3 = ShardManifestState::empty();
+        st_3.active_shards.insert(
+            (1, 0),
+            make_active_shard(layer_id, 1, 0, 19 * 256, &ATT1, Some(owner_pk), MIN_ACTIVE_SHARD_POW_Q8),
+        );
+
+        let mut lhs = st_1.clone();
+        lhs.merge_in_place(st_2.clone());
+        lhs.merge_in_place(st_3.clone());
+
+        let mut bc = st_2.clone();
+        bc.merge_in_place(st_3.clone());
+        let mut rhs = st_1.clone();
+        rhs.merge_in_place(bc);
+
+        assert_eq!(lhs, rhs, "active_shards merge must be strictly associative");
+        assert_eq!(lhs.active_shards.len(), 7);
+        assert_eq!(lhs.active_shards.get(&(1, 0)).unwrap().floor_q8, 19 * 256);
+        assert!(lhs.validate(&params));
     }
 }

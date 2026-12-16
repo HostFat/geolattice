@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::canonical::{CanonicalWriter, Hash32, LangCode, PerceptualHash, PubKey, Sig64};
-use crate::crypto::{verify_signature, CryptoError};
+use crate::crypto::verify_signature;
 use crate::pow::{verify_pow, LdiTier, PowProof};
 
 /// H3 64-bit spatial cell index.
@@ -2375,14 +2375,6 @@ pub struct SplitParams {
 impl SplitParams {
     pub fn is_valid_child_count(&self) -> bool {
         matches!(self.children.len(), 6 | 7)
-    }
-}
-
-pub fn verify_crypto_error_check(e: CryptoError) -> &'static str {
-    match e {
-        CryptoError::UnsupportedSigAlgo(_) => "unsupported sig_algo",
-        CryptoError::InvalidPublicKey => "invalid public key",
-        CryptoError::InvalidSignature => "invalid signature",
     }
 }
 

@@ -251,8 +251,8 @@ export interface CivicLayer {
   points: CivicPoint[];
   modEvents: ModFilterEventItem[];
   favorite?: boolean;
-  /** True when explicitly saved/owned/contributed so it persists in `user-delegate` (ephemeral LDI stays in RAM). */
-  subscribed?: boolean;
+  /** Unique local key for 1-Click Soft Fork overlays (shares `parent.layerId` without colliding in deduplication). */
+  softForkOverlayId?: string;
   vitality?: {
     layerVotes: number;
     pointConfirmations: number;

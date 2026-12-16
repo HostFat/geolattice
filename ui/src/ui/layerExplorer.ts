@@ -99,13 +99,20 @@ export function isLayerInArea(layer: CivicLayer, mapCenter: Coord, bounds: GeoBo
 export function computeFastRankScore(
   layer: CivicLayer,
   cutoffTs: number,
-  opts?: { networkMedianDeboost?: number; btcAnchoredOnly?: boolean }
+  opts?: {
+    networkMedianDeboost?: number;
+    btcAnchoredOnly?: boolean;
+    precomputedEvergreen?: number;
+    precomputedSigEval?: PowSignalEvaluation;
+  }
 ): number {
-  ensureLayerGovDefaults(layer, cutoffTs);
+  if (opts?.precomputedEvergreen === undefined || opts?.precomputedSigEval === undefined) {
+    ensureLayerGovDefaults(layer, cutoffTs);
+  }
   const pts = layer.points.length;
   const pointScore = Math.log2(1 + pts) * 3.5;
-  const evergreen = computeEvergreenVitality(layer);
-  const sigEval = evaluatePowSignalDetailed(layer, opts);
+  const evergreen = opts?.precomputedEvergreen ?? computeEvergreenVitality(layer);
+  const sigEval = opts?.precomputedSigEval ?? evaluatePowSignalDetailed(layer, opts);
   const presidio = evaluatePresidioStatus(layer);
   const canaryAgeDays =
     layer.ownerCanaryTs > 0 ? Math.max(0, (cutoffTs - layer.ownerCanaryTs) / 86_400) : 999;
@@ -185,7 +192,7 @@ export function queryExplorerLayers(opts: {
       if (!r.isSubscribed && !r.isMine && r.index !== opts.activeLayerIdx) return "nsfw";
     }
     if (!prefs.showDeboosted && r.signalStatus === "Deboosted") {
-      if (!r.isSubscribed && !r.isMine) return "deboosted";
+      if (!r.isSubscribed && !r.isMine && r.index !== opts.activeLayerIdx) return "deboosted";
     }
     return null;
   };
@@ -204,12 +211,16 @@ export function queryExplorerLayers(opts: {
     const signalEval = evaluatePowSignalDetailed(layer, sigOpts);
     const signalStatus = signalEval.status;
     const contentRating = sanitizeContentRating(layer.contentRating);
-    const rankScore = computeFastRankScore(layer, opts.cutoffTs, sigOpts);
-    const latestTs = Math.max(
-      layer.ownerCanaryTs || 0,
-      layer.vitality?.lastPingTs || 0,
-      ...layer.points.map((p) => p.createdTs)
-    );
+    const rankScore = computeFastRankScore(layer, opts.cutoffTs, {
+      ...sigOpts,
+      precomputedEvergreen: evergreenScore,
+      precomputedSigEval: signalEval,
+    });
+    let latestTs = Math.max(layer.ownerCanaryTs || 0, layer.vitality?.lastPingTs || 0);
+    for (let pi = 0; pi < layer.points.length; pi++) {
+      const ts = layer.points[pi].createdTs;
+      if (ts > latestTs) latestTs = ts;
+    }
 
     const row: ExplorerLayerRow = {
       layer,
@@ -234,14 +245,20 @@ export function queryExplorerLayers(opts: {
       tabCounts.hidden += 1;
     } else {
       if (isSubscribed) tabCounts.subscribed += 1;
-      if (publicGate === "deboosted") hiddenDeboostedCount += 1;
-      if (publicGate === "nsfw") hiddenNsfwCount += 1;
+      if (!prefs.showNsfw && contentRating === "NSFW" && !isSubscribed && !isMine && i !== opts.activeLayerIdx) {
+        hiddenNsfwCount += 1;
+      }
+      if (!prefs.showDeboosted && signalStatus === "Deboosted" && !isSubscribed && !isMine && i !== opts.activeLayerIdx) {
+        hiddenDeboostedCount += 1;
+      }
+      if (!emptySkipped && isSample) {
+        tabCounts.samples += 1;
+      }
       if (!emptySkipped && !publicGate) {
         if (inArea) tabCounts.area += 1;
         if (layer.ldiTier === 0) tabCounts.global += 1;
         if (!isSample) tabCounts.network += 1;
-        if (isSample) tabCounts.samples += 1;
-      } else if (emptySkipped) {
+      } else if (emptySkipped && !publicGate) {
         skippedEmptyCount += 1;
       }
     }
@@ -363,7 +380,6 @@ export interface LayerExplorerController {
   open: (tab?: ExplorerTab) => void;
   close: () => void;
   refresh: () => void;
-  setActiveTab: (tab: ExplorerTab) => void;
   getTabCounts: () => Record<ExplorerTab, number>;
 }
 
@@ -441,12 +457,91 @@ export function createLayerExplorer(opts: {
     opts.onChangeGovPrefs?.(next);
   };
 
+  function updateTopbarSummary(
+    layers: CivicLayer[],
+    activeIdx: number,
+    activeLayer: CivicLayer | undefined,
+    hiddenSet: Set<string>,
+    areaCount: number,
+    activeCountedInArea: boolean
+  ): void {
+    const btnPin = btnOpen.querySelector(".layer-picker-pin") as HTMLElement | null;
+    if (activeLayer && !hiddenSet.has(activeLayer.layerId)) {
+      const star = isLayerFavorite(activeLayer) ? "★ " : "";
+      const tag = activeLayer.weightClass === "Heavy" ? " [H]" : "";
+      const isLive = Boolean(activeLayer.freenetLayerContractId);
+      const isSample = opts.defaultDemoIds.has(activeLayer.layerId) && !isLive;
+      if (btnPin) {
+        btnPin.textContent = isLive ? "🟢" : isSample ? "🧪" : "⚠";
+        btnPin.title = isLive
+          ? "LIVE public layer on Freenet P2P"
+          : isSample
+            ? "Built-in Sample layer (local only)"
+            : "Local Draft — NOT published on Freenet yet (may be lost)";
+      }
+      btnLabel.textContent = `${star}${activeLayer.name}${tag}`;
+      const statusText = isLive ? "LIVE on Freenet" : isSample ? "Built-in Sample (local)" : "Local Draft — NOT on Freenet";
+      btnOpen.title = `${activeLayer.name} (${activeLayer.weightClass} · ${statusText}) — Click to browse or switch layers`;
+    } else {
+      if (btnPin) {
+        btnPin.textContent = "📍";
+        btnPin.title = "";
+      }
+      btnLabel.textContent =
+        hiddenSet.size > 0
+          ? `All layers hidden (${hiddenSet.size}) — Explore`
+          : "Explore Layers…";
+      btnOpen.title = "Open Layer Explorer";
+    }
+    const otherInArea = Math.max(0, areaCount - (activeCountedInArea ? 1 : 0));
+    if (otherInArea > 0) {
+      nearbyBadge.textContent = `+${otherInArea}`;
+      nearbyBadge.style.display = "inline-flex";
+      nearbyBadge.title = `${areaCount} layer(s) in this area`;
+    } else {
+      nearbyBadge.style.display = "none";
+    }
+    if (btnHiddenOpen) {
+      btnHiddenOpen.textContent = `Hidden (${hiddenSet.size})`;
+    }
+    void layers;
+    void activeIdx;
+  }
+
   function render(): void {
     const layers = opts.getLayers();
     const activeIdx = opts.getActiveLayerIdx();
     const activeLayer = layers[activeIdx];
     const hiddenSet = opts.getHiddenLayerIds();
     const govPrefs = getPrefs();
+    const modalOpen = modal.style.display === "flex";
+
+    // Fast path when explorer modal is closed: only compute lightweight nearby count for topbar badge!
+    if (!modalOpen) {
+      const mapCenter = opts.getMapCenter();
+      const bounds = opts.getVisibleBounds();
+      const identityPk = opts.getIdentityPk();
+      let areaCount = 0;
+      let activeCountedInArea = false;
+      for (let i = 0; i < layers.length; i++) {
+        const l = layers[i];
+        if (hiddenSet.has(l.layerId)) continue;
+        const isFav = isLayerFavorite(l);
+        const isMine = Boolean(identityPk && l.ownerPk === identityPk);
+        if (hideEmptyLayers && !isFav && i !== activeIdx && l.points.length === 0) continue;
+        if (!govPrefs.showNsfw && sanitizeContentRating(l.contentRating) === "NSFW" && !isFav && !isMine && i !== activeIdx) {
+          continue;
+        }
+        if (isLayerInArea(l, mapCenter, bounds)) {
+          areaCount += 1;
+          if (i === activeIdx) activeCountedInArea = true;
+        }
+      }
+      lastTabCounts.area = areaCount;
+      lastTabCounts.hidden = hiddenSet.size;
+      updateTopbarSummary(layers, activeIdx, activeLayer, hiddenSet, areaCount, activeCountedInArea);
+      return;
+    }
 
     const result = queryExplorerLayers({
       layers,
@@ -510,46 +605,12 @@ export function createLayerExplorer(opts: {
       btnToggleBtcOnly.textContent = govPrefs.btcAnchoredOnly ? "BTC-only: ON" : "BTC-only: OFF";
     }
 
-    // Update topbar picker button label, status icon & nearby badge
-    const btnPin = btnOpen.querySelector(".layer-picker-pin") as HTMLElement | null;
-    if (activeLayer && !hiddenSet.has(activeLayer.layerId)) {
-      const star = isLayerFavorite(activeLayer) ? "★ " : "";
-      const tag = activeLayer.weightClass === "Heavy" ? " [H]" : "";
-      const isLive = Boolean(activeLayer.freenetLayerContractId);
-      const isSample = opts.defaultDemoIds.has(activeLayer.layerId) && !isLive;
-      if (btnPin) {
-        btnPin.textContent = isLive ? "🟢" : isSample ? "🧪" : "⚠";
-        btnPin.title = isLive
-          ? "LIVE public layer on Freenet P2P"
-          : isSample
-            ? "Built-in Sample layer (local only)"
-            : "Local Draft — NOT published on Freenet yet (may be lost)";
-      }
-      btnLabel.textContent = `${star}${activeLayer.name}${tag}`;
-      const statusText = isLive ? "LIVE on Freenet" : isSample ? "Built-in Sample (local)" : "Local Draft — NOT on Freenet";
-      btnOpen.title = `${activeLayer.name} (${activeLayer.weightClass} · ${statusText}) — Click to browse or switch layers`;
-    } else {
-      if (btnPin) {
-        btnPin.textContent = "📍";
-        btnPin.title = "";
-      }
-      btnLabel.textContent =
-        hiddenSet.size > 0
-          ? `All layers hidden (${hiddenSet.size}) — Explore`
-          : "Explore Layers…";
-      btnOpen.title = "Open Layer Explorer";
-    }
-    const otherInArea = Math.max(0, result.tabCounts.area - (activeLayer ? 1 : 0));
-    if (otherInArea > 0) {
-      nearbyBadge.textContent = `+${otherInArea}`;
-      nearbyBadge.style.display = "inline-flex";
-      nearbyBadge.title = `${result.tabCounts.area} layer(s) in this area`;
-    } else {
-      nearbyBadge.style.display = "none";
-    }
-    if (btnHiddenOpen) {
-      btnHiddenOpen.textContent = `Hidden (${hiddenSet.size})`;
-    }
+    const activeCountedInArea = Boolean(
+      activeLayer &&
+        !hiddenSet.has(activeLayer.layerId) &&
+        isLayerInArea(activeLayer, opts.getMapCenter(), opts.getVisibleBounds())
+    );
+    updateTopbarSummary(layers, activeIdx, activeLayer, hiddenSet, result.tabCounts.area, activeCountedInArea);
 
     // Update tab badges
     const tabLabels: Record<ExplorerTab, string> = {
@@ -565,9 +626,6 @@ export function createLayerExplorer(opts: {
       btn.classList.toggle("active", t === activeTab);
       if (tabLabels[t]) btn.textContent = tabLabels[t];
     });
-
-    // Only rebuild the card list when modal is open (zero DOM cost while browsing map!)
-    if (modal.style.display !== "flex") return;
 
     const extraSummary: string[] = [];
     if (result.skippedEmptyCount > 0) extraSummary.push(`${result.skippedEmptyCount} empty hidden`);
@@ -681,9 +739,10 @@ export function createLayerExplorer(opts: {
               ? ""
               : `<button type="button" class="le-act-btn ${isCrossed ? "fav-active" : ""}" data-le-cross="${escHtml(row.layer.layerId)}" title="${isCrossed ? "Remove spatial cross-overlay" : "2-click Cross-Layer Spatial Join: overlay on active layer & find overlaps"}">${isCrossed ? "✕ Cross" : "⊕ Cross"}</button>`;
 
+          const titleOpenAttr = row.isHidden ? `style="cursor:default;"` : `data-le-open="${row.index}"`;
           return `<div class="le-card ${isActive ? "active" : ""}" data-explorer-layer-id="${escHtml(row.layer.layerId)}">
             <div class="le-card-top">
-              <div class="le-card-title" data-le-open="${row.index}" title="${escHtml(row.layer.description || row.layer.name)}">
+              <div class="le-card-title" ${titleOpenAttr} title="${escHtml(row.layer.description || row.layer.name)}">
                 <strong>${escHtml(row.layer.name)}</strong>
               </div>
               <div class="le-card-badges">${topicBadge}${ratingBadge}${protectedBadge}${weightBadge}${sourceBadge}${sigBadge}</div>
@@ -695,121 +754,6 @@ export function createLayerExplorer(opts: {
           </div>`;
         })
         .join("");
-
-      listEl.querySelectorAll<HTMLElement>("[data-le-open]").forEach((el) => {
-        el.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          const idx = Number(el.dataset.leOpen);
-          if (!Number.isNaN(idx)) {
-            opts.onSelectLayer(idx);
-            close();
-          }
-        });
-      });
-      listEl.querySelectorAll<HTMLButtonElement>("button[data-le-sub]").forEach((btn) => {
-        btn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          const id = btn.dataset.leSub;
-          if (id) {
-            opts.onToggleSubscribe(id);
-            render();
-          }
-        });
-      });
-      listEl.querySelectorAll<HTMLButtonElement>("button[data-le-overlay]").forEach((btn) => {
-        btn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          const id = btn.dataset.leOverlay;
-          if (id && opts.onToggleOverlayLayer) {
-            opts.onToggleOverlayLayer(id);
-            render();
-          }
-        });
-      });
-      listEl.querySelectorAll<HTMLButtonElement>("button[data-le-cross]").forEach((btn) => {
-        btn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          const id = btn.dataset.leCross;
-          if (id && opts.onCrossLayer) {
-            opts.onCrossLayer(id);
-            close();
-          }
-        });
-      });
-      listEl.querySelectorAll<HTMLButtonElement>("button[data-le-share]").forEach((btn) => {
-        btn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          const id = btn.dataset.leShare;
-          if (id && opts.onShareLayer) {
-            close();
-            opts.onShareLayer(id);
-          }
-        });
-      });
-      listEl.querySelectorAll<HTMLButtonElement>("button[data-le-delete]").forEach((btn) => {
-        btn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          const id = btn.dataset.leDelete;
-          if (id && opts.onDeleteLocalDraft) {
-            opts.onDeleteLocalDraft(id);
-            render();
-          }
-        });
-      });
-      listEl.querySelectorAll<HTMLButtonElement>("button[data-le-endorse]").forEach((btn) => {
-        btn.addEventListener("click", async (ev) => {
-          ev.stopPropagation();
-          const id = btn.dataset.leEndorse;
-          if (!id || !opts.onEndorseLayer) return;
-          btn.disabled = true;
-          const prev = btn.textContent;
-          btn.textContent = "⏳";
-          try {
-            await opts.onEndorseLayer(id);
-          } finally {
-            btn.disabled = false;
-            btn.textContent = prev;
-            render();
-          }
-        });
-      });
-      listEl.querySelectorAll<HTMLButtonElement>("button[data-le-defend]").forEach((btn) => {
-        btn.addEventListener("click", async (ev) => {
-          ev.stopPropagation();
-          const id = btn.dataset.leDefend;
-          if (!id || !opts.onDefendLayer) return;
-          btn.disabled = true;
-          const prev = btn.textContent;
-          btn.textContent = "⏳ PoW…";
-          try {
-            await opts.onDefendLayer(id);
-          } finally {
-            btn.disabled = false;
-            btn.textContent = prev;
-            render();
-          }
-        });
-      });
-      listEl.querySelectorAll<HTMLButtonElement>("button[data-le-hide]").forEach((btn) => {
-        btn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          const id = btn.dataset.leHide;
-          if (id) {
-            opts.onHideLayer(id);
-            render();
-          }
-        });
-      });
-      listEl.querySelectorAll<HTMLButtonElement>("button[data-le-unhide]").forEach((btn) => {
-        btn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          const id = btn.dataset.leUnhide;
-          if (id) {
-            opts.onUnhideLayer(id);
-            render();
-          }
-        });
-      });
     }
 
     if (result.remaining > 0) {
@@ -819,6 +763,90 @@ export function createLayerExplorer(opts: {
       btnMore.style.display = "none";
     }
   }
+
+  // Single delegated click handler on listEl (zero per-card listener churn on re-renders)
+  listEl.addEventListener("click", async (ev) => {
+    const target = ev.target as HTMLElement | null;
+    if (!target) return;
+    const actionEl = target.closest<HTMLElement>(
+      "[data-le-open],button[data-le-sub],button[data-le-overlay],button[data-le-cross],button[data-le-share],button[data-le-delete],button[data-le-endorse],button[data-le-defend],button[data-le-hide],button[data-le-unhide]"
+    );
+    if (!actionEl) return;
+    ev.stopPropagation();
+
+    if (actionEl.dataset.leOpen !== undefined) {
+      const idx = Number(actionEl.dataset.leOpen);
+      if (!Number.isNaN(idx)) {
+        opts.onSelectLayer(idx);
+        close();
+      }
+      return;
+    }
+    if (actionEl.dataset.leSub) {
+      opts.onToggleSubscribe(actionEl.dataset.leSub);
+      render();
+      return;
+    }
+    if (actionEl.dataset.leOverlay && opts.onToggleOverlayLayer) {
+      opts.onToggleOverlayLayer(actionEl.dataset.leOverlay);
+      render();
+      return;
+    }
+    if (actionEl.dataset.leCross && opts.onCrossLayer) {
+      opts.onCrossLayer(actionEl.dataset.leCross);
+      close();
+      return;
+    }
+    if (actionEl.dataset.leShare && opts.onShareLayer) {
+      close();
+      opts.onShareLayer(actionEl.dataset.leShare);
+      return;
+    }
+    if (actionEl.dataset.leDelete && opts.onDeleteLocalDraft) {
+      opts.onDeleteLocalDraft(actionEl.dataset.leDelete);
+      render();
+      return;
+    }
+    if (actionEl.dataset.leEndorse && opts.onEndorseLayer) {
+      const btn = actionEl as HTMLButtonElement;
+      const id = btn.dataset.leEndorse!;
+      btn.disabled = true;
+      const prev = btn.textContent;
+      btn.textContent = "⏳";
+      try {
+        await opts.onEndorseLayer(id);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+        render();
+      }
+      return;
+    }
+    if (actionEl.dataset.leDefend && opts.onDefendLayer) {
+      const btn = actionEl as HTMLButtonElement;
+      const id = btn.dataset.leDefend!;
+      btn.disabled = true;
+      const prev = btn.textContent;
+      btn.textContent = "⏳ PoW…";
+      try {
+        await opts.onDefendLayer(id);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+        render();
+      }
+      return;
+    }
+    if (actionEl.dataset.leHide) {
+      opts.onHideLayer(actionEl.dataset.leHide);
+      render();
+      return;
+    }
+    if (actionEl.dataset.leUnhide) {
+      opts.onUnhideLayer(actionEl.dataset.leUnhide);
+      render();
+    }
+  });
 
   function open(tab?: ExplorerTab): void {
     if (tab) activeTab = tab;
@@ -941,10 +969,6 @@ export function createLayerExplorer(opts: {
     open,
     close,
     refresh: render,
-    setActiveTab: (tab: ExplorerTab) => {
-      activeTab = tab;
-      render();
-    },
     getTabCounts: () => ({ ...lastTabCounts }),
   };
 }

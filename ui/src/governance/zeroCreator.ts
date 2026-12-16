@@ -384,7 +384,17 @@ export function submitPowSignalBallot(
 
   if (direction === "Deboost") layer.powSignal!.deboostUnits += workUnits;
   else layer.powSignal!.defendUnits += workUnits;
-  if (layer.powSignal!.epochSeries && layer.powSignal!.epochSeries.length > 0 && layer.powSignal!.epochSeries[0].epoch72h === epoch72h) {
+  if (layer.powSignal!.epochSeries && layer.powSignal!.epochSeries.length > 0) {
+    if (layer.powSignal!.epochSeries[0].epoch72h !== epoch72h) {
+      layer.powSignal!.epochSeries.unshift({
+        epoch72h,
+        deboostUnits: 0,
+        defendUnits: 0,
+      });
+      if (layer.powSignal!.epochSeries.length > 4) {
+        layer.powSignal!.epochSeries.length = 4;
+      }
+    }
     if (direction === "Deboost") layer.powSignal!.epochSeries[0].deboostUnits += workUnits;
     else layer.powSignal!.epochSeries[0].defendUnits += workUnits;
   }

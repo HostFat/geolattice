@@ -158,20 +158,6 @@ impl LayerState {
             .unwrap_or(params.genesis.creator_pk)
     }
 
-    /// Effective non-revoked co-moderators for client-side filtering.
-    pub fn active_co_mods(&self) -> BTreeSet<PubKey> {
-        let revoked_ids: BTreeSet<Hash32> = self
-            .co_mod_revocations
-            .values()
-            .map(|r| r.target_cert_id)
-            .collect();
-        self.co_mod_certs
-            .iter()
-            .filter(|(cid, _)| !revoked_ids.contains(*cid))
-            .map(|(_, cert)| cert.co_mod_pk)
-            .collect()
-    }
-
     pub fn validate(&self, params: &LayerParams) -> bool {
         if self.successions.len() > MAX_SUCCESSION_CLAIMS
             || self.co_mod_certs.len() > MAX_COMOD_CERTS
@@ -283,19 +269,26 @@ impl LayerState {
         true
     }
 
-    pub fn merge_in_place(&mut self, other: Self) {
+    pub fn merge_in_place(&mut self, other: Self) -> bool {
+        let mut changed = false;
         // 1. Merge successions by claim_id; union acks for identical claim_id.
         for (cid, mut snap) in other.successions {
             match self.successions.get_mut(&cid) {
                 Some(existing) => {
                     for (pk, ack) in snap.acks {
-                        existing.acks.entry(pk).or_insert(ack);
+                        if let std::collections::btree_map::Entry::Vacant(v) =
+                            existing.acks.entry(pk)
+                        {
+                            v.insert(ack);
+                            changed = true;
+                        }
                     }
                     keep_first_n(&mut existing.acks, MAX_ACKS_PER_SUCCESSION);
                 }
                 None => {
                     keep_first_n(&mut snap.acks, MAX_ACKS_PER_SUCCESSION);
                     self.successions.insert(cid, snap);
+                    changed = true;
                 }
             }
         }
@@ -307,18 +300,27 @@ impl LayerState {
                 Some(existing) if !canary_better(&canary, existing) => {}
                 _ => {
                     self.canaries.insert(pk, canary);
+                    changed = true;
                 }
             }
         }
 
         // 3. Merge co-mod certs & revocations (grow-only, deterministic cap).
         for (cid, cert) in other.co_mod_certs {
-            self.co_mod_certs.entry(cid).or_insert(cert);
+            if let std::collections::btree_map::Entry::Vacant(v) = self.co_mod_certs.entry(cid) {
+                v.insert(cert);
+                changed = true;
+            }
         }
         keep_first_n(&mut self.co_mod_certs, MAX_COMOD_CERTS);
 
         for (rid, rev) in other.co_mod_revocations {
-            self.co_mod_revocations.entry(rid).or_insert(rev);
+            if let std::collections::btree_map::Entry::Vacant(v) =
+                self.co_mod_revocations.entry(rid)
+            {
+                v.insert(rev);
+                changed = true;
+            }
         }
         keep_first_n(&mut self.co_mod_revocations, MAX_COMOD_REVOCATIONS);
 
@@ -328,6 +330,7 @@ impl LayerState {
                 Some(existing) if !ratchet_better(&ratchet, existing) => {}
                 _ => {
                     self.pow_ratchets.insert(ep, ratchet);
+                    changed = true;
                 }
             }
         }
@@ -335,12 +338,22 @@ impl LayerState {
 
         // 5. Merge Safety Mods, Presidio Epochs & Raid Mode (exact semilattice).
         for (did, del) in other.safety_mod_delegations {
-            self.safety_mod_delegations.entry(did).or_insert(del);
+            if let std::collections::btree_map::Entry::Vacant(v) =
+                self.safety_mod_delegations.entry(did)
+            {
+                v.insert(del);
+                changed = true;
+            }
         }
         keep_first_n(&mut self.safety_mod_delegations, MAX_SAFETY_MOD_DELEGATIONS);
 
         for (rid, rev) in other.safety_mod_revocations {
-            self.safety_mod_revocations.entry(rid).or_insert(rev);
+            if let std::collections::btree_map::Entry::Vacant(v) =
+                self.safety_mod_revocations.entry(rid)
+            {
+                v.insert(rev);
+                changed = true;
+            }
         }
         keep_first_n(&mut self.safety_mod_revocations, MAX_SAFETY_MOD_REVOCATIONS);
 
@@ -354,6 +367,7 @@ impl LayerState {
             };
             if take {
                 self.presidio_policy = Some(inc);
+                changed = true;
             }
         }
         if let Some(inc) = other.presidio_advance {
@@ -367,6 +381,7 @@ impl LayerState {
             };
             if take {
                 self.presidio_advance = Some(inc);
+                changed = true;
             }
         }
         if let Some(inc) = other.raid_pow_epoch {
@@ -379,8 +394,77 @@ impl LayerState {
             };
             if take {
                 self.raid_pow_epoch = Some(inc);
+                changed = true;
             }
         }
+        changed
+    }
+
+    /// Prune any records signed by owners evicted when `successions` hits `MAX_SUCCESSION_CLAIMS`.
+    pub fn prune_orphaned_owner_records(&mut self, params: &LayerParams) -> bool {
+        let lid = params.layer_id();
+        let mut owners = BTreeSet::new();
+        owners.insert(params.genesis.creator_pk);
+        for depth in 1u8..=MAX_SUCCESSION_DEPTH {
+            let mut next_owners = Vec::new();
+            for snap in self.successions.values() {
+                if snap.depth == depth && owners.contains(&snap.prev_owner_pk) {
+                    next_owners.push(snap.new_owner_pk);
+                }
+            }
+            for pk in next_owners {
+                owners.insert(pk);
+            }
+        }
+        let mut pruned = false;
+        let len_before = self.successions.len();
+        self.successions
+            .retain(|_, s| owners.contains(&s.prev_owner_pk) && owners.contains(&s.new_owner_pk));
+        pruned |= self.successions.len() != len_before;
+
+        let len_before = self.canaries.len();
+        self.canaries.retain(|pk, _| owners.contains(pk));
+        pruned |= self.canaries.len() != len_before;
+
+        let len_before = self.co_mod_certs.len();
+        self.co_mod_certs.retain(|_, c| owners.contains(&c.granted_by));
+        pruned |= self.co_mod_certs.len() != len_before;
+
+        let len_before = self.co_mod_revocations.len();
+        self.co_mod_revocations.retain(|_, r| owners.contains(&r.revoked_by));
+        pruned |= self.co_mod_revocations.len() != len_before;
+
+        let len_before = self.pow_ratchets.len();
+        self.pow_ratchets.retain(|_, r| owners.contains(&r.owner_pk));
+        pruned |= self.pow_ratchets.len() != len_before;
+
+        let len_before = self.safety_mod_delegations.len();
+        self.safety_mod_delegations.retain(|_, d| owners.contains(&d.owner_pk));
+        pruned |= self.safety_mod_delegations.len() != len_before;
+
+        let len_before = self.safety_mod_revocations.len();
+        self.safety_mod_revocations.retain(|_, r| owners.contains(&r.owner_pk));
+        pruned |= self.safety_mod_revocations.len() != len_before;
+
+        if let Some(pol) = &self.presidio_policy {
+            if !owners.contains(&pol.owner_pk) {
+                self.presidio_policy = None;
+                pruned = true;
+            }
+        }
+        if let Some(adv) = &self.presidio_advance {
+            if adv.verify_against_owners(&lid, &owners).is_err() {
+                self.presidio_advance = None;
+                pruned = true;
+            }
+        }
+        if let Some(raid) = &self.raid_pow_epoch {
+            if !owners.contains(&raid.owner_pk) {
+                self.raid_pow_epoch = None;
+                pruned = true;
+            }
+        }
+        pruned
     }
 
     pub fn summary(&self) -> BucketSummary {
@@ -541,29 +625,36 @@ impl ContractInterface for LayerContract {
             return Err(ContractError::InvalidState);
         }
 
-        let before = current.clone();
+        let mut changed = false;
         for item in data {
-            let bytes: &[u8] = match &item {
-                UpdateData::State(s) => s.as_ref(),
-                UpdateData::Delta(d) => d.as_ref(),
-                UpdateData::StateAndDelta { state, .. } => state.as_ref(),
+            let chunks: [&[u8]; 2] = match &item {
+                UpdateData::State(s) => [s.as_ref(), &[]],
+                UpdateData::Delta(d) => [d.as_ref(), &[]],
+                UpdateData::StateAndDelta { state, delta } => [state.as_ref(), delta.as_ref()],
                 _ => continue,
             };
-            if bytes.is_empty() {
-                continue;
+            for bytes in chunks {
+                if bytes.is_empty() {
+                    continue;
+                }
+                let incoming: LayerState =
+                    cbor_decode_strict(bytes).map_err(|_| ContractError::InvalidUpdate)?;
+                if !incoming.validate(&params) {
+                    return Err(ContractError::InvalidUpdate);
+                }
+                if current.merge_in_place(incoming) {
+                    changed = true;
+                }
             }
-            let incoming: LayerState =
-                cbor_decode_strict(bytes).map_err(|_| ContractError::InvalidUpdate)?;
-            if !incoming.validate(&params) {
-                return Err(ContractError::InvalidUpdate);
-            }
-            current.merge_in_place(incoming);
         }
 
+        if current.prune_orphaned_owner_records(&params) {
+            changed = true;
+        }
         if !current.validate(&params) {
             return Err(ContractError::InvalidUpdate);
         }
-        if current == before {
+        if !changed {
             Ok(UpdateModification::valid(state))
         } else {
             let encoded =
@@ -576,12 +667,9 @@ impl ContractInterface for LayerContract {
         parameters: Parameters<'static>,
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
-        let params = LayerParams::from_bytes(parameters.as_ref())?;
+        let _ = LayerParams::from_bytes(parameters.as_ref())?;
         let decoded: LayerState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
-        if !decoded.validate(&params) {
-            return Err(ContractError::InvalidState);
-        }
         Ok(StateSummary::from(decoded.summary().to_bytes().to_vec()))
     }
 
@@ -590,12 +678,9 @@ impl ContractInterface for LayerContract {
         state: State<'static>,
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
-        let params = LayerParams::from_bytes(parameters.as_ref())?;
+        let _ = LayerParams::from_bytes(parameters.as_ref())?;
         let decoded: LayerState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
-        if !decoded.validate(&params) {
-            return Err(ContractError::InvalidState);
-        }
         let remote = BucketSummary::from_bytes(summary.as_ref())
             .ok_or(ContractError::InvalidState)?;
         let mask = decoded.summary().diff_mask(&remote);

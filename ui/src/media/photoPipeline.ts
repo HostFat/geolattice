@@ -229,15 +229,16 @@ export async function sanitizeAndPreparePhoto(
   rawBytes: Uint8Array,
   originalMimeType: string,
   nowTs: number,
-  wasm: GeoLatticeWasm
+  wasm: GeoLatticeWasm,
+  precomputedRawHex?: string
 ): Promise<SanitizedPhotoResult> {
   if (rawBytes.length === 0) {
     throw new Error("Attached media file is empty.");
   }
   const mimeIn = originalMimeType || "image/jpeg";
 
-  // 1. Extract DateTimeOriginal BEFORE stripping any metadata
-  const exif = wasm.extractExifCaptureDay(bytesToHex(rawBytes));
+  // 1. Extract DateTimeOriginal BEFORE stripping any metadata (reuse precomputed hex if caller already inspected C2PA)
+  const exif = wasm.extractExifCaptureDay(precomputedRawHex ?? bytesToHex(rawBytes));
   const captureDayUtc =
     exif.source === "exif_datetime_original" && exif.capture_day_utc !== null
       ? exif.capture_day_utc

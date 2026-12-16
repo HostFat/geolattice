@@ -52,6 +52,7 @@ export class BasemapTileManager {
   private lastVisibleLoaded = 0;
 
   private searchEntries: GlSearchIndexEntry[] = [];
+  private readonly loadedSearchChunkIds = new Set<string>();
   private searchState: GlobalSearchLoadState = "idle";
   private searchPromise: Promise<GlSearchIndexEntry[]> | null = null;
 
@@ -121,6 +122,7 @@ export class BasemapTileManager {
     }
 
     const ready: GlVectorTile[] = [];
+    const nextPending: BasemapTileCatalogEntry[] = [];
     const now = Date.now();
     for (const entry of hits) {
       const tile = this.loaded.get(entry.id);
@@ -133,10 +135,11 @@ export class BasemapTileManager {
       if (this.inFlight.has(entry.id)) continue;
       const retryAt = this.failedUntil.get(entry.id) ?? 0;
       if (retryAt > now) continue;
-      if (!this.pendingQueue.some((q) => q.id === entry.id)) {
-        this.pendingQueue.push(entry);
-      }
+      nextPending.push(entry);
     }
+    // Always prioritize the current viewport's missing tiles instead of draining stale pan history
+    this.pendingQueue.length = 0;
+    for (const e of nextPending) this.pendingQueue.push(e);
 
     this.lastVisibleTotal = hits.length;
     this.lastVisibleLoaded = ready.length;
@@ -169,24 +172,21 @@ export class BasemapTileManager {
     this.searchState = "loading";
     const fetcher = this.fetcher;
     this.searchPromise = (async () => {
-      const merged: GlSearchIndexEntry[] = [];
-      let fetchedCount = 0;
       for (const chunk of BASEMAP_SEARCH_CHUNKS) {
+        if (this.loadedSearchChunkIds.has(chunk.id)) continue;
         try {
           const bytes = await fetcher(chunk.blake3Hex, chunk.contractId);
           if (!bytes || bytes.length === 0) continue;
           const entries = await decodeGlSearchChunk(bytes);
-          for (let i = 0; i < entries.length; i++) merged.push(entries[i]);
-          fetchedCount++;
+          for (let i = 0; i < entries.length; i++) this.searchEntries.push(entries[i]);
+          this.loadedSearchChunkIds.add(chunk.id);
         } catch {
           // Non-fatal: continue with remaining chunks
         }
       }
-      if (fetchedCount === BASEMAP_SEARCH_CHUNKS.length) {
-        this.searchEntries = merged;
+      if (this.loadedSearchChunkIds.size === BASEMAP_SEARCH_CHUNKS.length) {
         this.searchState = "ready";
-      } else if (fetchedCount > 0) {
-        this.searchEntries = merged;
+      } else if (this.loadedSearchChunkIds.size > 0) {
         this.searchState = "partial";
         this.searchPromise = null;
       } else {

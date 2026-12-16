@@ -107,25 +107,21 @@ pub fn frac_multiplier_q16(frac: u8) -> u32 {
 
 /// Compute the BLAKE3 PoW digest for `(challenge, nonce)`.
 pub fn pow_digest(challenge: &Hash32, nonce: u64) -> Hash32 {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"geolattice:pow:blake3:v1");
-    hasher.update(challenge.as_bytes());
-    hasher.update(&nonce.to_le_bytes());
-    Hash32(*hasher.finalize().as_bytes())
+    let mut buf = [0u8; 64];
+    buf[0..24].copy_from_slice(b"geolattice:pow:blake3:v1");
+    buf[24..56].copy_from_slice(challenge.as_bytes());
+    buf[56..64].copy_from_slice(&nonce.to_le_bytes());
+    Hash32(*blake3::hash(&buf).as_bytes())
 }
 
-/// Check whether `digest` satisfies `target_q8` (`256 = 1` leading zero bit).
-///
-/// Pure integer math on the top 128 bits of `digest`:
-/// - `target_q8 == 0` always passes.
-/// - `target_q8 > MAX_TARGET_Q8` always fails.
-/// - Otherwise checks `u128::from_be_bytes(digest[0..16]) <= threshold(target_q8)`.
-pub fn digest_meets_target_q8(digest: &Hash32, target_q8: u16) -> bool {
+/// Precompute the top-128-bit digest threshold for `target_q8` (`None` if `target_q8 > MAX_TARGET_Q8`).
+#[inline]
+pub fn target_q8_threshold(target_q8: u16) -> Option<u128> {
     if target_q8 == 0 {
-        return true;
+        return Some(u128::MAX);
     }
     if target_q8 > MAX_TARGET_Q8 {
-        return false;
+        return None;
     }
     let whole_bits = (target_q8 >> 8) as u32; // 0..=64
     let frac = (target_q8 & 0xff) as u8; // 0..=255
@@ -137,7 +133,19 @@ pub fn digest_meets_target_q8(digest: &Hash32, target_q8: u16) -> bool {
     } else {
         (m << (112 - whole_bits)) - 1
     };
+    Some(threshold)
+}
 
+/// Check whether `digest` satisfies `target_q8` (`256 = 1` leading zero bit).
+///
+/// Pure integer math on the top 128 bits of `digest`:
+/// - `target_q8 == 0` always passes.
+/// - `target_q8 > MAX_TARGET_Q8` always fails.
+/// - Otherwise checks `u128::from_be_bytes(digest[0..16]) <= threshold(target_q8)`.
+pub fn digest_meets_target_q8(digest: &Hash32, target_q8: u16) -> bool {
+    let Some(threshold) = target_q8_threshold(target_q8) else {
+        return false;
+    };
     let hi = u128::from_be_bytes(digest.0[0..16].try_into().expect("16 bytes"));
     hi <= threshold
 }
@@ -152,20 +160,27 @@ pub fn verify_pow(challenge: &Hash32, proof: &PowProof, min_target_q8: u16) -> b
 }
 
 /// Deterministic, resumable PoW solver (pass updated `start_nonce` across pauses).
+/// Precomputes the threshold and reuses a single 64-byte BLAKE3 block buffer across iterations.
 pub fn solve_pow(
     challenge: &Hash32,
     min_target_q8: u16,
     start_nonce: u64,
     max_iters: u64,
 ) -> Option<PowProof> {
+    let threshold = target_q8_threshold(min_target_q8)?;
+    let mut buf = [0u8; 64];
+    buf[0..24].copy_from_slice(b"geolattice:pow:blake3:v1");
+    buf[24..56].copy_from_slice(challenge.as_bytes());
     for offset in 0..max_iters {
         let nonce = start_nonce.wrapping_add(offset);
-        let proof = PowProof {
-            algo: POW_ALGO_BLAKE3,
-            nonce,
-        };
-        if verify_pow(challenge, &proof, min_target_q8) {
-            return Some(proof);
+        buf[56..64].copy_from_slice(&nonce.to_le_bytes());
+        let hash = blake3::hash(&buf);
+        let hi = u128::from_be_bytes(hash.as_bytes()[0..16].try_into().expect("16 bytes"));
+        if hi <= threshold {
+            return Some(PowProof {
+                algo: POW_ALGO_BLAKE3,
+                nonce,
+            });
         }
     }
     None

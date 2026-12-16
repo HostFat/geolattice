@@ -18,6 +18,8 @@ import { TierCPackManager } from "./tierCPacks";
 import { OFFLINE_LANDMASSES, REFERENCE_CITIES } from "./basemapData";
 import {
   GlMapRing,
+  GlTileLine,
+  GlTilePoly,
   GltLineKind,
   GltPoiKind,
   GltPolyKind,
@@ -32,7 +34,7 @@ import {
   LayerHubCluster,
   LayerHubInput,
 } from "./layerHubs";
-import { CivicPoint, Coord, PointGeometry, PROVENANCE_COLORS } from "../types/model";
+import { CivicPoint, Coord, geometryCentroid, PointGeometry, PROVENANCE_COLORS } from "../types/model";
 
 export interface MapViewport {
   centerLat: number;
@@ -103,6 +105,119 @@ function worldYToLat(wy: number, zoom: number): number {
   return (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
 }
 
+const SCALE_BAR_STEPS = [
+  5_000_000, 2_000_000, 1_000_000, 500_000, 200_000, 100_000, 50_000, 20_000, 10_000,
+  5_000, 2_000, 1_000, 500, 200, 100, 50, 20, 10, 5,
+] as const;
+
+/** Pick a clean metric scale bar step from 5 m (z18.5 street level) up to 5,000 km (z1.5 global). */
+export function chooseScaleBarMeters(
+  metersPerPx: number,
+  minBarTarget: number,
+  maxBarTarget: number
+): number {
+  if (!Number.isFinite(metersPerPx) || metersPerPx <= 0) return 100;
+  const idealPx = (minBarTarget + maxBarTarget) * 0.5;
+  let bestStep: number = SCALE_BAR_STEPS[SCALE_BAR_STEPS.length - 1];
+  let bestDiff = Infinity;
+  for (let i = 0; i < SCALE_BAR_STEPS.length; i++) {
+    const s = SCALE_BAR_STEPS[i];
+    const px = s / metersPerPx;
+    if (px >= minBarTarget && px <= maxBarTarget) {
+      const diff = Math.abs(px - idealPx);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestStep = s;
+      }
+    }
+  }
+  if (bestDiff < Infinity) return bestStep;
+  // Fallback to closest endpoint when zoomed all the way in/out
+  const smallestPx = SCALE_BAR_STEPS[SCALE_BAR_STEPS.length - 1] / metersPerPx;
+  return smallestPx > maxBarTarget
+    ? SCALE_BAR_STEPS[SCALE_BAR_STEPS.length - 1]
+    : SCALE_BAR_STEPS[0];
+}
+
+interface TileRenderBuckets {
+  land10m: GlTilePoly[];
+  urban: GlTilePoly[];
+  park: GlTilePoly[];
+  lake: GlTilePoly[];
+  admin1: GlTileLine[];
+  river: GlTileLine[];
+  motorway: GlTileLine[];
+  primary: GlTileLine[];
+  secondary: GlTileLine[];
+  residential: GlTileLine[];
+  rail: GlTileLine[];
+  railOrMetro: GlTileLine[];
+  secOrRes: GlTileLine[];
+}
+
+const tileBucketsCache = new WeakMap<GlVectorTile, TileRenderBuckets>();
+
+function getTileBuckets(tile: GlVectorTile): TileRenderBuckets {
+  let b = tileBucketsCache.get(tile);
+  if (b) return b;
+  b = {
+    land10m: [],
+    urban: [],
+    park: [],
+    lake: [],
+    admin1: [],
+    river: [],
+    motorway: [],
+    primary: [],
+    secondary: [],
+    residential: [],
+    rail: [],
+    railOrMetro: [],
+    secOrRes: [],
+  };
+  for (let i = 0; i < tile.polys.length; i++) {
+    const p = tile.polys[i];
+    if (p.kind === GltPolyKind.Land10m) b.land10m.push(p);
+    else if (p.kind === GltPolyKind.UrbanArea) b.urban.push(p);
+    else if (p.kind === GltPolyKind.Park) b.park.push(p);
+    else if (p.kind === GltPolyKind.Lake) b.lake.push(p);
+  }
+  for (let i = 0; i < tile.lines.length; i++) {
+    const ln = tile.lines[i];
+    switch (ln.kind) {
+      case GltLineKind.Admin1Border:
+        b.admin1.push(ln);
+        break;
+      case GltLineKind.River:
+        b.river.push(ln);
+        break;
+      case GltLineKind.Motorway:
+        b.motorway.push(ln);
+        break;
+      case GltLineKind.PrimaryRoad:
+        b.primary.push(ln);
+        break;
+      case GltLineKind.SecondaryRoad:
+        b.secondary.push(ln);
+        b.secOrRes.push(ln);
+        break;
+      case GltLineKind.ResidentialRoad:
+        b.residential.push(ln);
+        b.secOrRes.push(ln);
+        break;
+      case GltLineKind.Railroad:
+        b.rail.push(ln);
+        b.railOrMetro.push(ln);
+        break;
+      case GltLineKind.MetroLine:
+        b.railOrMetro.push(ln);
+        break;
+    }
+  }
+  tileBucketsCache.set(tile, b);
+  return b;
+}
+
 interface LabelBox {
   x1: number;
   y1: number;
@@ -126,9 +241,18 @@ export class OfflineVectorMap {
   private readonly callbacks: MapCallbacks;
   private vp: MapViewport;
   private points: CivicPoint[] = [];
+  private pointsVersion = 0;
+  private dagChildCounts = new Map<string, number>();
+  private aggCacheKey = "";
+  private lastNotifiedVpKey = "";
   private selectedPointId: string | null = null;
   private gpsReading: RoundedGpsReading | null = null;
   private lastItems: MapRenderItem[] = [];
+  private frameWorldPx = TILE_SIZE;
+  private frameCx = TILE_SIZE / 2;
+  private frameCy = TILE_SIZE / 2;
+  private frameHalfW = 160;
+  private frameHalfH = 120;
   private worldMap: GlWorldMap | null = null;
   private tileManager: BasemapTileManager | null = null;
   private tierCManager: TierCPackManager | null = null;
@@ -171,6 +295,8 @@ export class OfflineVectorMap {
   private pendingWheelX = 0;
   private pendingWheelY = 0;
   private wheelRafId: number | null = null;
+  private lastTouchEndTs = 0;
+  private hoverRenderTimer: number | null = null;
 
   constructor(canvas: HTMLCanvasElement, initial: MapViewport, callbacks: MapCallbacks) {
     this.canvas = canvas;
@@ -286,6 +412,17 @@ export class OfflineVectorMap {
 
   setPoints(points: CivicPoint[]): void {
     this.points = points;
+    this.pointsVersion++;
+    this.dagChildCounts.clear();
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i];
+      for (let j = 0; j < p.dagParents.length; j++) {
+        const pid = p.dagParents[j];
+        if (pid !== p.pointId) {
+          this.dagChildCounts.set(pid, (this.dagChildCounts.get(pid) ?? 0) + 1);
+        }
+      }
+    }
     this.render();
   }
 
@@ -303,12 +440,15 @@ export class OfflineVectorMap {
     this.setViewport({ zoom: this.vp.zoom + delta });
   }
 
+  private getLogicalSize(): [number, number] {
+    const rect = this.canvas.getBoundingClientRect();
+    return [Math.max(320, rect.width), Math.max(240, rect.height)];
+  }
+
   zoomAt(canvasX: number, canvasY: number, delta: number): void {
     const newZoom = Math.max(1.5, Math.min(18.5, this.vp.zoom + delta));
     if (Math.abs(newZoom - this.vp.zoom) < 1e-6) return;
-    const rect = this.canvas.getBoundingClientRect();
-    const w = Math.max(320, rect.width);
-    const h = Math.max(240, rect.height);
+    const [w, h] = this.getLogicalSize();
     const anchor = this.unproject(canvasX, canvasY, w, h);
     const axNew = lonToWorldX(anchor.lon, newZoom);
     const ayNew = latToWorldY(anchor.lat, newZoom);
@@ -321,7 +461,7 @@ export class OfflineVectorMap {
     });
   }
 
-  /** Frame all provided coordinates inside the current canvas viewport with padding. */
+  /** Frame all provided coordinates inside the current canvas viewport with padding (Mercator-accurate). */
   fitBounds(coords: Coord[], fallbackCenter?: Coord, fallbackZoom = 11.0): void {
     if (coords.length === 0) {
       if (fallbackCenter) {
@@ -343,15 +483,17 @@ export class OfflineVectorMap {
       if (c.lon < minLon) minLon = c.lon;
       if (c.lon > maxLon) maxLon = c.lon;
     }
-    const centerLat = (minLat + maxLat) / 2;
+    const yTop = latToWorldY(maxLat, 0);
+    const yBot = latToWorldY(minLat, 0);
+    const centerLat = worldYToLat((yTop + yBot) / 2, 0);
     const centerLon = (minLon + maxLon) / 2;
-    const rect = this.canvas.getBoundingClientRect();
-    const w = Math.max(320, rect.width) * 0.72;
-    const h = Math.max(240, rect.height) * 0.68;
+    const [lw, lh] = this.getLogicalSize();
+    const w = lw * 0.72;
+    const h = lh * 0.68;
     const spanLon = Math.max(0.002, maxLon - minLon);
-    const spanLat = Math.max(0.002, maxLat - minLat);
+    const spanY = Math.max(0.001, Math.abs(yBot - yTop));
     const zoomLon = Math.log2((w * 360) / (TILE_SIZE * spanLon));
-    const zoomLat = Math.log2((h * 180) / (TILE_SIZE * spanLat));
+    const zoomLat = Math.log2(h / spanY);
     const zoom = Math.max(1.8, Math.min(14.5, Math.min(zoomLon, zoomLat)));
     this.setViewport({ centerLat, centerLon, zoom });
   }
@@ -367,12 +509,25 @@ export class OfflineVectorMap {
     this.render();
   }
 
+  private syncFrameProj(w: number, h: number): void {
+    const worldPx = TILE_SIZE * Math.pow(2, this.vp.zoom);
+    this.frameWorldPx = worldPx;
+    this.frameCx = ((this.vp.centerLon + 180) / 360) * worldPx;
+    const cRad = (clampLat(this.vp.centerLat) * Math.PI) / 180;
+    this.frameCy = ((1 - Math.log(Math.tan(Math.PI / 4 + cRad / 2)) / Math.PI) / 2) * worldPx;
+    this.frameHalfW = w * 0.5;
+    this.frameHalfH = h * 0.5;
+  }
+
   private project(lon: number, lat: number, w: number, h: number, lonOffset = 0): [number, number] {
-    const cx = lonToWorldX(this.vp.centerLon, this.vp.zoom);
-    const cy = latToWorldY(this.vp.centerLat, this.vp.zoom);
-    const px = lonToWorldX(lon + lonOffset, this.vp.zoom);
-    const py = latToWorldY(lat, this.vp.zoom);
-    return [w / 2 + (px - cx), h / 2 + (py - cy)];
+    const worldPx = TILE_SIZE * Math.pow(2, this.vp.zoom);
+    const cx = ((this.vp.centerLon + 180) / 360) * worldPx;
+    const cRad = (clampLat(this.vp.centerLat) * Math.PI) / 180;
+    const cy = ((1 - Math.log(Math.tan(Math.PI / 4 + cRad / 2)) / Math.PI) / 2) * worldPx;
+    const px = ((lon + lonOffset + 180) / 360) * worldPx;
+    const pRad = (clampLat(lat) * Math.PI) / 180;
+    const py = ((1 - Math.log(Math.tan(Math.PI / 4 + pRad / 2)) / Math.PI) / 2) * worldPx;
+    return [w * 0.5 + (px - cx), h * 0.5 + (py - cy)];
   }
 
   private unproject(sx: number, sy: number, w: number, h: number): Coord {
@@ -386,13 +541,25 @@ export class OfflineVectorMap {
     };
   }
 
-  private drawRingPath(ring: GlMapRing, w: number, h: number, lonOffset: number, closed: boolean): void {
+  private drawRingPath(ring: GlMapRing, lonOffset: number, closed: boolean): void {
     const ctx = this.ctx;
     const c = ring.coords;
     const len = c.length;
+    const worldPx = this.frameWorldPx;
+    const scaleLon = worldPx / 360;
+    const baseX = this.frameHalfW - this.frameCx + (lonOffset + 180) * scaleLon;
+    const halfWorld = worldPx * 0.5;
+    const invPiHalfWorld = halfWorld / Math.PI;
+    const baseY = this.frameHalfH - this.frameCy + halfWorld;
+    const DEG2RAD = Math.PI / 180;
+    const PI_4 = Math.PI / 4;
     ctx.beginPath();
     for (let i = 0; i < len; i += 2) {
-      const [sx, sy] = this.project(c[i], c[i + 1], w, h, lonOffset);
+      const sx = baseX + c[i] * scaleLon;
+      let lat = c[i + 1];
+      if (lat > 85.0511) lat = 85.0511;
+      else if (lat < -85.0511) lat = -85.0511;
+      const sy = baseY - Math.log(Math.tan(PI_4 + lat * DEG2RAD * 0.5)) * invPiHalfWorld;
       if (i === 0) ctx.moveTo(sx, sy);
       else ctx.lineTo(sx, sy);
     }
@@ -400,10 +567,13 @@ export class OfflineVectorMap {
   }
 
   render(): void {
-    const rect = this.canvas.getBoundingClientRect();
-    const w = Math.max(320, rect.width);
-    const h = Math.max(240, rect.height);
+    if (this.hoverRenderTimer !== null) {
+      window.clearTimeout(this.hoverRenderTimer);
+      this.hoverRenderTimer = null;
+    }
+    const [w, h] = this.getLogicalSize();
     const ctx = this.ctx;
+    this.syncFrameProj(w, h);
 
     // 1. Ocean background with subtle depth gradient
     const oceanGrad = ctx.createLinearGradient(0, 0, 0, h);
@@ -466,7 +636,7 @@ export class OfflineVectorMap {
         for (const country of this.worldMap.countries) {
           for (const ring of country.rings) {
             if (!ringVisible(ring, lonOff)) continue;
-            this.drawRingPath(ring, w, h, lonOff, true);
+            this.drawRingPath(ring, lonOff, true);
             ctx.fill();
             ctx.stroke();
           }
@@ -480,7 +650,7 @@ export class OfflineVectorMap {
           for (const u of this.worldMap.urbanAreas) {
             if (this.vp.zoom < u.minZoom) continue;
             if (!ringVisible(u.ring, lonOff)) continue;
-            this.drawRingPath(u.ring, w, h, lonOff, true);
+            this.drawRingPath(u.ring, lonOff, true);
             ctx.fill();
           }
         }
@@ -496,7 +666,7 @@ export class OfflineVectorMap {
           for (const b of this.worldMap.admin1Borders) {
             if (this.vp.zoom < b.minZoom) continue;
             if (!ringVisible(b.ring, lonOff)) continue;
-            this.drawRingPath(b.ring, w, h, lonOff, false);
+            this.drawRingPath(b.ring, lonOff, false);
             ctx.stroke();
           }
         }
@@ -510,7 +680,7 @@ export class OfflineVectorMap {
       for (const lonOff of wrapOffsets) {
         for (const lake of this.worldMap.lakes) {
           if (!ringVisible(lake, lonOff)) continue;
-          this.drawRingPath(lake, w, h, lonOff, true);
+          this.drawRingPath(lake, lonOff, true);
           ctx.fill();
           ctx.stroke();
         }
@@ -523,7 +693,7 @@ export class OfflineVectorMap {
         for (const lonOff of wrapOffsets) {
           for (const river of this.worldMap.rivers) {
             if (!ringVisible(river, lonOff)) continue;
-            this.drawRingPath(river, w, h, lonOff, false);
+            this.drawRingPath(river, lonOff, false);
             ctx.stroke();
           }
         }
@@ -535,6 +705,7 @@ export class OfflineVectorMap {
 
       if (hdTiles.length > 0) {
         for (const tile of hdTiles) {
+          const tb = getTileBuckets(tile);
           for (const lonOff of wrapOffsets) {
             if (tile.maxLon + lonOff < rawMinLon || tile.minLon + lonOff > rawMaxLon) continue;
             const [tx0, ty0] = this.project(tile.minLon, tile.maxLat, w, h, lonOff);
@@ -553,133 +724,140 @@ export class OfflineVectorMap {
             ctx.strokeStyle = borderStroke;
             ctx.lineWidth = this.vp.zoom >= 9 ? 1.15 : 0.95;
             ctx.lineJoin = "round";
-            for (let i = 0; i < tile.polys.length; i++) {
-              const p = tile.polys[i];
-              if (p.kind !== GltPolyKind.Land10m) continue;
+            for (let i = 0; i < tb.land10m.length; i++) {
+              const p = tb.land10m[i];
               if (!ringVisible(p.ring, lonOff)) continue;
-              this.drawRingPath(p.ring, w, h, lonOff, true);
+              this.drawRingPath(p.ring, lonOff, true);
               ctx.fill();
               ctx.stroke();
             }
 
             // 10m Urban Areas (distinct metropolitan footprint tint)
-            ctx.fillStyle = "rgba(62, 98, 142, 0.36)";
-            ctx.strokeStyle = "rgba(96, 142, 196, 0.28)";
-            ctx.lineWidth = 0.6;
-            for (let i = 0; i < tile.polys.length; i++) {
-              const p = tile.polys[i];
-              if (p.kind !== GltPolyKind.UrbanArea || this.vp.zoom < p.minZoom) continue;
-              if (!ringVisible(p.ring, lonOff)) continue;
-              this.drawRingPath(p.ring, w, h, lonOff, true);
-              ctx.fill();
-              ctx.stroke();
+            if (tb.urban.length > 0) {
+              ctx.fillStyle = "rgba(62, 98, 142, 0.36)";
+              ctx.strokeStyle = "rgba(96, 142, 196, 0.28)";
+              ctx.lineWidth = 0.6;
+              for (let i = 0; i < tb.urban.length; i++) {
+                const p = tb.urban[i];
+                if (this.vp.zoom < p.minZoom) continue;
+                if (!ringVisible(p.ring, lonOff)) continue;
+                this.drawRingPath(p.ring, lonOff, true);
+                ctx.fill();
+                ctx.stroke();
+              }
             }
 
             // Future Tier C Parks (if present in tile)
-            ctx.fillStyle = "rgba(22, 101, 74, 0.35)";
-            for (let i = 0; i < tile.polys.length; i++) {
-              const p = tile.polys[i];
-              if (p.kind !== GltPolyKind.Park || this.vp.zoom < p.minZoom) continue;
-              if (!ringVisible(p.ring, lonOff)) continue;
-              this.drawRingPath(p.ring, w, h, lonOff, true);
-              ctx.fill();
+            if (tb.park.length > 0) {
+              ctx.fillStyle = "rgba(22, 101, 74, 0.35)";
+              for (let i = 0; i < tb.park.length; i++) {
+                const p = tb.park[i];
+                if (this.vp.zoom < p.minZoom) continue;
+                if (!ringVisible(p.ring, lonOff)) continue;
+                this.drawRingPath(p.ring, lonOff, true);
+                ctx.fill();
+              }
             }
 
             // 10m Lakes
-            ctx.fillStyle = "#0a192e";
-            ctx.strokeStyle = "#2d5585";
-            ctx.lineWidth = 0.75;
-            for (let i = 0; i < tile.polys.length; i++) {
-              const p = tile.polys[i];
-              if (p.kind !== GltPolyKind.Lake || this.vp.zoom < p.minZoom) continue;
-              if (!ringVisible(p.ring, lonOff)) continue;
-              this.drawRingPath(p.ring, w, h, lonOff, true);
-              ctx.fill();
-              ctx.stroke();
+            if (tb.lake.length > 0) {
+              ctx.fillStyle = "#0a192e";
+              ctx.strokeStyle = "#2d5585";
+              ctx.lineWidth = 0.75;
+              for (let i = 0; i < tb.lake.length; i++) {
+                const p = tb.lake[i];
+                if (this.vp.zoom < p.minZoom) continue;
+                if (!ringVisible(p.ring, lonOff)) continue;
+                this.drawRingPath(p.ring, lonOff, true);
+                ctx.fill();
+                ctx.stroke();
+              }
             }
 
             // Admin-1 regional / provincial borders
-            ctx.strokeStyle = "rgba(88, 130, 184, 0.52)";
-            ctx.lineWidth = 0.85;
-            ctx.setLineDash([5, 3]);
-            for (let i = 0; i < tile.lines.length; i++) {
-              const ln = tile.lines[i];
-              if (ln.kind !== GltLineKind.Admin1Border || this.vp.zoom < ln.minZoom) continue;
-              if (!ringVisible(ln.ring, lonOff)) continue;
-              this.drawRingPath(ln.ring, w, h, lonOff, false);
-              ctx.stroke();
+            if (tb.admin1.length > 0) {
+              ctx.strokeStyle = "rgba(88, 130, 184, 0.52)";
+              ctx.lineWidth = 0.85;
+              ctx.setLineDash([5, 3]);
+              for (let i = 0; i < tb.admin1.length; i++) {
+                const ln = tb.admin1[i];
+                if (this.vp.zoom < ln.minZoom) continue;
+                if (!ringVisible(ln.ring, lonOff)) continue;
+                this.drawRingPath(ln.ring, lonOff, false);
+                ctx.stroke();
+              }
+              ctx.setLineDash([]);
             }
-            ctx.setLineDash([]);
 
             // 10m Rivers
-            ctx.strokeStyle = "rgba(56, 152, 226, 0.45)";
-            ctx.lineWidth = this.vp.zoom >= 9 ? 1.35 : 1.0;
-            for (let i = 0; i < tile.lines.length; i++) {
-              const ln = tile.lines[i];
-              if (ln.kind !== GltLineKind.River || this.vp.zoom < ln.minZoom) continue;
-              if (!ringVisible(ln.ring, lonOff)) continue;
-              this.drawRingPath(ln.ring, w, h, lonOff, false);
-              ctx.stroke();
+            if (tb.river.length > 0) {
+              ctx.strokeStyle = "rgba(56, 152, 226, 0.45)";
+              ctx.lineWidth = this.vp.zoom >= 9 ? 1.35 : 1.0;
+              for (let i = 0; i < tb.river.length; i++) {
+                const ln = tb.river[i];
+                if (this.vp.zoom < ln.minZoom) continue;
+                if (!ringVisible(ln.ring, lonOff)) continue;
+                this.drawRingPath(ln.ring, lonOff, false);
+                ctx.stroke();
+              }
             }
 
             // Railroads (dashed steel track)
-            if (this.vp.zoom >= 7.2) {
+            if (this.vp.zoom >= 7.2 && tb.rail.length > 0) {
               ctx.strokeStyle = "rgba(148, 163, 184, 0.42)";
               ctx.lineWidth = this.vp.zoom >= 10 ? 1.2 : 0.85;
               ctx.setLineDash([4, 4]);
-              for (let i = 0; i < tile.lines.length; i++) {
-                const ln = tile.lines[i];
-                if (ln.kind !== GltLineKind.Railroad || this.vp.zoom < ln.minZoom) continue;
+              for (let i = 0; i < tb.rail.length; i++) {
+                const ln = tb.rail[i];
+                if (this.vp.zoom < ln.minZoom) continue;
                 if (!ringVisible(ln.ring, lonOff)) continue;
-                this.drawRingPath(ln.ring, w, h, lonOff, false);
+                this.drawRingPath(ln.ring, lonOff, false);
                 ctx.stroke();
               }
               ctx.setLineDash([]);
             }
 
             // Secondary & residential roads
-            if (this.vp.zoom >= 8.2) {
+            if (this.vp.zoom >= 8.2 && tb.secOrRes.length > 0) {
               ctx.strokeStyle = "rgba(100, 130, 168, 0.48)";
               ctx.lineWidth = this.vp.zoom >= 11 ? 1.2 : 0.85;
-              for (let i = 0; i < tile.lines.length; i++) {
-                const ln = tile.lines[i];
-                if (
-                  (ln.kind !== GltLineKind.SecondaryRoad && ln.kind !== GltLineKind.ResidentialRoad) ||
-                  this.vp.zoom < ln.minZoom
-                )
-                  continue;
+              for (let i = 0; i < tb.secOrRes.length; i++) {
+                const ln = tb.secOrRes[i];
+                if (this.vp.zoom < ln.minZoom) continue;
                 if (!ringVisible(ln.ring, lonOff)) continue;
-                this.drawRingPath(ln.ring, w, h, lonOff, false);
+                this.drawRingPath(ln.ring, lonOff, false);
                 ctx.stroke();
               }
             }
 
             // Primary highways
-            if (this.vp.zoom >= 7.2) {
+            if (this.vp.zoom >= 7.2 && tb.primary.length > 0) {
               ctx.strokeStyle = "rgba(196, 154, 88, 0.62)";
               ctx.lineWidth = this.vp.zoom >= 10 ? 1.65 : 1.1;
-              for (let i = 0; i < tile.lines.length; i++) {
-                const ln = tile.lines[i];
-                if (ln.kind !== GltLineKind.PrimaryRoad || this.vp.zoom < ln.minZoom) continue;
+              for (let i = 0; i < tb.primary.length; i++) {
+                const ln = tb.primary[i];
+                if (this.vp.zoom < ln.minZoom) continue;
                 if (!ringVisible(ln.ring, lonOff)) continue;
-                this.drawRingPath(ln.ring, w, h, lonOff, false);
+                this.drawRingPath(ln.ring, lonOff, false);
                 ctx.stroke();
               }
             }
 
             // Motorways / Major Highways (dark casing + warm amber core)
-            ctx.lineCap = "round";
-            for (let i = 0; i < tile.lines.length; i++) {
-              const ln = tile.lines[i];
-              if (ln.kind !== GltLineKind.Motorway || this.vp.zoom < ln.minZoom) continue;
-              if (!ringVisible(ln.ring, lonOff)) continue;
-              this.drawRingPath(ln.ring, w, h, lonOff, false);
-              ctx.strokeStyle = "rgba(10, 18, 32, 0.72)";
-              ctx.lineWidth = this.vp.zoom >= 10 ? 3.4 : 2.3;
-              ctx.stroke();
-              ctx.strokeStyle = "rgba(232, 168, 68, 0.84)";
-              ctx.lineWidth = this.vp.zoom >= 10 ? 1.8 : 1.25;
-              ctx.stroke();
+            if (tb.motorway.length > 0) {
+              ctx.lineCap = "round";
+              for (let i = 0; i < tb.motorway.length; i++) {
+                const ln = tb.motorway[i];
+                if (this.vp.zoom < ln.minZoom) continue;
+                if (!ringVisible(ln.ring, lonOff)) continue;
+                this.drawRingPath(ln.ring, lonOff, false);
+                ctx.strokeStyle = "rgba(10, 18, 32, 0.72)";
+                ctx.lineWidth = this.vp.zoom >= 10 ? 3.4 : 2.3;
+                ctx.stroke();
+                ctx.strokeStyle = "rgba(232, 168, 68, 0.84)";
+                ctx.lineWidth = this.vp.zoom >= 10 ? 1.8 : 1.25;
+                ctx.stroke();
+              }
             }
 
             ctx.restore();
@@ -689,135 +867,141 @@ export class OfflineVectorMap {
 
       // 3e. Tier C Community Urban Street Packs (overlay on top of Tier A/B land without repainting ocean!)
       if (tierCTiles.length > 0) {
+        const z = this.vp.zoom;
+        const resW = z >= 17 ? 4.4 : z >= 15.5 ? 3.1 : z >= 14.5 ? 2.1 : 1.15;
+        const secW = z >= 17 ? 5.8 : z >= 15.5 ? 4.0 : z >= 14 ? 2.6 : 1.5;
+        const priW = z >= 17 ? 7.0 : z >= 15.5 ? 5.0 : z >= 14 ? 3.3 : 2.1;
+        const mwW = z >= 17 ? 8.2 : z >= 15.5 ? 5.8 : 3.6;
         for (const tile of tierCTiles) {
+          const tb = getTileBuckets(tile);
           for (const lonOff of wrapOffsets) {
             if (tile.maxLon + lonOff < rawMinLon || tile.minLon + lonOff > rawMaxLon) continue;
             // Urban parks
-            ctx.fillStyle = "rgba(22, 128, 86, 0.34)";
-            for (let i = 0; i < tile.polys.length; i++) {
-              const p = tile.polys[i];
-              if (p.kind !== GltPolyKind.Park || this.vp.zoom < p.minZoom) continue;
-              if (!ringVisible(p.ring, lonOff)) continue;
-              this.drawRingPath(p.ring, w, h, lonOff, true);
-              ctx.fill();
+            if (tb.park.length > 0) {
+              ctx.fillStyle = "rgba(22, 128, 86, 0.34)";
+              for (let i = 0; i < tb.park.length; i++) {
+                const p = tb.park[i];
+                if (z < p.minZoom || !ringVisible(p.ring, lonOff)) continue;
+                this.drawRingPath(p.ring, lonOff, true);
+                ctx.fill();
+              }
             }
             // Urban waterbodies
-            ctx.fillStyle = "rgba(12, 34, 62, 0.78)";
-            ctx.strokeStyle = "rgba(56, 152, 226, 0.45)";
-            ctx.lineWidth = 0.8;
-            for (let i = 0; i < tile.polys.length; i++) {
-              const p = tile.polys[i];
-              if (p.kind !== GltPolyKind.Lake || this.vp.zoom < p.minZoom) continue;
-              if (!ringVisible(p.ring, lonOff)) continue;
-              this.drawRingPath(p.ring, w, h, lonOff, true);
-              ctx.fill();
-              ctx.stroke();
+            if (tb.lake.length > 0) {
+              ctx.fillStyle = "rgba(12, 34, 62, 0.78)";
+              ctx.strokeStyle = "rgba(56, 152, 226, 0.45)";
+              ctx.lineWidth = 0.8;
+              for (let i = 0; i < tb.lake.length; i++) {
+                const p = tb.lake[i];
+                if (z < p.minZoom || !ringVisible(p.ring, lonOff)) continue;
+                this.drawRingPath(p.ring, lonOff, true);
+                ctx.fill();
+                ctx.stroke();
+              }
             }
             // Rivers/canals
-            ctx.strokeStyle = "rgba(56, 152, 226, 0.56)";
-            ctx.lineWidth = this.vp.zoom >= 13 ? 1.8 : 1.2;
-            for (let i = 0; i < tile.lines.length; i++) {
-              const ln = tile.lines[i];
-              if (ln.kind !== GltLineKind.River || this.vp.zoom < ln.minZoom) continue;
-              if (!ringVisible(ln.ring, lonOff)) continue;
-              this.drawRingPath(ln.ring, w, h, lonOff, false);
-              ctx.stroke();
+            if (tb.river.length > 0) {
+              ctx.strokeStyle = "rgba(56, 152, 226, 0.56)";
+              ctx.lineWidth = z >= 13 ? 1.8 : 1.2;
+              for (let i = 0; i < tb.river.length; i++) {
+                const ln = tb.river[i];
+                if (z < ln.minZoom || !ringVisible(ln.ring, lonOff)) continue;
+                this.drawRingPath(ln.ring, lonOff, false);
+                ctx.stroke();
+              }
             }
             // Residential streets (scaled clearly up to z18.5)
-            const z = this.vp.zoom;
             ctx.lineCap = "round";
             ctx.lineJoin = "round";
-            const resW = z >= 17 ? 4.4 : z >= 15.5 ? 3.1 : z >= 14.5 ? 2.1 : 1.15;
-            if (z >= 15.5) {
-              ctx.strokeStyle = "rgba(8, 15, 28, 0.72)";
-              ctx.lineWidth = resW + 1.8;
-              for (let i = 0; i < tile.lines.length; i++) {
-                const ln = tile.lines[i];
-                if (ln.kind !== GltLineKind.ResidentialRoad || z < ln.minZoom) continue;
-                if (!ringVisible(ln.ring, lonOff)) continue;
-                this.drawRingPath(ln.ring, w, h, lonOff, false);
+            if (tb.residential.length > 0) {
+              if (z >= 15.5) {
+                ctx.strokeStyle = "rgba(8, 15, 28, 0.72)";
+                ctx.lineWidth = resW + 1.8;
+                for (let i = 0; i < tb.residential.length; i++) {
+                  const ln = tb.residential[i];
+                  if (z < ln.minZoom || !ringVisible(ln.ring, lonOff)) continue;
+                  this.drawRingPath(ln.ring, lonOff, false);
+                  ctx.stroke();
+                }
+              }
+              ctx.strokeStyle = z >= 15.5 ? "rgba(176, 200, 228, 0.68)" : "rgba(148, 175, 208, 0.48)";
+              ctx.lineWidth = resW;
+              for (let i = 0; i < tb.residential.length; i++) {
+                const ln = tb.residential[i];
+                if (z < ln.minZoom || !ringVisible(ln.ring, lonOff)) continue;
+                this.drawRingPath(ln.ring, lonOff, false);
                 ctx.stroke();
               }
-            }
-            ctx.strokeStyle = z >= 15.5 ? "rgba(176, 200, 228, 0.68)" : "rgba(148, 175, 208, 0.48)";
-            ctx.lineWidth = resW;
-            for (let i = 0; i < tile.lines.length; i++) {
-              const ln = tile.lines[i];
-              if (ln.kind !== GltLineKind.ResidentialRoad || z < ln.minZoom) continue;
-              if (!ringVisible(ln.ring, lonOff)) continue;
-              this.drawRingPath(ln.ring, w, h, lonOff, false);
-              ctx.stroke();
             }
             // Secondary & tertiary avenues
-            const secW = z >= 17 ? 5.8 : z >= 15.5 ? 4.0 : z >= 14 ? 2.6 : 1.5;
-            if (z >= 15) {
-              ctx.strokeStyle = "rgba(8, 15, 28, 0.76)";
-              ctx.lineWidth = secW + 2.0;
-              for (let i = 0; i < tile.lines.length; i++) {
-                const ln = tile.lines[i];
-                if (ln.kind !== GltLineKind.SecondaryRoad || z < ln.minZoom) continue;
-                if (!ringVisible(ln.ring, lonOff)) continue;
-                this.drawRingPath(ln.ring, w, h, lonOff, false);
+            if (tb.secondary.length > 0) {
+              if (z >= 15) {
+                ctx.strokeStyle = "rgba(8, 15, 28, 0.76)";
+                ctx.lineWidth = secW + 2.0;
+                for (let i = 0; i < tb.secondary.length; i++) {
+                  const ln = tb.secondary[i];
+                  if (z < ln.minZoom || !ringVisible(ln.ring, lonOff)) continue;
+                  this.drawRingPath(ln.ring, lonOff, false);
+                  ctx.stroke();
+                }
+              }
+              ctx.strokeStyle = "rgba(196, 220, 245, 0.78)";
+              ctx.lineWidth = secW;
+              for (let i = 0; i < tb.secondary.length; i++) {
+                const ln = tb.secondary[i];
+                if (z < ln.minZoom || !ringVisible(ln.ring, lonOff)) continue;
+                this.drawRingPath(ln.ring, lonOff, false);
                 ctx.stroke();
               }
-            }
-            ctx.strokeStyle = "rgba(196, 220, 245, 0.78)";
-            ctx.lineWidth = secW;
-            for (let i = 0; i < tile.lines.length; i++) {
-              const ln = tile.lines[i];
-              if (ln.kind !== GltLineKind.SecondaryRoad || z < ln.minZoom) continue;
-              if (!ringVisible(ln.ring, lonOff)) continue;
-              this.drawRingPath(ln.ring, w, h, lonOff, false);
-              ctx.stroke();
             }
             // Primary arterials
-            const priW = z >= 17 ? 7.0 : z >= 15.5 ? 5.0 : z >= 14 ? 3.3 : 2.1;
-            if (z >= 14.5) {
-              ctx.strokeStyle = "rgba(8, 15, 28, 0.80)";
-              ctx.lineWidth = priW + 2.2;
-              for (let i = 0; i < tile.lines.length; i++) {
-                const ln = tile.lines[i];
-                if (ln.kind !== GltLineKind.PrimaryRoad || z < ln.minZoom) continue;
-                if (!ringVisible(ln.ring, lonOff)) continue;
-                this.drawRingPath(ln.ring, w, h, lonOff, false);
+            if (tb.primary.length > 0) {
+              if (z >= 14.5) {
+                ctx.strokeStyle = "rgba(8, 15, 28, 0.80)";
+                ctx.lineWidth = priW + 2.2;
+                for (let i = 0; i < tb.primary.length; i++) {
+                  const ln = tb.primary[i];
+                  if (z < ln.minZoom || !ringVisible(ln.ring, lonOff)) continue;
+                  this.drawRingPath(ln.ring, lonOff, false);
+                  ctx.stroke();
+                }
+              }
+              ctx.strokeStyle = "rgba(236, 194, 114, 0.88)";
+              ctx.lineWidth = priW;
+              for (let i = 0; i < tb.primary.length; i++) {
+                const ln = tb.primary[i];
+                if (z < ln.minZoom || !ringVisible(ln.ring, lonOff)) continue;
+                this.drawRingPath(ln.ring, lonOff, false);
                 ctx.stroke();
               }
             }
-            ctx.strokeStyle = "rgba(236, 194, 114, 0.88)";
-            ctx.lineWidth = priW;
-            for (let i = 0; i < tile.lines.length; i++) {
-              const ln = tile.lines[i];
-              if (ln.kind !== GltLineKind.PrimaryRoad || z < ln.minZoom) continue;
-              if (!ringVisible(ln.ring, lonOff)) continue;
-              this.drawRingPath(ln.ring, w, h, lonOff, false);
-              ctx.stroke();
-            }
             // Motorways / expressways
-            const mwW = z >= 17 ? 8.2 : z >= 15.5 ? 5.8 : 3.6;
-            for (let i = 0; i < tile.lines.length; i++) {
-              const ln = tile.lines[i];
-              if (ln.kind !== GltLineKind.Motorway || z < ln.minZoom) continue;
-              if (!ringVisible(ln.ring, lonOff)) continue;
-              this.drawRingPath(ln.ring, w, h, lonOff, false);
-              ctx.strokeStyle = "rgba(10, 18, 32, 0.84)";
-              ctx.lineWidth = mwW + 2.4;
-              ctx.stroke();
-              ctx.strokeStyle = "rgba(245, 178, 72, 0.94)";
-              ctx.lineWidth = mwW;
-              ctx.stroke();
+            if (tb.motorway.length > 0) {
+              for (let i = 0; i < tb.motorway.length; i++) {
+                const ln = tb.motorway[i];
+                if (z < ln.minZoom || !ringVisible(ln.ring, lonOff)) continue;
+                this.drawRingPath(ln.ring, lonOff, false);
+                ctx.strokeStyle = "rgba(10, 18, 32, 0.84)";
+                ctx.lineWidth = mwW + 2.4;
+                ctx.stroke();
+                ctx.strokeStyle = "rgba(245, 178, 72, 0.94)";
+                ctx.lineWidth = mwW;
+                ctx.stroke();
+              }
             }
             // Rail & Metro lines
-            ctx.strokeStyle = "rgba(167, 139, 250, 0.68)";
-            ctx.lineWidth = 1.6;
-            ctx.setLineDash([5, 4]);
-            for (let i = 0; i < tile.lines.length; i++) {
-              const ln = tile.lines[i];
-              if ((ln.kind !== GltLineKind.Railroad && ln.kind !== GltLineKind.MetroLine) || this.vp.zoom < ln.minZoom) continue;
-              if (!ringVisible(ln.ring, lonOff)) continue;
-              this.drawRingPath(ln.ring, w, h, lonOff, false);
-              ctx.stroke();
+            if (tb.railOrMetro.length > 0) {
+              ctx.strokeStyle = "rgba(167, 139, 250, 0.68)";
+              ctx.lineWidth = 1.6;
+              ctx.setLineDash([5, 4]);
+              for (let i = 0; i < tb.railOrMetro.length; i++) {
+                const ln = tb.railOrMetro[i];
+                if (z < ln.minZoom || !ringVisible(ln.ring, lonOff)) continue;
+                this.drawRingPath(ln.ring, lonOff, false);
+                ctx.stroke();
+              }
+              ctx.setLineDash([]);
             }
-            ctx.setLineDash([]);
           }
         }
       }
@@ -947,8 +1131,9 @@ export class OfflineVectorMap {
         }
       }
 
-      // 4a-ii-b. Tier C Urban Transit Stations & Street Name Labels (collision-free)
+      // 4a-ii-b. Tier C Urban Transit Stations & Street Name Labels (collision-free across tile boundaries)
       if (tierCTiles.length > 0) {
+        const placedByName = new Map<string, Array<[number, number]>>();
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
         for (const tile of tierCTiles) {
@@ -974,23 +1159,23 @@ export class OfflineVectorMap {
           if (this.vp.zoom >= 13.0) {
             const z = this.vp.zoom;
             const fontPx = z >= 16.5 ? 12.5 : z >= 14.8 ? 11.5 : 10.5;
-            const placedByName = new Map<string, Array<[number, number]>>();
-            const kindPriority: GltLineKind[] = [
-              GltLineKind.Motorway,
-              GltLineKind.PrimaryRoad,
-              GltLineKind.SecondaryRoad,
-              GltLineKind.ResidentialRoad,
+            const tb = getTileBuckets(tile);
+            const hierarchyLists: GlTileLine[][] = [
+              tb.motorway,
+              tb.primary,
+              tb.secondary,
+              ...(z >= 14.0 ? [tb.residential] : []),
             ];
             ctx.font = `600 ${fontPx}px system-ui, -apple-system, sans-serif`;
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
             ctx.lineJoin = "round";
 
-            for (const targetKind of kindPriority) {
-              if (targetKind === GltLineKind.ResidentialRoad && z < 14.0) continue;
-              for (let i = 0; i < tile.lines.length; i++) {
-                const ln = tile.lines[i];
-                if (ln.kind !== targetKind || !ln.name || z < ln.minZoom) continue;
+            for (const list of hierarchyLists) {
+              for (let i = 0; i < list.length; i++) {
+                const ln = list[i];
+                if (!ln.name || z < ln.minZoom) continue;
+                if (!ringVisible(ln.ring, 0)) continue;
                 const c = ln.ring.coords;
                 if (c.length < 4) continue;
 
@@ -1190,8 +1375,14 @@ export class OfflineVectorMap {
       ctx.fill();
     }
 
-    // 6. Layer geometries & zoom-adaptive clusters
-    this.lastItems = aggregateForZoom(this.points, this.vp.zoom);
+    // 6. Layer geometries & zoom-adaptive clusters (memoized across pan/hover at same zoom bucket)
+    const aggZoomBucket =
+      this.vp.zoom < CLUSTER_ZOOM_THRESHOLD ? Math.round(this.vp.zoom * 10) : -1;
+    const nextAggKey = `${this.pointsVersion}:${aggZoomBucket}`;
+    if (nextAggKey !== this.aggCacheKey) {
+      this.lastItems = aggregateForZoom(this.points, this.vp.zoom);
+      this.aggCacheKey = nextAggKey;
+    }
     let clusterCount = 0;
 
     // 6a. Subtle dashed DAG lineage connectors (parent -> child) when features are unclustered
@@ -1368,12 +1559,9 @@ export class OfflineVectorMap {
         ctx.stroke();
       }
 
-      // Corner update-count badge BEFORE click when feature has revisions or DAG follow-ups
+      // Corner update-count badge BEFORE click when feature has revisions or DAG follow-ups (O(1) lookup)
       const revCount = pt.revisions?.length ?? 0;
-      const dagChildCount = this.points.reduce(
-        (acc, other) => (other.pointId !== pt.pointId && other.dagParents.includes(pt.pointId) ? acc + 1 : acc),
-        0
-      );
+      const dagChildCount = this.dagChildCounts.get(pt.pointId) ?? 0;
       const historyCount = revCount + dagChildCount;
       if (historyCount > 0) {
         const bx = mx + 7;
@@ -1559,7 +1747,11 @@ export class OfflineVectorMap {
     // 7b. Mobile touch long-press radial progress ring (120ms..550ms visual affordance)
     this.drawLongPressRing();
 
-    this.callbacks.onViewportChange(this.getViewport(), this.lastItems.length, clusterCount);
+    const vpKey = `${this.vp.centerLat.toFixed(5)}:${this.vp.centerLon.toFixed(5)}:${this.vp.zoom.toFixed(3)}:${this.lastItems.length}:${clusterCount}`;
+    if (vpKey !== this.lastNotifiedVpKey) {
+      this.lastNotifiedVpKey = vpKey;
+      this.callbacks.onViewportChange(this.getViewport(), this.lastItems.length, clusterCount);
+    }
   }
 
   private drawLongPressRing(): void {
@@ -1879,20 +2071,9 @@ export class OfflineVectorMap {
     const metersPerPx =
       (156543.03392 * Math.cos((this.vp.centerLat * Math.PI) / 180)) /
       Math.pow(2, this.vp.zoom);
-    const niceSteps = [
-      2_000_000, 1_000_000, 500_000, 200_000, 100_000, 50_000, 20_000, 10_000,
-      5_000, 2_000, 1_000, 500, 200, 100, 50,
-    ];
     const minBarTarget = isNarrow ? 34 : 55;
     const maxBarTarget = isNarrow ? 80 : 128;
-    let scaleMeters = 100_000;
-    for (const s of niceSteps) {
-      const px = s / metersPerPx;
-      if (px >= minBarTarget && px <= maxBarTarget) {
-        scaleMeters = s;
-        break;
-      }
-    }
+    const scaleMeters = chooseScaleBarMeters(metersPerPx, minBarTarget, maxBarTarget);
     const barPx = Math.max(
       isNarrow ? 32 : 40,
       Math.min(isNarrow ? 82 : 132, scaleMeters / metersPerPx)
@@ -2014,6 +2195,7 @@ export class OfflineVectorMap {
 
   private attachEvents(): void {
     this.canvas.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
       this.dragging = true;
       this.dragMoved = false;
       this.lastMouseX = e.clientX;
@@ -2022,9 +2204,14 @@ export class OfflineVectorMap {
 
     this.canvas.addEventListener("mousemove", (e) => {
       const rect = this.canvas.getBoundingClientRect();
-      this.hoverCoord = this.unproject(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
-      if (!this.dragging) {
-        this.render();
+      const [w, h] = this.getLogicalSize();
+      this.hoverCoord = this.unproject(e.clientX - rect.left, e.clientY - rect.top, w, h);
+      if (!this.dragging && this.hoverRenderTimer === null) {
+        // Coalesce hover HUD redraws (~8 Hz) instead of re-rendering the full vector map at 120 Hz!
+        this.hoverRenderTimer = window.setTimeout(() => {
+          this.hoverRenderTimer = null;
+          if (!this.dragging) this.render();
+        }, 120);
       }
     });
 
@@ -2077,7 +2264,10 @@ export class OfflineVectorMap {
 
     this.canvas.addEventListener("click", (e) => {
       if (this.dragMoved) return;
+      // Ignore synthetic click emitted by mobile browsers right after touchend!
+      if (performance.now() - this.lastTouchEndTs < 500) return;
       const rect = this.canvas.getBoundingClientRect();
+      const [w, h] = this.getLogicalSize();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
 
@@ -2089,7 +2279,7 @@ export class OfflineVectorMap {
       }
 
       for (const item of this.lastItems) {
-        const [ix, iy] = this.project(item.centroid.lon, item.centroid.lat, rect.width, rect.height);
+        const [ix, iy] = this.project(item.centroid.lon, item.centroid.lat, w, h);
         const dist = Math.hypot(x - ix, y - iy);
         if (item.kind === "cluster" && dist <= 24) {
           this.setViewport({
@@ -2110,14 +2300,8 @@ export class OfflineVectorMap {
       if (this.callbacks.onSelectOverlayPoint && this.extraLayerOverlays.length > 0) {
         for (const ov of this.extraLayerOverlays) {
           for (const pt of ov.points) {
-            const c =
-              pt.geometry.kind === "Point"
-                ? pt.geometry.coord
-                : pt.geometry.kind === "LineString"
-                  ? pt.geometry.vertices[0]
-                  : pt.geometry.outer[0];
-            if (!c) continue;
-            const [ox, oy] = this.project(c.lon, c.lat, rect.width, rect.height);
+            const c = geometryCentroid(pt.geometry);
+            const [ox, oy] = this.project(c.lon, c.lat, w, h);
             if (Math.hypot(x - ox, y - oy) <= 16) {
               this.callbacks.onSelectOverlayPoint(ov.layerId, pt);
               return;
@@ -2126,7 +2310,7 @@ export class OfflineVectorMap {
         }
       }
 
-      const coord = this.unproject(x, y, rect.width, rect.height);
+      const coord = this.unproject(x, y, w, h);
       this.callbacks.onMapClickCoord(coord);
     });
 
@@ -2135,9 +2319,10 @@ export class OfflineVectorMap {
       if (!this.callbacks.onMapContextMenu) return;
       e.preventDefault();
       const rect = this.canvas.getBoundingClientRect();
+      const [w, h] = this.getLogicalSize();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
-      const coord = this.unproject(x, y, rect.width, rect.height);
+      const coord = this.unproject(x, y, w, h);
       this.callbacks.onMapContextMenu(coord, e.clientX, e.clientY);
     });
 
@@ -2205,11 +2390,12 @@ export class OfflineVectorMap {
                 this.dragging = false;
                 this.render();
                 const latestRect = this.canvas.getBoundingClientRect();
+                const [lw, lh] = this.getLogicalSize();
                 const coord = this.unproject(
                   startClientX - latestRect.left,
                   startClientY - latestRect.top,
-                  latestRect.width,
-                  latestRect.height
+                  lw,
+                  lh
                 );
                 this.callbacks.onMapContextMenu?.(coord, startClientX, startClientY);
               }
@@ -2283,6 +2469,7 @@ export class OfflineVectorMap {
       (e) => {
         clearLongPress();
         if (e.touches.length === 0) {
+          this.lastTouchEndTs = performance.now();
           this.dragging = false;
           this.pinchDist = 0;
           if (this.longPressFired) {
@@ -2292,6 +2479,7 @@ export class OfflineVectorMap {
           if (!this.touchMoved && e.changedTouches.length === 1) {
             const t = e.changedTouches[0];
             const rect = this.canvas.getBoundingClientRect();
+            const [w, h] = this.getLogicalSize();
             const x = t.clientX - rect.left;
             const y = t.clientY - rect.top;
             const hitHub = this.hitTestLayerHub(x, y, 8);
@@ -2300,7 +2488,7 @@ export class OfflineVectorMap {
               return;
             }
             for (const item of this.lastItems) {
-              const [ix, iy] = this.project(item.centroid.lon, item.centroid.lat, rect.width, rect.height);
+              const [ix, iy] = this.project(item.centroid.lon, item.centroid.lat, w, h);
               const dist = Math.hypot(x - ix, y - iy);
               if (item.kind === "cluster" && dist <= 30) {
                 this.setViewport({
@@ -2320,14 +2508,8 @@ export class OfflineVectorMap {
             if (this.callbacks.onSelectOverlayPoint && this.extraLayerOverlays.length > 0) {
               for (const ov of this.extraLayerOverlays) {
                 for (const pt of ov.points) {
-                  const c =
-                    pt.geometry.kind === "Point"
-                      ? pt.geometry.coord
-                      : pt.geometry.kind === "LineString"
-                        ? pt.geometry.vertices[0]
-                        : pt.geometry.outer[0];
-                  if (!c) continue;
-                  const [ox, oy] = this.project(c.lon, c.lat, rect.width, rect.height);
+                  const c = geometryCentroid(pt.geometry);
+                  const [ox, oy] = this.project(c.lon, c.lat, w, h);
                   if (Math.hypot(x - ox, y - oy) <= 24) {
                     this.callbacks.onSelectOverlayPoint(ov.layerId, pt);
                     return;
@@ -2335,7 +2517,7 @@ export class OfflineVectorMap {
                 }
               }
             }
-            this.callbacks.onMapClickCoord(this.unproject(x, y, rect.width, rect.height));
+            this.callbacks.onMapClickCoord(this.unproject(x, y, w, h));
           }
         }
       },

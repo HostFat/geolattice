@@ -85,15 +85,23 @@ export class GeoLatticeWasm {
   private rpc<T>(payload: Record<string, unknown>): T {
     const reqBytes = this.enc.encode(JSON.stringify(payload));
     const inPtr = this.exports.gl_alloc(reqBytes.length);
-    new Uint8Array(this.exports.memory.buffer, inPtr, reqBytes.length).set(reqBytes);
-    const packed = this.exports.gl_rpc(inPtr, reqBytes.length);
-    this.exports.gl_dealloc(inPtr, reqBytes.length);
+    let packed = 0n;
+    try {
+      new Uint8Array(this.exports.memory.buffer, inPtr, reqBytes.length).set(reqBytes);
+      packed = this.exports.gl_rpc(inPtr, reqBytes.length);
+    } finally {
+      this.exports.gl_dealloc(inPtr, reqBytes.length);
+    }
 
     const outPtr = Number((packed >> 32n) & 0xffffffffn);
     const outLen = Number(packed & 0xffffffffn);
-    const outSlice = new Uint8Array(this.exports.memory.buffer, outPtr, outLen);
-    const jsonStr = this.dec.decode(outSlice);
-    this.exports.gl_dealloc(outPtr, outLen);
+    let jsonStr = "";
+    try {
+      const outSlice = new Uint8Array(this.exports.memory.buffer, outPtr, outLen);
+      jsonStr = this.dec.decode(outSlice);
+    } finally {
+      this.exports.gl_dealloc(outPtr, outLen);
+    }
 
     const parsed = JSON.parse(jsonStr) as
       | { status: "ok"; result: T }
@@ -333,13 +341,11 @@ export class GeoLatticeWasm {
     cmdOp:
       | "create_key"
       | "import_key"
-      | "get_public_key"
       | "list_keys"
       | "sign_payload"
       | "put_app_state"
       | "get_app_state"
-      | "export_key_seed"
-      | "create_pq_key";
+      | "export_key_seed";
     alias?: string;
     seedHex?: string;
     payloadHex?: string;
@@ -647,6 +653,7 @@ export class GeoLatticeWasm {
     anchor0Hex: string;
     anchor1Hex: string;
     sigHex: string;
+    successionSnapshotCborHex?: string;
   }): { canary_id_hex: string; state_hex: string } {
     return this.rpc({
       op: "finalize_layer_canary_update",
@@ -658,6 +665,7 @@ export class GeoLatticeWasm {
       anchor0_hex: input.anchor0Hex,
       anchor1_hex: input.anchor1Hex,
       sig_hex: input.sigHex,
+      succession_snapshot_cbor_hex: input.successionSnapshotCborHex ?? null,
     });
   }
 
@@ -755,6 +763,7 @@ export class GeoLatticeWasm {
     retirement_reason?: string | null;
     data_hex?: string | null;
     size_bytes: number;
+    blake3_hex?: string | null;
   } {
     return this.rpc({ op: "decode_media_chunk_state", state_hex: stateHex });
   }
@@ -794,7 +803,8 @@ export class GeoLatticeWasm {
   }
 
   deriveMediaChunkContract(input: {
-    mediaChunkWasmHex: string;
+    mediaChunkWasmHex?: string;
+    codeHashHex?: string;
     blobHashHex: string;
     layerIdHex: string;
     layerOwnerPkHex: string;
@@ -802,7 +812,8 @@ export class GeoLatticeWasm {
   }): { contract_id: string; contract_key_hex: string; params_hex: string } {
     return this.rpc({
       op: "derive_media_chunk_contract",
-      media_chunk_wasm_hex: input.mediaChunkWasmHex,
+      media_chunk_wasm_hex: input.mediaChunkWasmHex ?? "",
+      code_hash_hex: input.codeHashHex ?? null,
       blob_hash_hex: input.blobHashHex,
       layer_id_hex: input.layerIdHex,
       layer_owner_pk_hex: input.layerOwnerPkHex,
@@ -811,7 +822,8 @@ export class GeoLatticeWasm {
   }
 
   deriveSpatialBucketContract(input: {
-    spatialBucketWasmHex: string;
+    spatialBucketWasmHex?: string;
+    codeHashHex?: string;
     layerIdHex: string;
     h3CellU64: string;
     epoch?: number;
@@ -820,7 +832,8 @@ export class GeoLatticeWasm {
   }): { contract_id: string; contract_key_hex: string; params_hex: string } {
     return this.rpc({
       op: "derive_spatial_bucket_contract",
-      spatial_bucket_wasm_hex: input.spatialBucketWasmHex,
+      spatial_bucket_wasm_hex: input.spatialBucketWasmHex ?? "",
+      code_hash_hex: input.codeHashHex ?? null,
       layer_id_hex: input.layerIdHex,
       h3_cell_u64: input.h3CellU64,
       epoch: input.epoch ?? 0,
@@ -830,12 +843,14 @@ export class GeoLatticeWasm {
   }
 
   deriveShardManifestContract(input: {
-    shardManifestWasmHex: string;
+    shardManifestWasmHex?: string;
+    codeHashHex?: string;
     layerIdHex: string;
   }): { contract_id: string; contract_key_hex: string; params_hex: string } {
     return this.rpc({
       op: "derive_shard_manifest_contract",
-      shard_manifest_wasm_hex: input.shardManifestWasmHex,
+      shard_manifest_wasm_hex: input.shardManifestWasmHex ?? "",
+      code_hash_hex: input.codeHashHex ?? null,
       layer_id_hex: input.layerIdHex,
     });
   }
@@ -992,7 +1007,8 @@ export class GeoLatticeWasm {
 
   decodeLdiAnnounceState(
     stateHex: string,
-    layerWasmHex?: string
+    layerWasmHex?: string,
+    layerCodeHashHex?: string
   ): {
     entries: Array<{
       layer_id_hex: string;
@@ -1022,6 +1038,7 @@ export class GeoLatticeWasm {
       op: "decode_ldi_announce_state",
       state_hex: stateHex,
       layer_wasm_hex: layerWasmHex ?? null,
+      layer_code_hash_hex: layerCodeHashHex ?? null,
     });
   }
 
@@ -1050,12 +1067,14 @@ export class GeoLatticeWasm {
   }
 
   derivePowSignalContract(input: {
-    powSignalWasmHex: string;
+    powSignalWasmHex?: string;
+    codeHashHex?: string;
     epoch72h: number;
   }): { contract_id: string; contract_key_hex: string; params_hex: string } {
     return this.rpc({
       op: "derive_pow_signal_contract",
-      pow_signal_wasm_hex: input.powSignalWasmHex,
+      pow_signal_wasm_hex: input.powSignalWasmHex ?? "",
+      code_hash_hex: input.codeHashHex ?? null,
       epoch_72h: input.epoch72h,
     });
   }
@@ -1181,13 +1200,15 @@ export class GeoLatticeWasm {
   }
 
   deriveModFilterContract(input: {
-    modFilterWasmHex: string;
+    modFilterWasmHex?: string;
+    codeHashHex?: string;
     layerIdHex: string;
     authorityPkHex: string;
   }): { contract_id: string; contract_key_hex: string; params_hex: string } {
     return this.rpc({
       op: "derive_mod_filter_contract",
-      mod_filter_wasm_hex: input.modFilterWasmHex,
+      mod_filter_wasm_hex: input.modFilterWasmHex ?? "",
+      code_hash_hex: input.codeHashHex ?? null,
       layer_id_hex: input.layerIdHex,
       authority_pk_hex: input.authorityPkHex,
     });
@@ -1256,6 +1277,7 @@ export class GeoLatticeWasm {
     minFloorQ8: number;
     ownerPkHex: string;
     sigHex: string;
+    successionSnapshotCborHex?: string;
   }): { epoch_id_hex: string; state_hex: string } {
     return this.rpc({
       op: "finalize_layer_raid_update",
@@ -1266,6 +1288,7 @@ export class GeoLatticeWasm {
       min_floor_q8: input.minFloorQ8,
       owner_pk_hex: input.ownerPkHex,
       sig_hex: input.sigHex,
+      succession_snapshot_cbor_hex: input.successionSnapshotCborHex ?? null,
     });
   }
 
@@ -1291,6 +1314,7 @@ export class GeoLatticeWasm {
     presidioEpoch: number;
     signerPkHex: string;
     sigHex: string;
+    successionSnapshotCborHex?: string;
   }): { advance_id_hex: string; state_hex: string } {
     return this.rpc({
       op: "finalize_layer_presidio_advance",
@@ -1298,6 +1322,7 @@ export class GeoLatticeWasm {
       presidio_epoch: input.presidioEpoch,
       signer_pk_hex: input.signerPkHex,
       sig_hex: input.sigHex,
+      succession_snapshot_cbor_hex: input.successionSnapshotCborHex ?? null,
     });
   }
 
@@ -1340,12 +1365,14 @@ export class GeoLatticeWasm {
   }
 
   deriveSignalContract(input: {
-    signalWasmHex: string;
+    signalWasmHex?: string;
+    codeHashHex?: string;
     layerIdHex: string;
   }): { contract_id: string; contract_key_hex: string; params_hex: string } {
     return this.rpc({
       op: "derive_signal_contract",
-      signal_wasm_hex: input.signalWasmHex,
+      signal_wasm_hex: input.signalWasmHex ?? "",
+      code_hash_hex: input.codeHashHex ?? null,
       layer_id_hex: input.layerIdHex,
     });
   }
@@ -1447,6 +1474,7 @@ export class GeoLatticeWasm {
     modPkHex: string;
     delegatedSeq: number;
     sigHex: string;
+    successionSnapshotCborHex?: string;
   }): { delegation_id_hex: string; delegation_cbor_hex: string; state_hex: string } {
     return this.rpc({
       op: "finalize_layer_safety_mod_delegation",
@@ -1455,6 +1483,7 @@ export class GeoLatticeWasm {
       mod_pk_hex: input.modPkHex,
       delegated_seq: input.delegatedSeq,
       sig_hex: input.sigHex,
+      succession_snapshot_cbor_hex: input.successionSnapshotCborHex ?? null,
     });
   }
 
@@ -1476,6 +1505,7 @@ export class GeoLatticeWasm {
     targetDelegationIdHex: string;
     ownerPkHex: string;
     sigHex: string;
+    successionSnapshotCborHex?: string;
   }): { revocation_id_hex: string; state_hex: string } {
     return this.rpc({
       op: "finalize_layer_safety_mod_revocation",
@@ -1483,13 +1513,15 @@ export class GeoLatticeWasm {
       target_delegation_id_hex: input.targetDelegationIdHex,
       owner_pk_hex: input.ownerPkHex,
       sig_hex: input.sigHex,
+      succession_snapshot_cbor_hex: input.successionSnapshotCborHex ?? null,
     });
   }
 
   // --- Live ForkNotice (JoinContract) ---
 
   deriveJoinContract(input: {
-    joinWasmHex: string;
+    joinWasmHex?: string;
+    codeHashHex?: string;
     parentLayerIdHex: string;
   }): {
     contract_id: string;
@@ -1501,7 +1533,8 @@ export class GeoLatticeWasm {
   } {
     return this.rpc({
       op: "derive_join_contract",
-      join_wasm_hex: input.joinWasmHex,
+      join_wasm_hex: input.joinWasmHex ?? "",
+      code_hash_hex: input.codeHashHex ?? null,
       parent_layer_id_hex: input.parentLayerIdHex,
     });
   }
@@ -1560,7 +1593,8 @@ export class GeoLatticeWasm {
 
   decodeJoinState(
     stateHex: string,
-    layerWasmHex?: string
+    layerWasmHex?: string,
+    layerCodeHashHex?: string
   ): {
     fork_notices: Array<{
       notice_id_hex: string;
@@ -1585,6 +1619,7 @@ export class GeoLatticeWasm {
       op: "decode_join_state",
       state_hex: stateHex,
       layer_wasm_hex: layerWasmHex ?? null,
+      layer_code_hash_hex: layerCodeHashHex ?? null,
     });
   }
 
@@ -1668,26 +1703,6 @@ export class GeoLatticeWasm {
       declared_day: input.declaredDay,
       pow_nonce: input.powNonce,
       sig_hex: input.sigHex,
-    });
-  }
-
-  finalizeLayerSuccessionUpdate(input: {
-    snapshotCborHex: string;
-    minPointPowQ8: number;
-    qSuccessionMin: number;
-  }): {
-    claim_id_hex: string;
-    candidate_pk_hex: string;
-    depth: number;
-    ack_count: number;
-    total_weight: number;
-    state_hex: string;
-  } {
-    return this.rpc({
-      op: "finalize_layer_succession_update",
-      snapshot_cbor_hex: input.snapshotCborHex,
-      min_point_pow_q8: input.minPointPowQ8,
-      q_succession_min: input.qSuccessionMin,
     });
   }
 
@@ -1999,7 +2014,8 @@ export class GeoLatticeWasm {
   }
 
   deriveTileIndexContract(input: {
-    tileIndexWasmHex: string;
+    tileIndexWasmHex?: string;
+    codeHashHex?: string;
     layerIdHex: string;
     h3CellU64: string;
     epoch: number;
@@ -2007,7 +2023,8 @@ export class GeoLatticeWasm {
   }): { contract_id: string; contract_key_hex: string } {
     return this.rpc({
       op: "derive_tile_index_contract",
-      tile_index_wasm_hex: input.tileIndexWasmHex,
+      tile_index_wasm_hex: input.tileIndexWasmHex ?? "",
+      code_hash_hex: input.codeHashHex ?? null,
       layer_id_hex: input.layerIdHex,
       h3_cell_u64: input.h3CellU64,
       epoch: input.epoch,
@@ -2016,7 +2033,8 @@ export class GeoLatticeWasm {
   }
 
   derivePointHeavyContract(input: {
-    pointHeavyWasmHex: string;
+    pointHeavyWasmHex?: string;
+    codeHashHex?: string;
     layerIdHex: string;
     pointIdHex: string;
     layerOwnerPkHex: string;
@@ -2025,7 +2043,8 @@ export class GeoLatticeWasm {
   }): { contract_id: string; contract_key_hex: string } {
     return this.rpc({
       op: "derive_point_heavy_contract",
-      point_heavy_wasm_hex: input.pointHeavyWasmHex,
+      point_heavy_wasm_hex: input.pointHeavyWasmHex ?? "",
+      code_hash_hex: input.codeHashHex ?? null,
       layer_id_hex: input.layerIdHex,
       point_id_hex: input.pointIdHex,
       layer_owner_pk_hex: input.layerOwnerPkHex,
@@ -2177,12 +2196,14 @@ export class GeoLatticeWasm {
   }
 
   deriveMediaManifestContract(input: {
-    mediaManifestWasmHex: string;
+    mediaManifestWasmHex?: string;
+    codeHashHex?: string;
     blobHashHex: string;
   }): { contract_id: string; contract_key_hex: string } {
     return this.rpc({
       op: "derive_media_manifest_contract",
-      media_manifest_wasm_hex: input.mediaManifestWasmHex,
+      media_manifest_wasm_hex: input.mediaManifestWasmHex ?? "",
+      code_hash_hex: input.codeHashHex ?? null,
       blob_hash_hex: input.blobHashHex,
     });
   }

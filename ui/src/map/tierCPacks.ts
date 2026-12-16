@@ -20,6 +20,7 @@ import {
   GltPoiKind,
   GltPolyKind,
   GlVectorTile,
+  maybeGunzip,
 } from "./glmapLoader";
 
 export const TIER_C_MIN_ZOOM = 11.0;
@@ -156,7 +157,13 @@ class BinWriter {
       return;
     }
     const raw = this.enc.encode(s);
-    const clamped = raw.length > 250 ? raw.subarray(0, 250) : raw;
+    let end = raw.length;
+    if (end > 250) {
+      end = 250;
+      // Avoid slicing in the middle of a multi-byte UTF-8 sequence
+      while (end > 0 && (raw[end] & 0xc0) === 0x80) end--;
+    }
+    const clamped = end < raw.length ? raw.subarray(0, end) : raw;
     this.ensure(1 + clamped.length);
     this.buf[this.len++] = clamped.length;
     this.buf.set(clamped, this.len);
@@ -194,27 +201,13 @@ async function maybeGzip(bytes: Uint8Array): Promise<Uint8Array> {
     const writer = cs.writable.getWriter();
     const copy = new Uint8Array(bytes.byteLength);
     copy.set(bytes);
-    void writer.write(copy).then(() => writer.close());
+    void writer.write(copy).then(() => writer.close()).catch(() => {});
     const ab = await new Response(cs.readable).arrayBuffer();
     const out = new Uint8Array(ab);
     return out.length < bytes.length ? out : bytes;
   } catch {
     return bytes;
   }
-}
-
-async function maybeGunzipBytes(bytes: Uint8Array): Promise<Uint8Array> {
-  if (bytes.length < 2 || bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes;
-  if (typeof DecompressionStream === "undefined") {
-    throw new Error("DecompressionStream('gzip') is unavailable in this runtime");
-  }
-  const ds = new DecompressionStream("gzip");
-  const writer = ds.writable.getWriter();
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  void writer.write(copy).then(() => writer.close());
-  const ab = await new Response(ds.readable).arrayBuffer();
-  return new Uint8Array(ab);
 }
 
 /** Encode a `GlVectorTile` into spec-identical `GLT2` binary bytes (optionally gzip-compressed). */
@@ -424,26 +417,38 @@ async function buildAutoTiledPack(
     const payloads = new Map<string, Uint8Array>();
     let oversized = false;
 
+    // Single O(N) partition pass per grid size using half-open floor buckets (zero boundary duplication)
+    const bucketCount = g * g;
+    const polyBuckets: GlTilePoly[][] = Array.from({ length: bucketCount }, () => []);
+    const lineBuckets: GlTileLine[][] = Array.from({ length: bucketCount }, () => []);
+    const poiBuckets: GlTilePoi[][] = Array.from({ length: bucketCount }, () => []);
+    const cellIndex = (lon: number, lat: number): number => {
+      const gx = Math.min(g - 1, Math.max(0, Math.floor((lon - minLon) / stepLon)));
+      const gy = Math.min(g - 1, Math.max(0, Math.floor((lat - minLat) / stepLat)));
+      return gx * g + gy;
+    };
+    for (const p of polys) {
+      polyBuckets[cellIndex((p.ring.minLon + p.ring.maxLon) / 2, (p.ring.minLat + p.ring.maxLat) / 2)].push(p);
+    }
+    for (const l of lines) {
+      lineBuckets[cellIndex((l.ring.minLon + l.ring.maxLon) / 2, (l.ring.minLat + l.ring.maxLat) / 2)].push(l);
+    }
+    for (const pt of pois) {
+      poiBuckets[cellIndex(pt.lon, pt.lat)].push(pt);
+    }
+
     for (let gx = 0; gx < g && !oversized; gx++) {
       for (let gy = 0; gy < g && !oversized; gy++) {
+        const bIdx = gx * g + gy;
+        const cellPolys = polyBuckets[bIdx];
+        const cellLines = lineBuckets[bIdx];
+        const cellPois = poiBuckets[bIdx];
+        if (cellPolys.length === 0 && cellLines.length === 0 && cellPois.length === 0) continue;
+
         const cMinLon = minLon + gx * stepLon;
         const cMaxLon = gx === g - 1 ? maxLon : minLon + (gx + 1) * stepLon;
         const cMinLat = minLat + gy * stepLat;
         const cMaxLat = gy === g - 1 ? maxLat : minLat + (gy + 1) * stepLat;
-        const cellPolys = polys.filter((p) => {
-          const cx = (p.ring.minLon + p.ring.maxLon) / 2;
-          const cy = (p.ring.minLat + p.ring.maxLat) / 2;
-          return cx >= cMinLon && cx <= cMaxLon && cy >= cMinLat && cy <= cMaxLat;
-        });
-        const cellLines = lines.filter((l) => {
-          const cx = (l.ring.minLon + l.ring.maxLon) / 2;
-          const cy = (l.ring.minLat + l.ring.maxLat) / 2;
-          return cx >= cMinLon && cx <= cMaxLon && cy >= cMinLat && cy <= cMaxLat;
-        });
-        const cellPois = pois.filter(
-          (pt) => pt.lon >= cMinLon && pt.lon <= cMaxLon && pt.lat >= cMinLat && pt.lat <= cMaxLat
-        );
-        if (cellPolys.length === 0 && cellLines.length === 0 && cellPois.length === 0) continue;
 
         let tMinLon = cMinLon;
         let tMinLat = cMinLat;
@@ -656,20 +661,8 @@ export async function exportGlPackFile(
 }
 
 // ============================================================================
-// Direct 1-Click Overpass `[out:xml]` Download Link & Pure OSM XML Parser
+// Overpass Turbo Pre-Filled URL & Pure OSM XML Parser
 // ============================================================================
-
-export interface TierCOverpassMirror {
-  id: string;
-  label: string;
-  host: string;
-  path: string;
-}
-
-export const TIER_C_OVERPASS_MIRRORS: readonly TierCOverpassMirror[] = [
-  { id: "private-coffee", label: "overpass.private.coffee (Global)", host: "overpass.private.coffee", path: "/api/interpreter" },
-  { id: "dresel-eu", label: "ovp.dresel.systems (Europe only)", host: "ovp.dresel.systems", path: "/api/interpreter" },
-];
 
 function computeOverpassBbox(lat: number, lon: number, radiusKm: number): {
   south: number;
@@ -773,25 +766,6 @@ export function buildOverpassTurboUrl(opts: {
   return { url, bbox };
 }
 
-/**
- * Secondary direct Overpass `[out:xml]` download URL for mirrors that accept Referer-less requests
- * (`overpass.private.coffee` global when online, or `ovp.dresel.systems` for Europe).
- */
-export function buildDirectOverpassXmlUrl(opts: {
-  lat: number;
-  lon: number;
-  radiusKm: number;
-  mirrorId?: string;
-}): { url: string; mirror: TierCOverpassMirror; bbox: { south: number; west: number; north: number; east: number } } {
-  const bbox = computeOverpassBbox(opts.lat, opts.lon, opts.radiusKm);
-  const query = buildOverpassQueryBody(bbox, "xml", opts.radiusKm);
-  const mirror =
-    TIER_C_OVERPASS_MIRRORS.find((m) => m.id === opts.mirrorId) ?? TIER_C_OVERPASS_MIRRORS[0];
-  const proto = ["ht", "tps://"].join("");
-  const url = `${proto}${mirror.host}${mirror.path}?data=${encodeURIComponent(query)}`;
-  return { url, mirror, bbox };
-}
-
 function decodeXmlEntities(s: string): string {
   if (!s.includes("&")) return s;
   return s
@@ -839,8 +813,8 @@ export async function convertOsmXmlToGlPack(
   const lines: GlTileLine[] = [];
   const pois: GlTilePoi[] = [];
 
-  // Single linear pass over OSM XML tags (low memory even on 10+ MB mobile downloads!)
-  const tagRe = /<(\/?)(node|way|nd|tag)\b([^>]*?)(\/?)>/g;
+  // Single linear pass over OSM XML tags (handles `>` inside quoted attribute values cleanly!)
+  const tagRe = /<(\/?)(node|way|nd|tag)\b((?:"[^"]*"|'[^']*'|[^>"'])*)(\/?)>/g;
   let inNode: { id: number; lat: number; lon: number; tags: Record<string, string | undefined> } | null = null;
   let inWay: { pairs: Array<[number, number]>; refs: number[]; tags: Record<string, string | undefined> } | null = null;
 
@@ -938,6 +912,35 @@ const GENERIC_DOWNLOAD_NAME_RE =
  * - OpenStreetMap Overpass API JSON (`{ elements: [...] }`)
  * - GeoJSON (`{ type: "FeatureCollection", features: [...] }`)
  */
+function isValidGeoBounds(minLon: number, minLat: number, maxLon: number, maxLat: number): boolean {
+  return (
+    Number.isFinite(minLon) &&
+    Number.isFinite(minLat) &&
+    Number.isFinite(maxLon) &&
+    Number.isFinite(maxLat) &&
+    minLon >= -180 &&
+    maxLon <= 180 &&
+    minLat >= -90 &&
+    maxLat <= 90 &&
+    minLon <= maxLon &&
+    minLat <= maxLat
+  );
+}
+
+function validateTierCManifest(m: TierCPackManifest): void {
+  if (m.format !== "GLPACK1" || !Array.isArray(m.tiles) || m.tiles.length === 0) {
+    throw new Error("Invalid GLPACK1 manifest payload");
+  }
+  if (!isValidGeoBounds(m.minLon, m.minLat, m.maxLon, m.maxLat)) {
+    throw new Error("Invalid GLPACK1 manifest geographic bounds");
+  }
+  for (const t of m.tiles) {
+    if (!t.id || !isValidGeoBounds(t.minLon, t.minLat, t.maxLon, t.maxLat)) {
+      throw new Error(`Invalid GLPACK1 tile bounds for tile "${t.id || "unknown"}"`);
+    }
+  }
+}
+
 export async function parseTierCImportFile(
   fileBytes: Uint8Array,
   fileName: string,
@@ -947,7 +950,7 @@ export async function parseTierCImportFile(
   payloads: Map<string, Uint8Array>;
   inputKind: "glpack" | "osm-json" | "geojson" | "osm-xml";
 }> {
-  const unzipped = await maybeGunzipBytes(fileBytes);
+  const unzipped = await maybeGunzip(fileBytes);
   const text = new TextDecoder().decode(unzipped);
   const trimmed = text.trimStart();
   const isGenericFileName = GENERIC_DOWNLOAD_NAME_RE.test(fileName.trim());
@@ -1006,6 +1009,7 @@ export async function parseTierCImportFile(
         contractId: typeof t.contractId === "string" ? t.contractId : undefined,
       })),
     };
+    validateTierCManifest(manifest);
     const rawPayloads = (parsed.tilePayloads ?? {}) as Record<string, string>;
     const payloads = new Map<string, Uint8Array>();
     for (const t of manifest.tiles) {
@@ -1048,13 +1052,15 @@ export async function parseTierCImportFile(
 const IDB_NAME = "geolattice-tierc-v1";
 const IDB_STORE_PACKS = "packs";
 const IDB_STORE_TILES = "tiles";
+let tierCDbPromise: Promise<IDBDatabase | null> | null = null;
 
 function openTierCDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === "undefined") return Promise.resolve(null);
   if (typeof window !== "undefined" && window.origin === "null") {
     return Promise.resolve(null);
   }
-  return new Promise((resolve) => {
+  if (tierCDbPromise) return tierCDbPromise;
+  tierCDbPromise = new Promise((resolve) => {
     try {
       const req = indexedDB.open(IDB_NAME, 1);
       req.onupgradeneeded = () => {
@@ -1066,12 +1072,27 @@ function openTierCDb(): Promise<IDBDatabase | null> {
           db.createObjectStore(IDB_STORE_TILES);
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onclose = () => {
+          tierCDbPromise = null;
+        };
+        db.onversionchange = () => {
+          db.close();
+          tierCDbPromise = null;
+        };
+        resolve(db);
+      };
+      req.onerror = () => {
+        tierCDbPromise = null;
+        resolve(null);
+      };
     } catch {
+      tierCDbPromise = null;
       resolve(null);
     }
   });
+  return tierCDbPromise;
 }
 
 async function idbGetAllPacks(): Promise<TierCPackRecord[]> {
@@ -1178,6 +1199,7 @@ export class TierCPackManager {
   private readonly restoringIds = new Set<string>();
   private readonly failedRestoreIds = new Map<string, string>();
   private readonly decodedTiles = new Map<string, GlVectorTile>();
+  private readonly MAX_DECODED_TILES = 48;
   private readonly memRawTiles = new Map<string, Uint8Array>();
   private readonly loadingTiles = new Set<string>();
   private readonly failedUntil = new Map<string, number>();
@@ -1431,6 +1453,11 @@ export class TierCPackManager {
     this.packs.set(manifest.id, rec);
     this.clearPendingFor(manifest.id, opts?.manifestContractId);
     await idbPutPack(rec, payloads);
+    if (await this.isIndexedDbAvailable()) {
+      for (const tid of payloads.keys()) {
+        this.memRawTiles.delete(tid);
+      }
+    }
     this.onUpdate();
     return rec;
   }
@@ -1553,11 +1580,9 @@ export class TierCPackManager {
     if (!raw || raw.length === 0) {
       throw new Error(`Tier C pack manifest ${cid.slice(0, 12)}… not found on Freenet`);
     }
-    const unzipped = await maybeGunzipBytes(raw);
+    const unzipped = await maybeGunzip(raw);
     const parsed = JSON.parse(new TextDecoder().decode(unzipped)) as TierCPackManifest;
-    if (parsed.format !== "GLPACK1" || !Array.isArray(parsed.tiles) || parsed.tiles.length === 0) {
-      throw new Error("Invalid GLPACK1 manifest payload");
-    }
+    validateTierCManifest(parsed);
     const rec = await this.addLocalPack(parsed, new Map(), {
       manifestContractId: cid,
       manifestBlake3Hex: expectedBlake3Hex,
@@ -1588,6 +1613,9 @@ export class TierCPackManager {
         if (t.maxLat < minLat || t.minLat > maxLat || t.maxLon < minLon || t.minLon > maxLon) continue;
         const decoded = this.decodedTiles.get(t.id);
         if (decoded) {
+          // Touch LRU order
+          this.decodedTiles.delete(t.id);
+          this.decodedTiles.set(t.id, decoded);
           ready.push(decoded);
           continue;
         }
@@ -1595,20 +1623,35 @@ export class TierCPackManager {
         if ((this.failedUntil.get(t.id) ?? 0) > now) continue;
 
         this.loadingTiles.add(t.id);
-        void this.loadSingleTileAsync(t);
+        void this.loadSingleTileAsync(rec.manifest.id, t);
       }
     }
     return ready;
   }
 
-  private async loadSingleTileAsync(t: TierCPackTileRef): Promise<void> {
+  private setDecodedTileLru(tileId: string, tile: GlVectorTile): void {
+    this.decodedTiles.delete(tileId);
+    this.decodedTiles.set(tileId, tile);
+    while (this.decodedTiles.size > this.MAX_DECODED_TILES) {
+      const oldest = this.decodedTiles.keys().next().value;
+      if (oldest === undefined) break;
+      this.decodedTiles.delete(oldest);
+    }
+  }
+
+  private async loadSingleTileAsync(packId: string, t: TierCPackTileRef): Promise<void> {
     try {
       let raw = this.memRawTiles.get(t.id) ?? (await idbGetTile(t.id));
+      if (!this.packs.has(packId)) return;
       if (!raw && t.contractId && this.fetcher) {
         raw = await this.fetcher(t.blake3Hex ?? null, t.contractId);
+        if (!this.packs.has(packId)) return;
         if (raw) {
-          this.memRawTiles.set(t.id, raw);
-          await idbPutTile(t.id, raw);
+          if (await this.isIndexedDbAvailable()) {
+            await idbPutTile(t.id, raw);
+          } else {
+            this.memRawTiles.set(t.id, raw);
+          }
         }
       }
       if (!raw) {
@@ -1616,7 +1659,8 @@ export class TierCPackManager {
         return;
       }
       const tile = await decodeGlVectorTile(t.id, raw);
-      this.decodedTiles.set(t.id, tile);
+      if (!this.packs.has(packId)) return;
+      this.setDecodedTileLru(t.id, tile);
       this.onUpdate();
     } catch {
       this.failedUntil.set(t.id, Date.now() + 90_000);

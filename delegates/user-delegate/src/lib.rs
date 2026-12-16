@@ -117,7 +117,10 @@ fn has_geolattice_domain_prefix(payload: &[u8]) -> bool {
         return false;
     }
     let tag_len = u32::from_le_bytes(payload[0..4].try_into().expect("4 bytes")) as usize;
-    if tag_len < b"geolattice:".len() || payload.len() < 4 + tag_len {
+    let Some(tag_end) = tag_len.checked_add(4) else {
+        return false;
+    };
+    if tag_len < b"geolattice:".len() || payload.len() < tag_end {
         return false;
     }
     payload[4..4 + b"geolattice:".len()] == *b"geolattice:"

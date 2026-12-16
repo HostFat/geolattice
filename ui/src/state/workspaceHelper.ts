@@ -125,7 +125,6 @@ export function buildCompactWorkspacePayload(opts: {
     if (compactForDelegate && l.freenetLayerContractId) {
       compactLayers.push({
         ...rest,
-        subscribed: undefined,
         points: stripHeaders(
           hasLiveBuckets ? rest.points.filter((p) => !p.tags.includes("freenet-p2p")) : rest.points
         ),
@@ -171,18 +170,20 @@ export function buildCompactWorkspacePayload(opts: {
 }
 
 export function deduplicateLayersInPlace(layers: CivicLayer[], activeLayerIdx: number): number {
-  const activeId = layers[activeLayerIdx]?.layerId ?? null;
+  const dedupKey = (l: CivicLayer): string => (l.softForkOverlayId ? `soft:${l.softForkOverlayId}` : l.layerId);
+  const activeKey = layers[activeLayerIdx] ? dedupKey(layers[activeLayerIdx]) : null;
   const seen = new Set<string>();
   const unique: CivicLayer[] = [];
   for (const l of layers) {
-    if (seen.has(l.layerId)) continue;
-    seen.add(l.layerId);
+    const k = dedupKey(l);
+    if (seen.has(k)) continue;
+    seen.add(k);
     unique.push(l);
   }
   if (unique.length !== layers.length) {
     layers.splice(0, layers.length, ...unique);
-    if (activeId) {
-      const idx = layers.findIndex((l) => l.layerId === activeId);
+    if (activeKey) {
+      const idx = layers.findIndex((l) => dedupKey(l) === activeKey);
       return idx >= 0 ? idx : Math.max(0, Math.min(layers.length - 1, activeLayerIdx));
     }
     return Math.max(0, Math.min(layers.length - 1, activeLayerIdx));
@@ -208,8 +209,14 @@ export function reconcileBucketPointsOnLayer(
       pruned += 1;
       return false;
     }
-    if (incomingById.has(p.pointId)) {
+    const auth = incomingById.get(p.pointId);
+    if (auth) {
       existingIds.add(p.pointId);
+      // Backfill authoritative on-chain fields (e.g. headerCborHex for WeightedAck, bucket binding, media)
+      // while preserving local countersigns/disputes/UI labels.
+      if (auth.headerCborHex && !p.headerCborHex) p.headerCborHex = auth.headerCborHex;
+      if (auth.freenetBucketContractId) p.freenetBucketContractId = auth.freenetBucketContractId;
+      if (auth.media.length > 0 && p.media.length === 0) p.media = auth.media;
     }
     return true;
   });

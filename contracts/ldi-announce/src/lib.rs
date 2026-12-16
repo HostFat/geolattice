@@ -347,7 +347,8 @@ impl LdiAnnounceState {
         true
     }
 
-    pub fn merge_in_place(&mut self, other: Self, params: &LdiAnnounceParams) {
+    pub fn merge_in_place(&mut self, other: Self, params: &LdiAnnounceParams) -> bool {
+        let mut changed = false;
         for (lid, rec) in other.entries {
             if rec.entry.status == AnnounceStatus::Delisted {
                 continue;
@@ -356,6 +357,7 @@ impl LdiAnnounceState {
                 Some(existing) if !announce_better(&rec, existing) => {}
                 _ => {
                     self.entries.insert(lid, rec);
+                    changed = true;
                 }
             }
         }
@@ -366,11 +368,16 @@ impl LdiAnnounceState {
                 Some(existing) if !counter_claim_better(&cc, existing) => {}
                 _ => {
                     self.counter_claims.insert(key, cc);
+                    changed = true;
                 }
             }
         }
+        let cc_before = self.counter_claims.len();
         self.counter_claims
             .retain(|(lid, _), _| self.entries.contains_key(lid));
+        if self.counter_claims.len() != cc_before {
+            changed = true;
+        }
         keep_first_n(&mut self.counter_claims, params.max_counter_claims as usize);
 
         for (key, vp) in other.vitality_pings {
@@ -381,12 +388,18 @@ impl LdiAnnounceState {
                             && vp.ping_id() >= existing.ping_id()) => {}
                 _ => {
                     self.vitality_pings.insert(key, vp);
+                    changed = true;
                 }
             }
         }
+        let vp_before = self.vitality_pings.len();
         self.vitality_pings
             .retain(|(_, lid, _), _| self.entries.contains_key(lid));
+        if self.vitality_pings.len() != vp_before {
+            changed = true;
+        }
         keep_last_n(&mut self.vitality_pings, MAX_VITALITY_PINGS);
+        changed
     }
 
     pub fn summary(&self) -> BucketSummary {
@@ -482,7 +495,7 @@ impl ContractInterface for LdiAnnounceContract {
         let mut current: LdiAnnounceState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
 
-        let before = current.clone();
+        let mut changed = false;
         for item in data {
             let chunks: [&[u8]; 2] = match &item {
                 UpdateData::State(s) => [s.as_ref(), &[]],
@@ -499,11 +512,13 @@ impl ContractInterface for LdiAnnounceContract {
                 if !incoming.validate_incremental(&current, &params) {
                     return Err(ContractError::InvalidUpdate);
                 }
-                current.merge_in_place(incoming, &params);
+                if current.merge_in_place(incoming, &params) {
+                    changed = true;
+                }
             }
         }
 
-        if current == before {
+        if !changed {
             Ok(UpdateModification::valid(state))
         } else {
             let encoded =

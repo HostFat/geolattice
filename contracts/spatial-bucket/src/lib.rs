@@ -17,8 +17,7 @@ use freenet_stdlib::prelude::*;
 use geolattice_common::canonical::{cbor_decode_strict, cbor_encode_canonical, Hash32, PubKey};
 use geolattice_common::summary::BucketSummary;
 use geolattice_common::types::{
-    H3Cell, PointImmutable, PointRevision, BUCKET_HARD_CAP_BYTES, COMPACTION_INITIAL_MAX_BYTES,
-    MAX_LIGHT_POINT_BYTES, MAX_LIGHT_REVISION_BYTES,
+    H3Cell, PointImmutable, PointRevision, MAX_LIGHT_POINT_BYTES, MAX_LIGHT_REVISION_BYTES,
 };
 use serde::{Deserialize, Serialize};
 
@@ -75,16 +74,6 @@ impl SpatialBucketState {
 
     pub fn encoded_len(&self) -> usize {
         cbor_encode_canonical(self).map(|b| b.len()).unwrap_or(usize::MAX)
-    }
-
-    pub fn needs_compaction_or_overflow(&self) -> bool {
-        self.encoded_len() as u32 >= COMPACTION_INITIAL_MAX_BYTES
-    }
-
-    pub fn is_hard_saturated(&self, params: &SpatialBucketParams) -> bool {
-        self.points.len() >= params.max_points as usize
-            || self.revisions.len() >= params.max_revisions as usize
-            || self.encoded_len() as u32 >= BUCKET_HARD_CAP_BYTES
     }
 
     pub fn validate(&self, params: &SpatialBucketParams) -> bool {
@@ -199,18 +188,30 @@ impl SpatialBucketState {
         true
     }
 
-    pub fn merge_in_place(&mut self, other: Self, params: &SpatialBucketParams) {
+    pub fn merge_in_place(&mut self, other: Self, params: &SpatialBucketParams) -> bool {
+        let mut changed = false;
         for (pid, pt) in other.points {
-            self.points.entry(pid).or_insert(pt);
+            if let std::collections::btree_map::Entry::Vacant(v) = self.points.entry(pid) {
+                v.insert(pt);
+                changed = true;
+            }
         }
         keep_first_n(&mut self.points, params.max_points as usize);
 
         for (rid, rev) in other.revisions {
-            self.revisions.entry(rid).or_insert(rev);
+            if let std::collections::btree_map::Entry::Vacant(v) = self.revisions.entry(rid) {
+                v.insert(rev);
+                changed = true;
+            }
         }
+        let rev_before = self.revisions.len();
         self.revisions
             .retain(|_, rev| self.points.contains_key(&rev.target_point_id));
+        if self.revisions.len() != rev_before {
+            changed = true;
+        }
         keep_first_n(&mut self.revisions, params.max_revisions as usize);
+        changed
     }
 
     pub fn summary(&self) -> BucketSummary {
@@ -280,7 +281,7 @@ impl ContractInterface for SpatialBucketContract {
         let mut current: SpatialBucketState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
 
-        let before = current.clone();
+        let mut changed = false;
         for item in data {
             let chunks: [&[u8]; 2] = match &item {
                 UpdateData::State(s) => [s.as_ref(), &[]],
@@ -297,11 +298,13 @@ impl ContractInterface for SpatialBucketContract {
                 if !incoming.validate_incremental(&current, &params) {
                     return Err(ContractError::InvalidUpdate);
                 }
-                current.merge_in_place(incoming, &params);
+                if current.merge_in_place(incoming, &params) {
+                    changed = true;
+                }
             }
         }
 
-        if current == before {
+        if !changed {
             Ok(UpdateModification::valid(state))
         } else {
             let encoded =
@@ -314,12 +317,9 @@ impl ContractInterface for SpatialBucketContract {
         parameters: Parameters<'static>,
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
-        let params = SpatialBucketParams::from_bytes(parameters.as_ref())?;
+        let _ = SpatialBucketParams::from_bytes(parameters.as_ref())?;
         let decoded: SpatialBucketState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
-        if !decoded.validate(&params) {
-            return Err(ContractError::InvalidState);
-        }
         Ok(StateSummary::from(decoded.summary().to_bytes().to_vec()))
     }
 
@@ -328,12 +328,9 @@ impl ContractInterface for SpatialBucketContract {
         state: State<'static>,
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
-        let params = SpatialBucketParams::from_bytes(parameters.as_ref())?;
+        let _ = SpatialBucketParams::from_bytes(parameters.as_ref())?;
         let decoded: SpatialBucketState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
-        if !decoded.validate(&params) {
-            return Err(ContractError::InvalidState);
-        }
         let remote = BucketSummary::from_bytes(summary.as_ref())
             .ok_or(ContractError::InvalidState)?;
         let mask = decoded.summary().diff_mask(&remote);

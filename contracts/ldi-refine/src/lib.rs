@@ -154,21 +154,23 @@ impl ContractInterface for LdiRefineContract {
         }
 
         for item in data {
-            let raw: &[u8] = match &item {
-                UpdateData::State(s) => s.as_ref(),
-                UpdateData::Delta(d) => d.as_ref(),
-                UpdateData::StateAndDelta { state, .. } => state.as_ref(),
+            let chunks: [&[u8]; 2] = match &item {
+                UpdateData::State(s) => [s.as_ref(), &[]],
+                UpdateData::Delta(d) => [d.as_ref(), &[]],
+                UpdateData::StateAndDelta { state, delta } => [state.as_ref(), delta.as_ref()],
                 _ => continue,
             };
-            if raw.is_empty() {
-                continue;
+            for raw in chunks {
+                if raw.is_empty() {
+                    continue;
+                }
+                let incoming: LdiRefineState =
+                    cbor_decode_strict(raw).map_err(|_| ContractError::InvalidUpdate)?;
+                if !incoming.validate(&params) {
+                    return Err(ContractError::InvalidUpdate);
+                }
+                current.merge_in_place(incoming, &params);
             }
-            let incoming: LdiRefineState =
-                cbor_decode_strict(raw).map_err(|_| ContractError::InvalidUpdate)?;
-            if !incoming.validate(&params) {
-                return Err(ContractError::InvalidUpdate);
-            }
-            current.merge_in_place(incoming, &params);
         }
 
         let encoded =

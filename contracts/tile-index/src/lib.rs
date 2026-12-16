@@ -96,16 +96,19 @@ impl TileIndexState {
         true
     }
 
-    pub fn merge_in_place(&mut self, other: Self, params: &TileIndexParams) {
+    pub fn merge_in_place(&mut self, other: Self, params: &TileIndexParams) -> bool {
+        let mut changed = false;
         for (pid, entry) in other.points {
             match self.points.get(&pid) {
                 Some(existing) if cbor_hash(&entry) >= cbor_hash(existing) => {}
                 _ => {
                     self.points.insert(pid, entry);
+                    changed = true;
                 }
             }
         }
         keep_first_n(&mut self.points, params.max_points as usize);
+        changed
     }
 
     pub fn summary(&self) -> BucketSummary {
@@ -165,7 +168,7 @@ impl ContractInterface for TileIndexContract {
         let mut current: TileIndexState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
 
-        let before = current.clone();
+        let mut changed = false;
         for item in data {
             let chunks: [&[u8]; 2] = match &item {
                 UpdateData::State(s) => [s.as_ref(), &[]],
@@ -182,11 +185,13 @@ impl ContractInterface for TileIndexContract {
                 if !incoming.validate_incremental(&current, &params) {
                     return Err(ContractError::InvalidUpdate);
                 }
-                current.merge_in_place(incoming, &params);
+                if current.merge_in_place(incoming, &params) {
+                    changed = true;
+                }
             }
         }
 
-        if current == before {
+        if !changed {
             Ok(UpdateModification::valid(state))
         } else {
             let encoded =

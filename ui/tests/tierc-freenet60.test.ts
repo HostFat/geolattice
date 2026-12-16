@@ -7,7 +7,6 @@ import { findNearestPlaceName } from "../src/geo/placeSearch";
 import { decodeGlVectorTile, GltLineKind, GltPoiKind, GltPolyKind } from "../src/map/glmapLoader";
 import { buildStandalonePackBuilderHtml } from "../src/map/tierCBuilderHtml";
 import {
-  buildDirectOverpassXmlUrl,
   buildOverpassTurboUrl,
   convertGeoJsonToGlPack,
   convertOsmXmlToGlPack,
@@ -310,18 +309,6 @@ describe("Build #60 — Tier C City Street Packs (Scenario A + B) & Freenet v0.2
     expect(describeTierCRadiusDetail(1.5)).toContain("ALL streets");
     expect(describeTierCRadiusDetail(4)).toContain("tertiary");
     expect(describeTierCRadiusDetail(8)).toContain("major arteries");
-
-    const built = buildDirectOverpassXmlUrl({
-      lat: -25.2867,
-      lon: -57.647,
-      radiusKm: 4,
-      mirrorId: "private-coffee",
-    });
-    expect(built.url).toContain("overpass.private.coffee/api/interpreter?data=");
-    expect(decodeURIComponent(built.url)).toContain("[out:xml][timeout:60];");
-    expect(decodeURIComponent(built.url)).toContain("out tags geom qt;");
-    expect(built.bbox.north).toBeGreaterThan(-25.2867);
-    expect(built.bbox.south).toBeLessThan(-25.2867);
 
     // 1. Direct Overpass `out tags geom qt;` XML saved as extensionless "interpreter"
     const geomXml = `<?xml version="1.0" encoding="UTF-8"?>

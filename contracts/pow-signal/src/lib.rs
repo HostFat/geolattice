@@ -164,21 +164,33 @@ impl PowSignalState {
         true
     }
 
-    pub fn merge_in_place(&mut self, other: Self, params: &PowSignalParams) {
+    pub fn merge_in_place(&mut self, other: Self, params: &PowSignalParams) -> bool {
+        let mut changed = false;
         for (tid, tb) in other.targets {
             let entry = self.targets.entry(tid).or_default();
             for (bid, b) in tb.deboost {
-                entry.deboost.entry(bid).or_insert(b);
+                if let std::collections::btree_map::Entry::Vacant(v) = entry.deboost.entry(bid) {
+                    v.insert(b);
+                    changed = true;
+                }
             }
             for (bid, b) in tb.defend {
-                entry.defend.entry(bid).or_insert(b);
+                if let std::collections::btree_map::Entry::Vacant(v) = entry.defend.entry(bid) {
+                    v.insert(b);
+                    changed = true;
+                }
             }
             keep_top_ballots(&mut entry.deboost, params);
             keep_top_ballots(&mut entry.defend, params);
         }
+        let targets_before = self.targets.len();
         self.targets
             .retain(|_, tb| !tb.deboost.is_empty() || !tb.defend.is_empty());
+        if self.targets.len() != targets_before {
+            changed = true;
+        }
         keep_first_n(&mut self.targets, MAX_TARGETS_PER_SHARD);
+        changed
     }
 
     pub fn summary(&self) -> BucketSummary {
@@ -240,7 +252,7 @@ impl ContractInterface for PowSignalContract {
             cbor_decode_strict(parameters.as_ref()).map_err(|_| ContractError::InvalidState)?;
         let mut current: PowSignalState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
-        let before = current.clone();
+        let mut changed = false;
         for item in data {
             let chunks: [&[u8]; 2] = match &item {
                 UpdateData::State(s) => [s.as_ref(), &[]],
@@ -257,10 +269,12 @@ impl ContractInterface for PowSignalContract {
                 if !incoming.validate_incremental(&current, &params) {
                     return Err(ContractError::InvalidUpdate);
                 }
-                current.merge_in_place(incoming, &params);
+                if current.merge_in_place(incoming, &params) {
+                    changed = true;
+                }
             }
         }
-        if current == before {
+        if !changed {
             Ok(UpdateModification::valid(state))
         } else {
             let encoded =

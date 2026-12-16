@@ -168,7 +168,13 @@ export function bindHelpPopovers(root: ParentNode): void {
       } else {
         const titleRow = btn.closest(".section-title-row, .row, summary");
         if (titleRow && titleRow.parentElement) {
-          titleRow.insertAdjacentElement("afterend", pop);
+          const parentDetails =
+            titleRow.tagName === "SUMMARY" ? (titleRow.closest("details") as HTMLDetailsElement | null) : null;
+          if (parentDetails && !parentDetails.open) {
+            parentDetails.insertAdjacentElement("afterend", pop);
+          } else {
+            titleRow.insertAdjacentElement("afterend", pop);
+          }
         } else {
           host.prepend(pop);
         }

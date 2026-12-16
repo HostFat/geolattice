@@ -19,8 +19,8 @@ pub use canonical::{
     LangCode, PerceptualHash, PubKey, Sig64,
 };
 pub use crypto::{
-    blake3_hash, derive_freenet_key, public_key_from_seed, sign_ed25519, verify_signature,
-    CryptoError, SIG_ALGO_ED25519,
+    blake3_hash, public_key_from_seed, sign_ed25519, verify_signature, CryptoError,
+    SIG_ALGO_ED25519,
 };
 pub use pow::{
     digest_meets_target_q8, layer_creation_target_q8, pow_digest, solve_pow, verify_pow, LdiTier,

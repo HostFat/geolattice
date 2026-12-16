@@ -110,16 +110,19 @@ impl SignalState {
         true
     }
 
-    pub fn merge_in_place(&mut self, other: Self, params: &SignalParams) {
+    pub fn merge_in_place(&mut self, other: Self, params: &SignalParams) -> bool {
+        let mut changed = false;
         for (slot, sig) in other.signals {
             match self.signals.get(&slot) {
                 Some(existing) if !signal_better(&sig, existing) => {}
                 _ => {
                     self.signals.insert(slot, sig);
+                    changed = true;
                 }
             }
         }
         keep_first_n(&mut self.signals, params.max_signals as usize);
+        changed
     }
 
     pub fn summary(&self) -> BucketSummary {
@@ -177,7 +180,7 @@ impl ContractInterface for SignalContract {
         let mut current: SignalState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
 
-        let before = current.clone();
+        let mut changed = false;
         for item in data {
             let chunks: [&[u8]; 2] = match &item {
                 UpdateData::State(s) => [s.as_ref(), &[]],
@@ -194,11 +197,13 @@ impl ContractInterface for SignalContract {
                 if !incoming.validate_incremental(&current, &params) {
                     return Err(ContractError::InvalidUpdate);
                 }
-                current.merge_in_place(incoming, &params);
+                if current.merge_in_place(incoming, &params) {
+                    changed = true;
+                }
             }
         }
 
-        if current == before {
+        if !changed {
             Ok(UpdateModification::valid(state))
         } else {
             let encoded =
@@ -211,12 +216,9 @@ impl ContractInterface for SignalContract {
         parameters: Parameters<'static>,
         state: State<'static>,
     ) -> Result<StateSummary<'static>, ContractError> {
-        let params = SignalParams::from_bytes(parameters.as_ref())?;
+        let _ = SignalParams::from_bytes(parameters.as_ref())?;
         let decoded: SignalState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
-        if !decoded.validate(&params) {
-            return Err(ContractError::InvalidState);
-        }
         Ok(StateSummary::from(decoded.summary().to_bytes().to_vec()))
     }
 
@@ -225,12 +227,9 @@ impl ContractInterface for SignalContract {
         state: State<'static>,
         summary: StateSummary<'static>,
     ) -> Result<StateDelta<'static>, ContractError> {
-        let params = SignalParams::from_bytes(parameters.as_ref())?;
+        let _ = SignalParams::from_bytes(parameters.as_ref())?;
         let decoded: SignalState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
-        if !decoded.validate(&params) {
-            return Err(ContractError::InvalidState);
-        }
         let remote = BucketSummary::from_bytes(summary.as_ref())
             .ok_or(ContractError::InvalidState)?;
         let mask = decoded.summary().diff_mask(&remote);

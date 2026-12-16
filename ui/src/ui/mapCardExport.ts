@@ -136,14 +136,15 @@ export async function renderMapShareCardPng(opts: MapCardExportOptions): Promise
     const quiet = 2;
     const totalMods = qr.size + quiet * 2;
     const innerSize = qrBoxSize - 22;
-    const cell = innerSize / totalMods;
-    const ox = qrBoxX + (qrBoxSize - innerSize) / 2;
-    const oy = qrBoxY + 2;
+    const scale = Math.max(1, Math.floor(innerSize / totalMods));
+    const qrDrawSize = totalMods * scale;
+    const ox = Math.floor(qrBoxX + (qrBoxSize - qrDrawSize) / 2);
+    const oy = Math.floor(qrBoxY + 2 + (innerSize - qrDrawSize) / 2);
     ctx.fillStyle = "#0b1526";
     for (let r = 0; r < qr.size; r++) {
       for (let c = 0; c < qr.size; c++) {
         if (qr.modules[r * qr.size + c]) {
-          ctx.fillRect(ox + (c + quiet) * cell, oy + (r + quiet) * cell, Math.ceil(cell), Math.ceil(cell));
+          ctx.fillRect(ox + (c + quiet) * scale, oy + (r + quiet) * scale, scale, scale);
         }
       }
     }

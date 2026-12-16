@@ -22,15 +22,6 @@ pub fn blake3_hash(bytes: &[u8]) -> Hash32 {
     Hash32(*blake3::hash(bytes).as_bytes())
 }
 
-/// Derive a Freenet key `BLAKE3(BLAKE3(wasm) || params)`.
-pub fn derive_freenet_key(wasm_bytes: &[u8], params_bytes: &[u8]) -> Hash32 {
-    let code_hash = blake3_hash(wasm_bytes);
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(code_hash.as_bytes());
-    hasher.update(params_bytes);
-    Hash32(*hasher.finalize().as_bytes())
-}
-
 /// Derive the Ed25519 public key from a 32-byte secret seed.
 pub fn public_key_from_seed(seed: &[u8; 32]) -> PubKey {
     let sk = SigningKey::from_bytes(seed);

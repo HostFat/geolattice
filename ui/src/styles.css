@@ -149,10 +149,17 @@ body,
   color: var(--rose);
 }
 
+.pill.idle {
+  color: var(--muted);
+}
+
 .tabs {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  display: flex;
   gap: 4px;
+}
+
+.tabs > button {
+  flex: 1;
 }
 
 .tabs button.active {
@@ -258,8 +265,7 @@ select,
 input[type="text"],
 input[type="number"],
 textarea,
-button,
-.btn-link {
+button {
   font: inherit;
   color: var(--text);
   background: #0f172a;
@@ -281,8 +287,7 @@ textarea {
   width: auto;
 }
 
-button,
-.btn-link {
+button {
   cursor: pointer;
   background: #1e293b;
   white-space: nowrap;
@@ -295,16 +300,14 @@ button,
   line-height: 1.25;
 }
 
-.row > button,
-.row > .btn-link {
+.row > button {
   flex: 0 1 auto;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-button:hover,
-.btn-link:hover {
+button:hover {
   border-color: var(--accent);
 }
 

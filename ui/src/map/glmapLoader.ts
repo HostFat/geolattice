@@ -135,7 +135,7 @@ export async function maybeGunzip(raw: Uint8Array): Promise<Uint8Array> {
       const writer = ds.writable.getWriter();
       const copy = new Uint8Array(raw.byteLength);
       copy.set(raw);
-      void writer.write(copy).then(() => writer.close());
+      void writer.write(copy).then(() => writer.close()).catch(() => {});
       const reader = ds.readable.getReader();
       const chunks: Uint8Array[] = [];
       let total = 0;

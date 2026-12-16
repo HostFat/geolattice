@@ -2,17 +2,17 @@
 // DO NOT EDIT MANUALLY — run `node scripts/sync-contract-hashes.mjs` after updating contracts.
 
 export const EXPECTED_CONTRACT_HASHES: Record<string, string> = {
-  "join": "0443664feb492a0b5500f1bb9c8c72e72e20eb541a6b445723956756ac037849",
-  "layer": "ddca8390da4a30e110c93b517a8cdbdd190c9e24c2345004a276c7e7e33dfd32",
-  "ldi-announce": "55a7d6e46f8aa25511391e795fea6a0136971fcf1924c0cb4e25a2a08d796f36",
-  "media-chunk": "b85a51a9a14ed0d013995b1622c58364383c92a3ed01eaa685e2ffdb935a74ef",
-  "media-manifest": "66f211bd4d9341fb093ddf76ebd88f894b58a79361a47925249aabf71cd17aac",
-  "mod-filter": "9bbc03c684288453fe2a623951ebf5253070317c4c92425567da99cb438bf942",
-  "point-heavy": "fb5b12828261a1f819103f83b032a713a3006a8ab1e29c16ebf27549fe2bde4b",
-  "pow-signal": "cc0860f60f905b328f711d1ab787a7dc19e96b5456aa911094721d4caca4c45b",
-  "shard-manifest": "fa307d6ed1198c52897acf591be95b04c5680766f27eeb650bd38dc3e796417a",
-  "signal": "300afbfadaaf7d38caacf0a9dd1f8c463850a30513fe3be4f3ab37643dcabc81",
-  "spatial-bucket": "d2c3e922434387af29848a198b4e7ad51221e0e75d844766a1a8aff1995ad65d",
-  "tile-index": "131284ae88ad98cd58b759a0173de503e614f8da820ed9579e6cb3bff5c9c176",
-  "user-delegate": "be4ea4f869d374f6ad48f4f4ae34f634c98a9f5a90477cc648a8f64a07c23061"
+  "join": "8724eea6814cc96f2dcb658bacef427c46ebb2ddb33f9eb85c4e63c6d3cdf653",
+  "layer": "175cdf6393862fb1907e1a094dffaed72fc07e34bd8e66b34c10e06abcab40b3",
+  "ldi-announce": "38f350e371e544e8a06d0065a3eab37da4cf432f43a6fdd6c2ff95e20592de33",
+  "media-chunk": "b747a0355fbaff77ff783c488d38364f0f653b3384a6d7dab9592edc888e89dc",
+  "media-manifest": "d78731ef43057cecbe3b323dfbf6e79ea4c62a5bc4ca098f42639e2e96954987",
+  "mod-filter": "376c9af86d44aec9f1084c1fa29e56b587007577c6456d8e7ab384e815e86a52",
+  "point-heavy": "26d6742f1f0917db9c0ee75d70a2326687f279f47baca3fc27247bf57fb99c97",
+  "pow-signal": "ac2f1b3483590a96e02640139d55974f6e9af8e287547c53b78240efb5b3d1ac",
+  "shard-manifest": "5dc13bb53a3e6be3bfd7e633168607cfa367921dbce5a53ed2453a6cabce92c8",
+  "signal": "d25f17f13f51d4069a6a08443b44e7deac4e40dc881d8a2f14072c7f237c266a",
+  "spatial-bucket": "8f85e62ab8ef06eedcac8c01aea28db5bc8f8e3d47386e6c8551e98e8ec906f5",
+  "tile-index": "57e7e21926d514a7ae72ff2053f39c3a53b8c85eef6fc132e5f1e88b51d0315d",
+  "user-delegate": "0ba7d4aa556d7499cfecee51986a72641619fb58f19cfefe774c566b575134da"
 };

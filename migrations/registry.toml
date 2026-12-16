@@ -349,3 +349,107 @@ stdlib = "0.12.3"
 code_hash = "55a7d6e46f8aa25511391e795fea6a0136971fcf1924c0cb4e25a2a08d796f36"
 recorded_at = "2026-12-16"
 note = "v0.4.0 — 2-bucket protected anti-Sybil eviction (>=22-bit PoW protected half) + contract-level ban on AnnounceStatus::Delisted"
+
+[[entry]]
+component = "join"
+generation = 3
+stdlib = "0.12.3"
+code_hash = "8724eea6814cc96f2dcb658bacef427c46ebb2ddb33f9eb85c4e63c6d3cdf653"
+recorded_at = "2026-12-16"
+note = "v0.2.0 — full UpdateData::StateAndDelta support + fast common PoW + clean audit re-key"
+
+[[entry]]
+component = "layer"
+generation = 3
+stdlib = "0.12.3"
+code_hash = "175cdf6393862fb1907e1a094dffaed72fc07e34bd8e66b34c10e06abcab40b3"
+recorded_at = "2026-12-16"
+note = "v0.3.0 — UpdateData::StateAndDelta, orphaned-owner pruning on succession cap, zero-clone update_state, drop redundant summarize/delta re-validate"
+
+[[entry]]
+component = "ldi-announce"
+generation = 5
+stdlib = "0.12.3"
+code_hash = "38f350e371e544e8a06d0065a3eab37da4cf432f43a6fdd6c2ff95e20592de33"
+recorded_at = "2026-12-16"
+note = "v0.5.0 — zero-clone merge_in_place change tracking + fast common PoW"
+
+[[entry]]
+component = "media-chunk"
+generation = 3
+stdlib = "0.12.3"
+code_hash = "b747a0355fbaff77ff783c488d38364f0f653b3384a6d7dab9592edc888e89dc"
+recorded_at = "2026-12-16"
+note = "v0.3.0 — full UpdateData::StateAndDelta support + clean audit re-key"
+
+[[entry]]
+component = "media-manifest"
+generation = 3
+stdlib = "0.12.3"
+code_hash = "d78731ef43057cecbe3b323dfbf6e79ea4c62a5bc4ca098f42639e2e96954987"
+recorded_at = "2026-12-16"
+note = "v0.2.0 — full UpdateData::StateAndDelta support + clean audit re-key"
+
+[[entry]]
+component = "mod-filter"
+generation = 4
+stdlib = "0.12.3"
+code_hash = "376c9af86d44aec9f1084c1fa29e56b587007577c6456d8e7ab384e815e86a52"
+recorded_at = "2026-12-16"
+note = "v0.4.0 — deterministic co_mods tie-break, zero-clone update_state, drop O(N) Ed25519 validate in summarize/delta"
+
+[[entry]]
+component = "point-heavy"
+generation = 3
+stdlib = "0.12.3"
+code_hash = "26d6742f1f0917db9c0ee75d70a2326687f279f47baca3fc27247bf57fb99c97"
+recorded_at = "2026-12-16"
+note = "v0.2.0 — full UpdateData::StateAndDelta support + fast common PoW"
+
+[[entry]]
+component = "pow-signal"
+generation = 3
+stdlib = "0.12.3"
+code_hash = "ac2f1b3483590a96e02640139d55974f6e9af8e287547c53b78240efb5b3d1ac"
+recorded_at = "2026-12-16"
+note = "v0.3.0 — zero-clone merge_in_place change tracking + fast common PoW"
+
+[[entry]]
+component = "shard-manifest"
+generation = 5
+stdlib = "0.12.3"
+code_hash = "5dc13bb53a3e6be3bfd7e633168607cfa367921dbce5a53ed2453a6cabce92c8"
+recorded_at = "2026-12-16"
+note = "v0.5.0 — fix CRDT associativity on active_shards, zero-clone update_state, drop O(N) Ed25519 validate in summarize/delta"
+
+[[entry]]
+component = "signal"
+generation = 4
+stdlib = "0.12.3"
+code_hash = "d25f17f13f51d4069a6a08443b44e7deac4e40dc881d8a2f14072c7f237c266a"
+recorded_at = "2026-12-16"
+note = "v0.3.0 — zero-clone update_state, drop O(N) Ed25519 validate in summarize/delta"
+
+[[entry]]
+component = "spatial-bucket"
+generation = 4
+stdlib = "0.12.3"
+code_hash = "8f85e62ab8ef06eedcac8c01aea28db5bc8f8e3d47386e6c8551e98e8ec906f5"
+recorded_at = "2026-12-16"
+note = "v0.3.0 — zero-clone update_state, drop O(N) Ed25519 validate in summarize/delta, dead-code cleanup"
+
+[[entry]]
+component = "tile-index"
+generation = 4
+stdlib = "0.12.3"
+code_hash = "57e7e21926d514a7ae72ff2053f39c3a53b8c85eef6fc132e5f1e88b51d0315d"
+recorded_at = "2026-12-16"
+note = "v0.3.0 — zero-clone merge_in_place change tracking + fast common PoW"
+
+[[entry]]
+component = "user-delegate"
+generation = 6
+stdlib = "0.12.3"
+code_hash = "0ba7d4aa556d7499cfecee51986a72641619fb58f19cfefe774c566b575134da"
+recorded_at = "2026-12-16"
+note = "v0.5.0 — wasm32 checked_add(4) overflow guard in has_geolattice_domain_prefix + clean audit re-key"

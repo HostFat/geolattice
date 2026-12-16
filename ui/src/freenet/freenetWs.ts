@@ -36,10 +36,12 @@ const FALLBACK_LOCAL_SEED_KEY = "geolattice:offline_seed_hex:v1";
 /** Canonical single-key owner / delegated SafetyMod retirement quorum for deterministic MediaChunk derivation. */
 const CANONICAL_MEDIA_SAFETY_QUORUM = 1;
 
+const HEX_LUT: string[] = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"));
+
 export function bytesToHex(bytes: Uint8Array): string {
-  let out = "";
-  for (let i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, "0");
-  return out;
+  const parts = new Array<string>(bytes.length);
+  for (let i = 0; i < bytes.length; i++) parts[i] = HEX_LUT[bytes[i]];
+  return parts.join("");
 }
 
 export function hexToBytes(hex: string): Uint8Array {
@@ -138,6 +140,20 @@ export function getOrCreateOfflineSeedHex(): string {
   return random32BytesHex();
 }
 
+/** Yield to the browser event loop without the 4ms `setTimeout(0)` nested-timer clamp. */
+const yieldToEventLoop: () => Promise<void> =
+  typeof MessageChannel !== "undefined"
+    ? () =>
+        new Promise<void>((resolve) => {
+          const ch = new MessageChannel();
+          ch.port1.onmessage = () => {
+            ch.port1.onmessage = null;
+            resolve();
+          };
+          ch.port2.postMessage(null);
+        })
+    : () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
 /** Solve BLAKE3 `target_q8` PoW asynchronously in non-blocking chunks so the browser UI stays responsive. */
 export async function solvePowAsync(
   wasm: GeoLatticeWasm,
@@ -154,7 +170,7 @@ export async function solvePowAsync(
     }
     nonce = step.next_nonce ?? nonce + step.checked;
     onProgress?.(nonce);
-    await new Promise((r) => setTimeout(r, 0));
+    await yieldToEventLoop();
   }
   throw new Error(`PoW did not find solution within ${nonce} attempts`);
 }
@@ -245,6 +261,10 @@ export class FreenetWsClient {
   private publicChunkWs: WebSocket | null = null;
   private publicChunkChain: Promise<unknown> = Promise.resolve();
   private readonly wasmCache = new Map<string, string>();
+  private readonly wasmInFlight = new Map<string, Promise<string>>();
+  private connectInFlight: Promise<void> | null = null;
+  private lastTimedOutContractId: string | null = null;
+  private lastTimedOutAtMs = 0;
   private readonly subscribedContracts: string[] = [];
   private readonly notFoundCache = new Map<string, number>();
   private readonly lastWorkspaceChunkCounts = new Map<string, number>();
@@ -290,9 +310,6 @@ export class FreenetWsClient {
 
   public static readonly FREENET_BITCOIN_MAINNET_BRIDGE_B58 =
     "4MZnDAQWccEWXBUb1wt4iTEkDi6Z2MCcZ9WQN1umRsVL";
-  /** Previous LDI generation 3 code hash for seamless dual-read across v0.3 -> v0.4 upgrade. */
-  public static readonly LEGACY_LDI_GEN3_CODE_HASH_HEX =
-    "c73195c619e2c79a9f3e30f0f9223b082c002a83e362f9dbe8bc7691ce6c4aab";
 
   public getBitcoinOracleStatus(): {
     online: boolean;
@@ -327,7 +344,6 @@ export class FreenetWsClient {
     if (!forceRefresh && nowMs - this.btcOracleLastCheckMs < 5 * 60_000) {
       return this.btcTipAnchor;
     }
-    this.btcOracleLastCheckMs = nowMs;
     try {
       await this.connect();
       const bridge = FreenetWsClient.FREENET_BITCOIN_MAINNET_BRIDGE_B58;
@@ -337,10 +353,14 @@ export class FreenetWsClient {
         ptrReq.frame_hex,
         (m) => m.kind === "get_response" && m.contract_id === ptr.pointer_contract_id,
         `get:btc-ptr:${ptr.pointer_contract_id.slice(0, 8)}`,
-        1_800
+        1_800,
+        ptr.pointer_contract_id
       );
       const ptrHex = String(ptrResp.state_hex ?? "");
-      if (!ptrHex) return this.btcTipAnchor;
+      if (!ptrHex) {
+        this.btcOracleLastCheckMs = nowMs - (5 * 60_000 - 25_000);
+        return this.btcTipAnchor;
+      }
       const resolved = this.wasm.resolveFreenetBitcoinTipContract({
         pointerStateHex: ptrHex,
         bridgeVkB58: bridge,
@@ -351,10 +371,14 @@ export class FreenetWsClient {
         tipReq.frame_hex,
         (m) => m.kind === "get_response" && m.contract_id === resolved.tip_contract_id,
         `get:btc-tip:${resolved.tip_contract_id.slice(0, 8)}`,
-        1_800
+        1_800,
+        resolved.tip_contract_id
       );
       const tipHex = String(tipResp.state_hex ?? "");
-      if (!tipHex) return this.btcTipAnchor;
+      if (!tipHex) {
+        this.btcOracleLastCheckMs = nowMs - (5 * 60_000 - 25_000);
+        return this.btcTipAnchor;
+      }
       const decoded = this.wasm.decodeFreenetBitcoinTipState({
         stateHex: tipHex,
         bridgeVkB58: bridge,
@@ -363,9 +387,10 @@ export class FreenetWsClient {
       for (const blk of decoded.verified_blocks) {
         this.verifiedBtcBlocks.set(blk.height, blk.hash_prefix_hex);
       }
-      if (this.verifiedBtcBlocks.size > 200) {
+      // Keep >= 2,016 verified blocks (~14 days) so the entire 4-epoch (12-day) PowSignal window verifies!
+      if (this.verifiedBtcBlocks.size > 2_016) {
         const heights = Array.from(this.verifiedBtcBlocks.keys()).sort((a, b) => a - b);
-        for (const h of heights.slice(0, heights.length - 200)) {
+        for (const h of heights.slice(0, heights.length - 2_016)) {
           this.verifiedBtcBlocks.delete(h);
         }
       }
@@ -376,10 +401,14 @@ export class FreenetWsClient {
           blockTime: decoded.anchor.block_time,
           tipHeight: decoded.tip_height,
         };
+        this.btcOracleLastCheckMs = nowMs;
+      } else {
+        this.btcOracleLastCheckMs = nowMs - (5 * 60_000 - 25_000);
       }
       return this.btcTipAnchor;
     } catch {
-      // Fail-open: never block voting or discovery when Bitcoin oracle is unreachable!
+      // Fail-open with short 25s retry backoff instead of pinning offline for 5 minutes.
+      this.btcOracleLastCheckMs = nowMs - (5 * 60_000 - 25_000);
       return this.btcTipAnchor;
     }
   }
@@ -534,11 +563,12 @@ export class FreenetWsClient {
 
   async connect(timeoutMs = 5000): Promise<void> {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) return;
+    if (this.connectInFlight) return this.connectInFlight;
     if (this.reconnectTimer !== null && typeof window !== "undefined") {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    await new Promise<void>((resolve, reject) => {
+    const p = new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(this.wsUrl);
       ws.binaryType = "arraybuffer";
       let settled = false;
@@ -609,7 +639,11 @@ export class FreenetWsClient {
           this.activeWaiter = null;
         }
       };
+    }).finally(() => {
+      if (this.connectInFlight === p) this.connectInFlight = null;
     });
+    this.connectInFlight = p;
+    return p;
   }
 
   /**
@@ -628,7 +662,9 @@ export class FreenetWsClient {
     frameHex: string,
     predicate: (msg: Record<string, unknown>) => boolean,
     label = "rpc",
-    timeoutMs = 30_000
+    timeoutMs = 30_000,
+    expectedContractId?: string,
+    trackSubContractId?: string
   ): Promise<Record<string, unknown>> {
     const run = async (): Promise<Record<string, unknown>> => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
@@ -638,6 +674,10 @@ export class FreenetWsClient {
         const timer = window.setTimeout(() => {
           this.activeWaiter = null;
           this.activeWaiterAbort = null;
+          if (expectedContractId) {
+            this.lastTimedOutContractId = expectedContractId;
+            this.lastTimedOutAtMs = Date.now();
+          }
           reject(new Error(`Timed out waiting for Freenet HostResponse (${label})`));
         }, timeoutMs);
         this.activeWaiterAbort = (reason: string) => {
@@ -647,14 +687,30 @@ export class FreenetWsClient {
           reject(new Error(`Freenet RPC aborted (${label}): ${reason}`));
         };
         this.activeWaiter = (msg) => {
-          if (msg.kind === "error" || predicate(msg)) {
+          if (msg.kind === "error") {
+            const errText = String(msg.message ?? "");
+            // Ignore delayed error frames explicitly referencing an earlier timed-out contract probe
+            // so a stale short-timeout probe never aborts the next queued RPC!
+            if (
+              this.lastTimedOutContractId &&
+              Date.now() - this.lastTimedOutAtMs < 15_000 &&
+              this.lastTimedOutContractId !== expectedContractId &&
+              errText.includes(this.lastTimedOutContractId)
+            ) {
+              return false;
+            }
             window.clearTimeout(timer);
             this.activeWaiterAbort = null;
-            if (msg.kind === "error") {
-              reject(new Error(String(msg.message ?? "Freenet host error")));
-            } else {
-              resolve(msg);
+            reject(new Error(errText || "Freenet host error"));
+            return true;
+          }
+          if (predicate(msg)) {
+            window.clearTimeout(timer);
+            this.activeWaiterAbort = null;
+            if (trackSubContractId) {
+              this.trackContractSubscription(trackSubContractId);
             }
+            resolve(msg);
             return true;
           }
           return false;
@@ -670,35 +726,41 @@ export class FreenetWsClient {
   async fetchVerifiedContractWasmHex(name: string): Promise<string> {
     const cached = this.wasmCache.get(name);
     if (cached) return cached;
-    const resp = await fetch(`./contracts/${name}.wasm`);
-    if (!resp.ok) {
-      throw new Error(`Contract artifact ./contracts/${name}.wasm not bundled (${resp.status})`);
-    }
-    const bytes = new Uint8Array(await resp.arrayBuffer());
-    const hex = bytesToHex(bytes);
-    const actualHash = this.wasm.blake3Hex(hex);
-    const expected = EXPECTED_CONTRACT_HASHES[name];
-    if (!expected) {
-      throw new Error(`No expected BLAKE3 hash registered for ${name}.wasm`);
-    }
-    if (actualHash !== expected) {
-      throw new Error(`BLAKE3 mismatch for ${name}.wasm: got ${actualHash}, expected ${expected}`);
-    }
-    this.wasmCache.set(name, hex);
-    return hex;
+    const inflight = this.wasmInFlight.get(name);
+    if (inflight) return inflight;
+    const p = (async () => {
+      const resp = await fetch(`./contracts/${name}.wasm`);
+      if (!resp.ok) {
+        throw new Error(`Contract artifact ./contracts/${name}.wasm not bundled (${resp.status})`);
+      }
+      const bytes = new Uint8Array(await resp.arrayBuffer());
+      const hex = bytesToHex(bytes);
+      const actualHash = this.wasm.blake3Hex(hex);
+      const expected = EXPECTED_CONTRACT_HASHES[name];
+      if (!expected) {
+        throw new Error(`No expected BLAKE3 hash registered for ${name}.wasm`);
+      }
+      if (actualHash !== expected) {
+        throw new Error(`BLAKE3 mismatch for ${name}.wasm: got ${actualHash}, expected ${expected}`);
+      }
+      this.wasmCache.set(name, hex);
+      return hex;
+    })().finally(() => {
+      this.wasmInFlight.delete(name);
+    });
+    this.wasmInFlight.set(name, p);
+    return p;
   }
 
   private async sendDelegateCommand(input: {
     cmdOp:
       | "create_key"
       | "import_key"
-      | "get_public_key"
       | "list_keys"
       | "sign_payload"
       | "put_app_state"
       | "get_app_state"
-      | "export_key_seed"
-      | "create_pq_key";
+      | "export_key_seed";
     alias?: string;
     seedHex?: string;
     payloadHex?: string;
@@ -1105,7 +1167,10 @@ export class FreenetWsClient {
     const resp = await this.sendFrameSerialized(
       put.frame_hex,
       (m) => this.isPutAck(m, put.contract_id),
-      `put:layer:${put.contract_id.slice(0, 8)}`
+      `put:layer:${put.contract_id.slice(0, 8)}`,
+      30_000,
+      put.contract_id,
+      put.contract_id
     );
     return {
       contractId: String(resp.contract_id ?? put.contract_id),
@@ -1113,7 +1178,7 @@ export class FreenetWsClient {
       layerIdHex: fin.layer_id_hex,
       h3CellU64: fin.h3_cell_u64,
       creatorPkHex,
-      creationPowBits: minCreationPowQ8 / 256,
+      creationPowBits: effectiveGenesisPowQ8 / 256,
       initialCanarySeq: 1,
       genesisCborHex: fin.genesis_cbor_hex,
     };
@@ -1154,6 +1219,7 @@ export class FreenetWsClient {
       anchor0Hex,
       anchor1Hex,
       sigHex: sig.signatureHex,
+      successionSnapshotCborHex: layer.successionSnapshotCborHex,
     });
     const upd = this.wasm.freenetEncodeUpdateContract(layer.freenetLayerKeyHex, fin.state_hex);
     await this.sendFrameSerialized(
@@ -1381,7 +1447,6 @@ export class FreenetWsClient {
     } | null;
   }> {
     await this.connect();
-    const modWasmHex = await this.fetchVerifiedContractWasmHex("mod-filter");
     const ownerCandidates = Array.from(
       new Set([layer.ownerPk, layer.genesisOwnerPk].filter((v): v is string => Boolean(v && v.length === 64)))
     );
@@ -1392,7 +1457,7 @@ export class FreenetWsClient {
     for (const candidateOwner of ownerCandidates) {
       try {
         const d = this.wasm.deriveModFilterContract({
-          modFilterWasmHex: modWasmHex,
+          codeHashHex: EXPECTED_CONTRACT_HASHES["mod-filter"],
           layerIdHex: layer.layerId,
           authorityPkHex: candidateOwner,
         });
@@ -1401,7 +1466,9 @@ export class FreenetWsClient {
           req.frame_hex,
           (m) => m.kind === "get_response" && m.contract_id === d.contract_id,
           `get:mod-filter:${d.contract_id.slice(0, 8)}`,
-          timeoutMs
+          timeoutMs,
+          d.contract_id,
+          d.contract_id
         );
         derived = d;
         resp = r;
@@ -1572,6 +1639,7 @@ export class FreenetWsClient {
       presidioEpoch: nextEpoch,
       signerPkHex,
       sigHex: sig.signatureHex,
+      successionSnapshotCborHex: layer.successionSnapshotCborHex,
     });
     const upd = this.wasm.freenetEncodeUpdateContract(layer.freenetLayerKeyHex, fin.state_hex);
     await this.sendFrameSerialized(
@@ -1644,9 +1712,8 @@ export class FreenetWsClient {
       sigHex: sig.signatureHex,
     });
 
-    const signalWasmHex = await this.fetchVerifiedContractWasmHex("signal");
     const derived = this.wasm.deriveSignalContract({
-      signalWasmHex,
+      codeHashHex: EXPECTED_CONTRACT_HASHES["signal"],
       layerIdHex: layer.layerId,
     });
 
@@ -1672,6 +1739,7 @@ export class FreenetWsClient {
       }
     }
 
+    const signalWasmHex = await this.fetchVerifiedContractWasmHex("signal");
     const put = this.wasm.freenetEncodePutContract({
       wasmHex: signalWasmHex,
       paramsHex: fin.params_hex,
@@ -1681,7 +1749,10 @@ export class FreenetWsClient {
     const resp = await this.sendFrameSerialized(
       put.frame_hex,
       (m) => this.isPutAck(m, put.contract_id),
-      `put:signal:${put.contract_id.slice(0, 8)}`
+      `put:signal:${put.contract_id.slice(0, 8)}`,
+      30_000,
+      put.contract_id,
+      put.contract_id
     );
     return {
       signalIdHex: fin.signal_id_hex,
@@ -1708,9 +1779,8 @@ export class FreenetWsClient {
     successions: SuccessionProposalItem[];
   }> {
     await this.connect();
-    const signalWasmHex = await this.fetchVerifiedContractWasmHex("signal");
     const derived = this.wasm.deriveSignalContract({
-      signalWasmHex,
+      codeHashHex: EXPECTED_CONTRACT_HASHES["signal"],
       layerIdHex: layer.layerId,
     });
     const req = this.wasm.freenetEncodeGetContract(derived.contract_id, true);
@@ -1718,7 +1788,9 @@ export class FreenetWsClient {
       req.frame_hex,
       (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
       `get:signal:${derived.contract_id.slice(0, 8)}`,
-      3_000
+      3_000,
+      derived.contract_id,
+      derived.contract_id
     );
     const dec = this.wasm.decodeSignalState(String(resp.state_hex ?? ""));
     const successions: SuccessionProposalItem[] = (dec.successions ?? []).map((s) => ({
@@ -2012,11 +2084,11 @@ export class FreenetWsClient {
     if (!this.delegateReady || !this.identityPublicKeyHex) {
       throw new Error("user-delegate not initialized");
     }
-    const joinWasmHex = await this.fetchVerifiedContractWasmHex("join");
     const derived = this.wasm.deriveJoinContract({
-      joinWasmHex,
+      codeHashHex: EXPECTED_CONTRACT_HASHES["join"],
       parentLayerIdHex,
     });
+    const joinWasmHex = await this.fetchVerifiedContractWasmHex("join");
     const prep1 = this.wasm.prepareForkNotice({
       parentLayerIdHex,
       forkGenesisCborHex,
@@ -2103,10 +2175,8 @@ export class FreenetWsClient {
     memberCount: number;
   }> {
     await this.connect();
-    const joinWasmHex = await this.fetchVerifiedContractWasmHex("join");
-    const layerWasmHex = await this.fetchVerifiedContractWasmHex("layer");
     const derived = this.wasm.deriveJoinContract({
-      joinWasmHex,
+      codeHashHex: EXPECTED_CONTRACT_HASHES["join"],
       parentLayerIdHex: layer.layerId,
     });
     const req = this.wasm.freenetEncodeGetContract(derived.contract_id, true);
@@ -2114,9 +2184,15 @@ export class FreenetWsClient {
       req.frame_hex,
       (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
       `get:join:${derived.contract_id.slice(0, 8)}`,
-      1_800
+      1_800,
+      derived.contract_id,
+      derived.contract_id
     );
-    const dec = this.wasm.decodeJoinState(String(resp.state_hex ?? ""), layerWasmHex);
+    const dec = this.wasm.decodeJoinState(
+      String(resp.state_hex ?? ""),
+      undefined,
+      EXPECTED_CONTRACT_HASHES["layer"]
+    );
     const forkNotices: ForkNoticeItem[] = dec.fork_notices.map((n) => ({
       noticeId: n.notice_id_hex,
       parentLayerId: n.parent_layer_id_hex,
@@ -2173,6 +2249,7 @@ export class FreenetWsClient {
       minFloorQ8,
       ownerPkHex,
       sigHex: sig.signatureHex,
+      successionSnapshotCborHex: layer.successionSnapshotCborHex,
     });
     const upd = this.wasm.freenetEncodeUpdateContract(layer.freenetLayerKeyHex, fin.state_hex);
     await this.sendFrameSerialized(
@@ -2216,15 +2293,16 @@ export class FreenetWsClient {
         wasmHex: mediaWasmHex,
         paramsHex: built.params_hex,
         stateHex: built.state_hex,
-        subscribe: true,
+        subscribe: false,
       });
       const resp = await this.sendFrameSerialized(
         put.frame_hex,
         (m) => this.isPutAck(m, put.contract_id),
-        `put:media-chunk:${put.contract_id.slice(0, 8)}`
+        `put:media-chunk:${put.contract_id.slice(0, 8)}`,
+        30_000,
+        put.contract_id
       );
       this.clearNotFound(put.contract_id);
-      this.trackContractSubscription(put.contract_id);
       return {
         blobHashHex: built.blob_hash_hex,
         sizeBytes: built.size_bytes,
@@ -2389,13 +2467,24 @@ export class FreenetWsClient {
       }
       const req = this.wasm.freenetEncodeGetContract(cid, false);
       return new Promise((resolve) => {
-        const cleanup = () => {
+        let done = false;
+        const finish = (val: { stateHex: string | null; notFound: boolean; retryable: boolean }) => {
+          if (done) return;
+          done = true;
           clearTimeout(timer);
           sock.onmessage = null;
+          sock.removeEventListener("close", onSocketDrop);
+          sock.removeEventListener("error", onSocketDrop);
+          resolve(val);
         };
+        const onSocketDrop = () => {
+          finish({ stateHex: null, notFound: false, retryable: true });
+        };
+        sock.addEventListener("close", onSocketDrop, { once: true });
+        sock.addEventListener("error", onSocketDrop, { once: true });
         const timer = setTimeout(() => {
-          cleanup();
-          resolve({ stateHex: null, notFound: true, retryable: false });
+          // Timeouts are transient (NOT NotFound) so the automatic retry runs and doesn't poison notFoundCache for 120s.
+          finish({ stateHex: null, notFound: false, retryable: true });
         }, timeoutMs);
         sock.onmessage = (ev) => {
           const buf = ev.data instanceof ArrayBuffer ? new Uint8Array(ev.data) : null;
@@ -2403,10 +2492,8 @@ export class FreenetWsClient {
           try {
             const decoded = this.wasm.freenetDecodeHostResponse(bytesToHex(buf));
             if (decoded.kind === "get_response" && decoded.contract_id === cid) {
-              cleanup();
-              resolve({ stateHex: String(decoded.state_hex ?? ""), notFound: false, retryable: false });
+              finish({ stateHex: String(decoded.state_hex ?? ""), notFound: false, retryable: false });
             } else if (decoded.kind === "error") {
-              cleanup();
               const msg = String(decoded.message ?? "").toLowerCase();
               const nf =
                 msg.includes("not found") ||
@@ -2415,7 +2502,7 @@ export class FreenetWsClient {
                 msg.includes("get failed") ||
                 msg.includes("failed to get");
               const streamErr = msg.includes("stream") || msg.includes("cancelled") || msg.includes("reset");
-              resolve({ stateHex: null, notFound: nf, retryable: streamErr && !nf });
+              finish({ stateHex: null, notFound: nf, retryable: streamErr && !nf });
             }
           } catch {
             // ignore unrelated frame
@@ -2424,8 +2511,7 @@ export class FreenetWsClient {
         try {
           sock.send(hexToBytes(req.frame_hex));
         } catch {
-          cleanup();
-          resolve({ stateHex: null, notFound: false, retryable: true });
+          finish({ stateHex: null, notFound: false, retryable: true });
         }
       });
     };
@@ -2446,7 +2532,7 @@ export class FreenetWsClient {
       const bytes = hexToBytes(dec.data_hex);
       if (bytes.length === 0) return null;
       if (expectedBlake3Hex) {
-        const actualHash = this.wasm.blake3Hex(bytesToHex(bytes)).toLowerCase();
+        const actualHash = (dec.blake3_hex ?? this.wasm.blake3Hex(dec.data_hex)).toLowerCase();
         if (actualHash !== expectedBlake3Hex.toLowerCase()) {
           throw new Error(
             `Immutable chunk BLAKE3 mismatch for ${cid.slice(0, 10)}: expected ${expectedBlake3Hex.slice(0, 12)}, got ${actualHash.slice(0, 12)}`
@@ -2489,6 +2575,7 @@ export class FreenetWsClient {
       modPkHex: cleanModPk,
       delegatedSeq,
       sigHex: sig.signatureHex,
+      successionSnapshotCborHex: layer.successionSnapshotCborHex,
     });
     const upd = this.wasm.freenetEncodeUpdateContract(layer.freenetLayerKeyHex, fin.state_hex);
     await this.sendFrameSerialized(
@@ -2527,6 +2614,7 @@ export class FreenetWsClient {
       targetDelegationIdHex,
       ownerPkHex,
       sigHex: sig.signatureHex,
+      successionSnapshotCborHex: layer.successionSnapshotCborHex,
     });
     const upd = this.wasm.freenetEncodeUpdateContract(layer.freenetLayerKeyHex, fin.state_hex);
     await this.sendFrameSerialized(
@@ -2768,7 +2856,17 @@ export class FreenetWsClient {
     contractId: string,
     mediaBindings?: Record<string, { contractId: string; keyHex: string; mimeType: string }>,
     subscribe = true,
-    pqExifEnvelopes?: Record<string, string>
+    pqExifEnvelopes?: Record<string, string>,
+    hint?:
+      | "bucket"
+      | "layer"
+      | "mod-filter"
+      | "media-chunk"
+      | "signal"
+      | "join"
+      | "tile-index"
+      | "point-heavy"
+      | "media-manifest"
   ): Promise<{
     contractId: string;
     stateBytes: number;
@@ -2944,154 +3042,190 @@ export class FreenetWsClient {
       chunkHashesHex: string[];
     } | null = null;
 
-    try {
-      const b = this.wasm.decodeSpatialBucketState(stateHex);
-      decodedBucketPoints = b.points.map((p) =>
-        decodedBucketPointToCivic(p, cid, mediaBindings, pqExifEnvelopes)
-      );
-    } catch {
+    const tryDecodeKind = (
+      kind:
+        | "bucket"
+        | "layer"
+        | "mod-filter"
+        | "media-chunk"
+        | "signal"
+        | "join"
+        | "tile-index"
+        | "point-heavy"
+        | "media-manifest"
+    ): boolean => {
       try {
-        const l = this.wasm.decodeLayerState(stateHex);
-        decodedLayerCanaries = l.canaries;
-        decodedLayerRaid = l.raid_pow_epoch ?? null;
-        decodedLayerPresidioEpoch = l.presidio_epoch ?? null;
-        decodedLayerSafetyMods = l.safety_mods ?? null;
-        decodedLayerSuccessions = (l.successions ?? []).map((s) => ({
-          claimId: s.claim_id_hex,
-          candidatePk: s.candidate_pk_hex,
-          depth: s.depth,
-          ackCount: s.ack_count,
-          ackPks: s.ack_pks,
-          source: "layer",
-          totalWeight: s.total_weight,
-          prevOwnerPk: s.prev_owner_pk_hex,
-        }));
-      } catch {
-        try {
-          decodedModFilter = this.wasm.decodeModFilterState(stateHex);
-        } catch {
-          try {
+        switch (kind) {
+          case "bucket": {
+            const b = this.wasm.decodeSpatialBucketState(stateHex);
+            decodedBucketPoints = b.points.map((p) =>
+              decodedBucketPointToCivic(p, cid, mediaBindings, pqExifEnvelopes)
+            );
+            return true;
+          }
+          case "layer": {
+            const l = this.wasm.decodeLayerState(stateHex);
+            decodedLayerCanaries = l.canaries;
+            decodedLayerRaid = l.raid_pow_epoch ?? null;
+            decodedLayerPresidioEpoch = l.presidio_epoch ?? null;
+            decodedLayerSafetyMods = l.safety_mods ?? null;
+            decodedLayerSuccessions = (l.successions ?? []).map((s) => ({
+              claimId: s.claim_id_hex,
+              candidatePk: s.candidate_pk_hex,
+              depth: s.depth,
+              ackCount: s.ack_count,
+              ackPks: s.ack_pks,
+              source: "layer",
+              totalWeight: s.total_weight,
+              prevOwnerPk: s.prev_owner_pk_hex,
+            }));
+            return true;
+          }
+          case "mod-filter": {
+            decodedModFilter = this.wasm.decodeModFilterState(stateHex);
+            return true;
+          }
+          case "media-chunk": {
             decodedMediaChunk = this.wasm.decodeMediaChunkState(stateHex);
-          } catch {
-            try {
-              const s = this.wasm.decodeSignalState(stateHex);
-              decodedSignals = {
-                reports: s.reports,
-                countersign_counts: s.countersign_counts,
-                dispute_counts: s.dispute_counts,
-                total_signals: s.total_signals,
-                successions: (s.successions ?? []).map((x) => ({
-                  claimId: x.claim_id_hex,
-                  candidatePk: x.candidate_pk_hex,
-                  depth: x.depth,
-                  ackCount: x.ack_count,
-                  ackPks: x.ack_pks,
-                  maxDeclaredDay: x.max_declared_day,
-                  source: "signal",
-                })),
-              };
-            } catch {
-              try {
-                const j = this.wasm.decodeJoinState(stateHex);
-                decodedJoinNotices = {
-                  memberCount: j.member_count,
-                  forkNotices: j.fork_notices.map((n) => ({
-                    noticeId: n.notice_id_hex,
-                    parentLayerId: n.parent_layer_id_hex,
-                    forkLayerId: n.fork_layer_id_hex,
-                    signerPk: n.signer_pk_hex,
-                    forkGenesisTs: n.fork_genesis_ts,
-                    declaredDay: n.declared_day,
-                    parentSnapshotTips: n.parent_snapshot_tips_hex,
-                    hasQuorumFallback: n.has_quorum_fallback,
-                    tier: n.tier,
-                    areaKm2: n.area_km2,
-                    centerLat: n.center_lat,
-                    centerLon: n.center_lon,
-                    forkGenesisCborHex: n.fork_genesis_cbor_hex,
-                    forkLayerContractId: n.fork_layer_contract_id ?? undefined,
-                    forkLayerContractKeyHex: n.fork_layer_contract_key_hex ?? undefined,
-                  })),
-                };
-              } catch {
-                try {
-                  const ti = this.wasm.decodeTileIndexState(stateHex);
-                  decodedTileIndex = {
-                    points: ti.points.map((s) => ({
-                      pointId: s.point_id_hex,
-                      layerId: s.layer_id_hex,
-                      authorPk: s.author_pk_hex,
-                      authorLabel: `pk:${s.author_pk_hex.slice(0, 8)}`,
-                      createdTs: s.created_ts,
-                      vocabCode: s.vocab_code,
-                      categoryLabel: `${VOCAB_LABELS[s.vocab_code] ?? "Heavy Entry"}${s.media_count > 0 ? ` (${s.media_count} media)` : ""}`,
-                      provenance: Math.max(0, Math.min(4, s.provenance)) as ProvenanceTier,
-                      isEvent: s.has_video,
-                      geometry: { kind: "Point", coord: { lat: s.lat, lon: s.lon } },
-                      bodyText: "Tap to lazy-load full Heavy record from PointHeavyContract…",
-                      tags: ["freenet-p2p", "heavy-tile"],
-                      dagParents: s.dag_parents,
-                      countersigns: 0,
-                      disputes: 0,
-                      media: [],
-                      freenetBucketContractId: cid,
-                      headerCborHex: s.header_cbor_hex,
-                      heavyBodyLoaded: false,
-                    })),
-                  };
-                } catch {
-                  try {
-                    const ph = this.wasm.decodePointHeavyState(stateHex);
-                    const pt = ph.point
-                      ? decodedBucketPointToCivic(ph.point, cid, mediaBindings, pqExifEnvelopes)
-                      : null;
-                    if (pt) {
-                      pt.heavyBodyLoaded = true;
-                      pt.freenetPointHeavyContractId = cid;
-                      pt.revisions = ph.revisions.map((r) => ({
-                        revisionId: r.revision_id_hex,
-                        revisionSeq: r.revision_seq,
-                        authorPk: r.author_pk_hex,
-                        createdTs: r.created_ts,
-                        bodyText: r.new_body_text ?? undefined,
-                        tags: r.new_tags ?? undefined,
-                      }));
-                      pt.transcripts = (ph.transcripts ?? []).map((t) => ({
-                        transcriptId: t.transcript_id_hex,
-                        audioBlobHash: t.audio_blob_hash_hex,
-                        lang: t.lang,
-                        source: t.source,
-                        text: t.text,
-                        declaredDay: t.declared_day,
-                        authorPk: t.author_pk_hex,
-                      }));
-                    }
-                    decodedPointHeavy = {
-                      point: pt,
-                      revisionCount: ph.revisions.length,
-                      transcriptCount: ph.transcript_count,
-                    };
-                  } catch {
-                    try {
-                      const mm = this.wasm.decodeMediaManifestState(stateHex);
-                      decodedMediaManifest = {
-                        blobHashHex: mm.blob_hash_hex,
-                        kind: mm.kind,
-                        mimeId: mm.mime_id,
-                        totalSizeBytes: mm.total_size_bytes,
-                        chunkCount: mm.chunk_hashes_hex.length,
-                        chunkHashesHex: mm.chunk_hashes_hex,
-                      };
-                    } catch {
-                      // other contract state format
-                    }
-                  }
-                }
-              }
+            return true;
+          }
+          case "signal": {
+            const s = this.wasm.decodeSignalState(stateHex);
+            decodedSignals = {
+              reports: s.reports,
+              countersign_counts: s.countersign_counts,
+              dispute_counts: s.dispute_counts,
+              total_signals: s.total_signals,
+              successions: (s.successions ?? []).map((x) => ({
+                claimId: x.claim_id_hex,
+                candidatePk: x.candidate_pk_hex,
+                depth: x.depth,
+                ackCount: x.ack_count,
+                ackPks: x.ack_pks,
+                maxDeclaredDay: x.max_declared_day,
+                source: "signal",
+              })),
+            };
+            return true;
+          }
+          case "join": {
+            const j = this.wasm.decodeJoinState(stateHex);
+            decodedJoinNotices = {
+              memberCount: j.member_count,
+              forkNotices: j.fork_notices.map((n) => ({
+                noticeId: n.notice_id_hex,
+                parentLayerId: n.parent_layer_id_hex,
+                forkLayerId: n.fork_layer_id_hex,
+                signerPk: n.signer_pk_hex,
+                forkGenesisTs: n.fork_genesis_ts,
+                declaredDay: n.declared_day,
+                parentSnapshotTips: n.parent_snapshot_tips_hex,
+                hasQuorumFallback: n.has_quorum_fallback,
+                tier: n.tier,
+                areaKm2: n.area_km2,
+                centerLat: n.center_lat,
+                centerLon: n.center_lon,
+                forkGenesisCborHex: n.fork_genesis_cbor_hex,
+                forkLayerContractId: n.fork_layer_contract_id ?? undefined,
+                forkLayerContractKeyHex: n.fork_layer_contract_key_hex ?? undefined,
+              })),
+            };
+            return true;
+          }
+          case "tile-index": {
+            const ti = this.wasm.decodeTileIndexState(stateHex);
+            decodedTileIndex = {
+              points: ti.points.map((s) => ({
+                pointId: s.point_id_hex,
+                layerId: s.layer_id_hex,
+                authorPk: s.author_pk_hex,
+                authorLabel: `pk:${s.author_pk_hex.slice(0, 8)}`,
+                createdTs: s.created_ts,
+                vocabCode: s.vocab_code,
+                categoryLabel: `${VOCAB_LABELS[s.vocab_code] ?? "Heavy Entry"}${s.media_count > 0 ? ` (${s.media_count} media)` : ""}`,
+                provenance: Math.max(0, Math.min(4, s.provenance)) as ProvenanceTier,
+                isEvent: s.has_video,
+                geometry: { kind: "Point", coord: { lat: s.lat, lon: s.lon } },
+                bodyText: "Tap to lazy-load full Heavy record from PointHeavyContract…",
+                tags: ["freenet-p2p", "heavy-tile"],
+                dagParents: s.dag_parents,
+                countersigns: 0,
+                disputes: 0,
+                media: [],
+                freenetBucketContractId: cid,
+                headerCborHex: s.header_cbor_hex,
+                heavyBodyLoaded: false,
+              })),
+            };
+            return true;
+          }
+          case "point-heavy": {
+            const ph = this.wasm.decodePointHeavyState(stateHex);
+            const pt = ph.point
+              ? decodedBucketPointToCivic(ph.point, cid, mediaBindings, pqExifEnvelopes)
+              : null;
+            if (pt) {
+              pt.heavyBodyLoaded = true;
+              pt.freenetPointHeavyContractId = cid;
+              pt.revisions = ph.revisions.map((r) => ({
+                revisionId: r.revision_id_hex,
+                revisionSeq: r.revision_seq,
+                authorPk: r.author_pk_hex,
+                createdTs: r.created_ts,
+                bodyText: r.new_body_text ?? undefined,
+                tags: r.new_tags ?? undefined,
+              }));
+              pt.transcripts = (ph.transcripts ?? []).map((t) => ({
+                transcriptId: t.transcript_id_hex,
+                audioBlobHash: t.audio_blob_hash_hex,
+                lang: t.lang,
+                source: t.source,
+                text: t.text,
+                declaredDay: t.declared_day,
+                authorPk: t.author_pk_hex,
+              }));
             }
+            decodedPointHeavy = {
+              point: pt,
+              revisionCount: ph.revisions.length,
+              transcriptCount: ph.transcript_count,
+            };
+            return true;
+          }
+          case "media-manifest": {
+            const mm = this.wasm.decodeMediaManifestState(stateHex);
+            decodedMediaManifest = {
+              blobHashHex: mm.blob_hash_hex,
+              kind: mm.kind,
+              mimeId: mm.mime_id,
+              totalSizeBytes: mm.total_size_bytes,
+              chunkCount: mm.chunk_hashes_hex.length,
+              chunkHashesHex: mm.chunk_hashes_hex,
+            };
+            return true;
           }
         }
+      } catch {
+        return false;
       }
+    };
+
+    const allKinds: Array<
+      "bucket" | "layer" | "mod-filter" | "media-chunk" | "signal" | "join" | "tile-index" | "point-heavy" | "media-manifest"
+    > = [
+      "bucket",
+      "layer",
+      "mod-filter",
+      "media-chunk",
+      "signal",
+      "join",
+      "tile-index",
+      "point-heavy",
+      "media-manifest",
+    ];
+    const order = hint ? [hint, ...allKinds.filter((k) => k !== hint)] : allKinds;
+    for (const k of order) {
+      if (tryDecodeKind(k)) break;
     }
     return {
       contractId: cid,
@@ -3173,9 +3307,8 @@ export class FreenetWsClient {
     blobHashHex: string,
     ownerPkOverride?: string
   ): Promise<{ contractId: string; keyHex: string }> {
-    const mediaWasmHex = await this.fetchVerifiedContractWasmHex("media-chunk");
     const derived = this.wasm.deriveMediaChunkContract({
-      mediaChunkWasmHex: mediaWasmHex,
+      codeHashHex: EXPECTED_CONTRACT_HASHES["media-chunk"],
       blobHashHex,
       layerIdHex: layer.layerId,
       layerOwnerPkHex: ownerPkOverride ?? layer.ownerPk,
@@ -3260,7 +3393,7 @@ export class FreenetWsClient {
       sigHex: sig.signatureHex,
     });
     const derived = this.wasm.deriveShardManifestContract({
-      shardManifestWasmHex: manifestWasmHex,
+      codeHashHex: EXPECTED_CONTRACT_HASHES["shard-manifest"],
       layerIdHex: layer.layerId,
     });
 
@@ -3313,10 +3446,8 @@ export class FreenetWsClient {
     >;
   }> {
     await this.connect();
-    const manifestWasmHex = await this.fetchVerifiedContractWasmHex("shard-manifest");
-    const bucketWasmHex = await this.fetchVerifiedContractWasmHex("spatial-bucket");
     const derived = this.wasm.deriveShardManifestContract({
-      shardManifestWasmHex: manifestWasmHex,
+      codeHashHex: EXPECTED_CONTRACT_HASHES["shard-manifest"],
       layerIdHex: layer.layerId,
     });
     const req = this.wasm.freenetEncodeGetContract(derived.contract_id, true);
@@ -3324,18 +3455,21 @@ export class FreenetWsClient {
       req.frame_hex,
       (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
       `get:shard-manifest:${derived.contract_id.slice(0, 8)}`,
-      4_000
+      4_000,
+      derived.contract_id,
+      derived.contract_id
     );
     const decoded = this.wasm.decodeShardManifestState(String(resp.state_hex ?? ""));
     const buckets: Record<
       string,
       { contractId: string; keyHex: string; cell: string; epoch: number; floorQ8: number; ownerPk: string }
     > = {};
+    const bucketCodeHash = EXPECTED_CONTRACT_HASHES["spatial-bucket"];
     for (const s of decoded.active_shards) {
       // Use the shard's own owner_pk snapshot (falls back to genesisOwnerPk then ownerPk) so succession NEVER orphans history!
       const shardOwnerPk = s.owner_pk_hex || layer.genesisOwnerPk || layer.ownerPk;
       const b = this.wasm.deriveSpatialBucketContract({
-        spatialBucketWasmHex: bucketWasmHex,
+        codeHashHex: bucketCodeHash,
         layerIdHex: layer.layerId,
         h3CellU64: s.cell_u64,
         epoch: s.epoch,
@@ -3450,10 +3584,8 @@ export class FreenetWsClient {
     layers: CivicLayer[];
   }> {
     await this.connect();
-    const ldiWasmHex = await this.fetchVerifiedContractWasmHex("ldi-announce");
-    const layerWasmHex = await this.fetchVerifiedContractWasmHex("layer");
     const derived = this.wasm.deriveLdiAnnounceContract({
-      ldiWasmHex,
+      codeHashHex: EXPECTED_CONTRACT_HASHES["ldi-announce"],
       tier,
       centerLatE7: Math.round(centerLat * 1e7),
       centerLonE7: Math.round(centerLon * 1e7),
@@ -3461,136 +3593,91 @@ export class FreenetWsClient {
       epoch: 0,
     });
     const negKey = `ldi:${derived.contract_id}`;
-    const decodeEntriesToLayers = (
-      stateHex: string,
-      ldiContractId: string,
-      ldiKeyHex: string,
-      fromLegacyGen: boolean
-    ): CivicLayer[] => {
-      const dec = this.wasm.decodeLdiAnnounceState(stateHex, layerWasmHex);
-      const tierNames = ["Global", "Res0", "Res1", "Res2"];
-      return dec.entries
-        .filter((e) => e.status === 0)
-        .map((e) => ({
-          layerId: e.layer_id_hex,
-          name: `Freenet Layer ${e.layer_id_hex.slice(0, 8)}… (${tierNames[e.tier] ?? "Res2"} · ${e.area_km2.toFixed(0)} km²)`,
-          description: `Discovered live from Freenet LDI${fromLegacyGen ? " (legacy gen3)" : ""} (${ldiContractId.slice(0, 12)}…) · owner pk:${e.creator_pk_hex.slice(0, 10)}…`,
-          weightClass: e.weight_class,
-          ldiTier: e.tier as 0 | 1 | 2 | 3,
-          areaKm2: Math.max(1, e.area_km2),
-          pointPowFloorQ8: e.point_pow_floor_q8,
-          genesisPointPowFloorQ8: e.point_pow_floor_q8,
-          ldiProtectedSlot: Boolean(e.protected_slot),
-          ownerPk: e.active_owner_pk_hex || e.creator_pk_hex,
-          genesisOwnerPk: e.creator_pk_hex,
-          ownerCanaryTs: e.last_activity_day && e.last_activity_day > 0 ? e.last_activity_day * 86_400 : 0,
-          ownerCanaryCadenceDays: 14,
-          parentSnapshotTips: [],
-          recentArrivals: 1,
-          center: { lat: e.center_lat, lon: e.center_lon },
-          defaultZoom: e.tier === 3 ? 12 : e.tier === 2 ? 7 : 4,
-          points: [],
-          modEvents: [],
-          vitality: {
-            layerVotes: e.vitality_score,
-            pointConfirmations: 0,
-            favoritePings: 0,
-            lastPingTs: e.last_activity_day && e.last_activity_day > 0 ? e.last_activity_day * 86_400 : 0,
-          },
-          freenetLayerContractId: e.layer_contract_id ?? undefined,
-          freenetLayerKeyHex: e.layer_contract_key_hex ?? undefined,
-          freenetH3Cell: e.cell_u64,
-          freenetLdiContractId: fromLegacyGen ? undefined : ldiContractId,
-          freenetLdiKeyHex: fromLegacyGen ? undefined : ldiKeyHex,
-          freenetLdiRecordCborHex: e.record_cbor_hex,
-          freenetGenesisCborHex: e.genesis_cbor_hex || undefined,
-          discoveredFromLdi: true,
-        }));
-    };
-
-    const mergedById = new Map<string, CivicLayer>();
-    let gen4Err: unknown = null;
     if (opts?.forceRefresh) {
       this.clearNotFound(negKey);
     }
-    if (!this.isCachedNotFound(negKey)) {
-      const req = this.wasm.freenetEncodeGetContract(derived.contract_id, true);
-      try {
-        const resp = await this.sendFrameSerialized(
-          req.frame_hex,
-          (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
-          `get:ldi:${derived.contract_id.slice(0, 8)}`,
-          opts?.timeoutMs ?? 3_500
-        );
-        this.clearNotFound(negKey);
-        this.trackContractSubscription(derived.contract_id);
-        for (const l of decodeEntriesToLayers(
-          String(resp.state_hex ?? ""),
-          derived.contract_id,
-          derived.contract_key_hex,
-          false
-        )) {
-          mergedById.set(l.layerId, l);
-        }
-      } catch (err) {
-        gen4Err = err;
-        const msg = String((err as Error)?.message ?? "").toLowerCase();
-        if (msg.includes("not found") || msg.includes("notfound") || msg.includes("missing")) {
-          this.markNotFound(negKey, 45_000);
-        }
-      }
+    if (this.isCachedNotFound(negKey)) {
+      return {
+        ldiContractId: derived.contract_id,
+        ldiKeyHex: derived.contract_key_hex,
+        layers: [],
+      };
     }
-
-    // Dual-Read legacy LDI generation 3 (`c73195c6...`) so pre-upgrade layers remain discoverable!
+    const req = this.wasm.freenetEncodeGetContract(derived.contract_id, true);
+    let resp: Record<string, unknown>;
     try {
-      const legacyDerived = this.wasm.deriveLdiAnnounceContract({
-        codeHashHex: FreenetWsClient.LEGACY_LDI_GEN3_CODE_HASH_HEX,
-        tier,
-        centerLatE7: Math.round(centerLat * 1e7),
-        centerLonE7: Math.round(centerLon * 1e7),
-        cellU64Override: cellOverride,
-        epoch: 0,
-      });
-      const legacyNegKey = `ldi:${legacyDerived.contract_id}`;
-      if (opts?.forceRefresh) this.clearNotFound(legacyNegKey);
-      if (legacyDerived.contract_id !== derived.contract_id && !this.isCachedNotFound(legacyNegKey)) {
-        const lReq = this.wasm.freenetEncodeGetContract(legacyDerived.contract_id, false);
-        try {
-          const lResp = await this.sendFrameSerialized(
-            lReq.frame_hex,
-            (m) => m.kind === "get_response" && m.contract_id === legacyDerived.contract_id,
-            `get:ldi-v3:${legacyDerived.contract_id.slice(0, 8)}`,
-            Math.min(1_400, opts?.timeoutMs ?? 1_400)
-          );
-          this.clearNotFound(legacyNegKey);
-          for (const l of decodeEntriesToLayers(
-            String(lResp.state_hex ?? ""),
-            legacyDerived.contract_id,
-            legacyDerived.contract_key_hex,
-            true
-          )) {
-            if (!mergedById.has(l.layerId)) {
-              mergedById.set(l.layerId, l);
-            }
-          }
-        } catch (lErr) {
-          const msg = String((lErr as Error)?.message ?? "").toLowerCase();
-          if (msg.includes("not found") || msg.includes("notfound") || msg.includes("missing")) {
-            this.markNotFound(legacyNegKey, 60_000);
-          }
-        }
+      resp = await this.sendFrameSerialized(
+        req.frame_hex,
+        (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
+        `get:ldi:${derived.contract_id.slice(0, 8)}`,
+        opts?.timeoutMs ?? 3_500,
+        derived.contract_id,
+        derived.contract_id
+      );
+      this.clearNotFound(negKey);
+    } catch (err) {
+      const msg = String((err as Error)?.message ?? "").toLowerCase();
+      if (
+        msg.includes("not found") ||
+        msg.includes("notfound") ||
+        msg.includes("missing") ||
+        msg.includes("get failed") ||
+        msg.includes("failed to get")
+      ) {
+        this.markNotFound(negKey, 45_000);
+      } else if (msg.includes("timed out")) {
+        this.markNotFound(negKey, 15_000);
       }
-    } catch {
-      // ignore legacy dual-read errors
+      throw err;
     }
 
-    if (mergedById.size === 0 && gen4Err) {
-      throw gen4Err;
-    }
+    const dec = this.wasm.decodeLdiAnnounceState(
+      String(resp.state_hex ?? ""),
+      undefined,
+      EXPECTED_CONTRACT_HASHES["layer"]
+    );
+    const tierNames = ["Global", "Res0", "Res1", "Res2"];
+    const layers: CivicLayer[] = dec.entries
+      .filter((e) => e.status === 0)
+      .map((e) => ({
+        layerId: e.layer_id_hex,
+        name: `Freenet Layer ${e.layer_id_hex.slice(0, 8)}… (${tierNames[e.tier] ?? "Res2"} · ${e.area_km2.toFixed(0)} km²)`,
+        description: `Discovered live from Freenet LDI (${derived.contract_id.slice(0, 12)}…) · owner pk:${e.creator_pk_hex.slice(0, 10)}…`,
+        weightClass: e.weight_class,
+        ldiTier: e.tier as 0 | 1 | 2 | 3,
+        areaKm2: Math.max(1, e.area_km2),
+        pointPowFloorQ8: e.point_pow_floor_q8,
+        genesisPointPowFloorQ8: e.point_pow_floor_q8,
+        ldiProtectedSlot: Boolean(e.protected_slot),
+        ownerPk: e.active_owner_pk_hex || e.creator_pk_hex,
+        genesisOwnerPk: e.creator_pk_hex,
+        ownerCanaryTs: e.last_activity_day && e.last_activity_day > 0 ? e.last_activity_day * 86_400 : 0,
+        ownerCanaryCadenceDays: 14,
+        parentSnapshotTips: [],
+        recentArrivals: 1,
+        center: { lat: e.center_lat, lon: e.center_lon },
+        defaultZoom: e.tier === 3 ? 12 : e.tier === 2 ? 7 : 4,
+        points: [],
+        modEvents: [],
+        vitality: {
+          layerVotes: e.vitality_score,
+          pointConfirmations: 0,
+          favoritePings: 0,
+          lastPingTs: e.last_activity_day && e.last_activity_day > 0 ? e.last_activity_day * 86_400 : 0,
+        },
+        freenetLayerContractId: e.layer_contract_id ?? undefined,
+        freenetLayerKeyHex: e.layer_contract_key_hex ?? undefined,
+        freenetH3Cell: e.cell_u64,
+        freenetLdiContractId: derived.contract_id,
+        freenetLdiKeyHex: derived.contract_key_hex,
+        freenetLdiRecordCborHex: e.record_cbor_hex,
+        freenetGenesisCborHex: e.genesis_cbor_hex || undefined,
+        discoveredFromLdi: true,
+      }));
     return {
       ldiContractId: derived.contract_id,
       ldiKeyHex: derived.contract_key_hex,
-      layers: Array.from(mergedById.values()),
+      layers,
     };
   }
 
@@ -3688,8 +3775,12 @@ export class FreenetWsClient {
     const resp = await this.sendFrameSerialized(
       put.frame_hex,
       (m) => this.isPutAck(m, put.contract_id),
-      `put:pow-signal:${put.contract_id.slice(0, 8)}`
+      `put:pow-signal:${put.contract_id.slice(0, 8)}`,
+      30_000,
+      put.contract_id,
+      put.contract_id
     );
+    this.clearNotFound(`powsig:${epoch72h}`);
     return {
       ballotIdHex: fin.ballot_id_hex!,
       workUnits: fin.work_units ?? 1,
@@ -3698,23 +3789,39 @@ export class FreenetWsClient {
     };
   }
 
-  /** Fetch live 72h `PowSignalContract` Deboost/Defend totals for a single epoch. */
+  /** Fetch live 72h `PowSignalContract` Deboost/Defend totals for a single epoch (with negative caching). */
   async fetchPowSignalTotals(
     nowTs: number,
     epochOverride?: number,
     timeoutMs = 2_500
   ): Promise<Map<string, { deboostUnits: number; defendUnits: number; btcAnchoredDeboostUnits?: number; btcAnchoredDefendUnits?: number }>> {
     await this.connect();
-    const signalWasmHex = await this.fetchVerifiedContractWasmHex("pow-signal");
-    const epoch72h = epochOverride ?? Math.floor(nowTs / (72 * 3600));
-    const derived = this.wasm.derivePowSignalContract({ powSignalWasmHex: signalWasmHex, epoch72h });
+    const curEpoch = Math.floor(nowTs / (72 * 3600));
+    const epoch72h = epochOverride ?? curEpoch;
+    const negKey = `powsig:${epoch72h}`;
+    if (this.isCachedNotFound(negKey)) {
+      return new Map();
+    }
+    const derived = this.wasm.derivePowSignalContract({
+      codeHashHex: EXPECTED_CONTRACT_HASHES["pow-signal"],
+      epoch72h,
+    });
     const req = this.wasm.freenetEncodeGetContract(derived.contract_id, false);
-    const resp = await this.sendFrameSerialized(
-      req.frame_hex,
-      (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
-      `get:pow-signal:${derived.contract_id.slice(0, 8)}`,
-      timeoutMs
-    );
+    let resp: Record<string, unknown>;
+    try {
+      resp = await this.sendFrameSerialized(
+        req.frame_hex,
+        (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
+        `get:pow-signal:${derived.contract_id.slice(0, 8)}`,
+        timeoutMs,
+        derived.contract_id
+      );
+      this.clearNotFound(negKey);
+    } catch (err) {
+      // Completed historical epochs (E-1..E-3) rarely change: negative-cache 15m; current epoch 45s.
+      this.markNotFound(negKey, epoch72h < curEpoch ? 15 * 60_000 : 45_000);
+      throw err;
+    }
     const dec = this.wasm.decodePowSignalState(
       String(resp.state_hex ?? ""),
       epoch72h,
@@ -3951,9 +4058,8 @@ export class FreenetWsClient {
     manifestContractId: string;
   }> {
     await this.connect();
-    const manifestWasmHex = await this.fetchVerifiedContractWasmHex("media-manifest");
     const derived = this.wasm.deriveMediaManifestContract({
-      mediaManifestWasmHex: manifestWasmHex,
+      codeHashHex: EXPECTED_CONTRACT_HASHES["media-manifest"],
       blobHashHex,
     });
     const req = this.wasm.freenetEncodeGetContract(derived.contract_id, false);
@@ -3961,15 +4067,16 @@ export class FreenetWsClient {
       req.frame_hex,
       (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
       `get:media-manifest:${derived.contract_id.slice(0, 8)}`,
-      10_000
+      10_000,
+      derived.contract_id
     );
     const dec = this.wasm.decodeMediaManifestState(String(resp.state_hex ?? ""));
     const mimeType = mimeIdToType(dec.mime_id);
     const parts: Uint8Array[] = [];
     let totalLen = 0;
     for (const chHash of dec.chunk_hashes_hex) {
-      const chBind = await this.deriveMediaChunkBinding(layer, chHash);
-      const ch = await this.fetchMediaChunk(chBind.contractId);
+      // Try both current ownerPk and genesisOwnerPk so pre-succession multi-chunk media stays readable!
+      const ch = await this.fetchMediaChunkByHash(layer, chHash);
       if (ch.retired) {
         return {
           retired: true,
@@ -4011,9 +4118,8 @@ export class FreenetWsClient {
       throw new Error("user-delegate not initialized");
     }
     await this.connect();
-    const manifestWasmHex = await this.fetchVerifiedContractWasmHex("media-manifest");
     const derived = this.wasm.deriveMediaManifestContract({
-      mediaManifestWasmHex: manifestWasmHex,
+      codeHashHex: EXPECTED_CONTRACT_HASHES["media-manifest"],
       blobHashHex,
     });
     const req = this.wasm.freenetEncodeGetContract(derived.contract_id, false);
@@ -4255,9 +4361,8 @@ export class FreenetWsClient {
     floorQ8: number
   ): Promise<{ tileContractId: string; tileKeyHex: string; points: CivicPoint[] }> {
     await this.connect();
-    const tileIndexWasmHex = await this.fetchVerifiedContractWasmHex("tile-index");
     const derived = this.wasm.deriveTileIndexContract({
-      tileIndexWasmHex,
+      codeHashHex: EXPECTED_CONTRACT_HASHES["tile-index"],
       layerIdHex: layer.layerId,
       h3CellU64,
       epoch,
@@ -4268,7 +4373,9 @@ export class FreenetWsClient {
       req.frame_hex,
       (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
       `get:tile-index:${derived.contract_id.slice(0, 8)}`,
-      5_000
+      5_000,
+      derived.contract_id,
+      derived.contract_id
     );
     const dec = this.wasm.decodeTileIndexState(String(resp.state_hex ?? ""));
     const points: CivicPoint[] = dec.points.map((s) => ({
@@ -4310,9 +4417,11 @@ export class FreenetWsClient {
     contractKeyHex: string;
     stateHex: string;
     isEvent: boolean;
+    floorQ8: number;
+    ownerPk: string;
   }> {
     await this.connect();
-    const pointHeavyWasmHex = await this.fetchVerifiedContractWasmHex("point-heavy");
+    const pointHeavyCodeHash = EXPECTED_CONTRACT_HASHES["point-heavy"];
     // Try current floor, genesis floor, AND all known intermediate Raid shard floors!
     const shardFloors = [
       ...Object.values(layer.freenetBuckets ?? {}).map((b) => b.floorQ8),
@@ -4336,7 +4445,7 @@ export class FreenetWsClient {
         for (const isEvent of tryFlags) {
           try {
             const derived = this.wasm.derivePointHeavyContract({
-              pointHeavyWasmHex,
+              codeHashHex: pointHeavyCodeHash,
               layerIdHex: layer.layerId,
               pointIdHex,
               layerOwnerPkHex: ownerPkCandidate,
@@ -4348,7 +4457,9 @@ export class FreenetWsClient {
             req.frame_hex,
             (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
             `get:point-heavy:${derived.contract_id.slice(0, 8)}`,
-            6_000
+            6_000,
+            derived.contract_id,
+            derived.contract_id
           );
           const stateHex = String(resp.state_hex ?? "");
           const dec = this.wasm.decodePointHeavyState(stateHex);
@@ -4392,6 +4503,8 @@ export class FreenetWsClient {
             contractKeyHex: derived.contract_key_hex,
             stateHex,
             isEvent,
+            floorQ8,
+            ownerPk: ownerPkCandidate,
           };
         } catch (err) {
           lastErr = err as Error;
@@ -4419,7 +4532,7 @@ export class FreenetWsClient {
       (live.point.revisions?.reduce((mx, r) => Math.max(mx, r.revisionSeq), 0) ?? 0) + 1;
     const vocabIdHex = this.wasm.blake3Hex(utf8ToHex(`geolattice:vocab:default:v1:${layer.name}`));
     const nowTs = Math.floor(Date.now() / 1000);
-    const floorQ8 = layer.pointPowFloorQ8;
+    const floorQ8 = live.floorQ8;
 
     const prep1 = this.wasm.preparePointRevision({
       layerIdHex: layer.layerId,
@@ -4450,7 +4563,7 @@ export class FreenetWsClient {
       existingStateHex: live.stateHex,
       layerIdHex: layer.layerId,
       targetPointIdHex: pt.pointId,
-      layerOwnerPkHex: layer.ownerPk,
+      layerOwnerPkHex: live.ownerPk,
       revisionSeq: nextSeq,
       authorPkHex,
       createdTs: nowTs,

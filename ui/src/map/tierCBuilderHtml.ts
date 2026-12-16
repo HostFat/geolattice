@@ -250,7 +250,7 @@ export function buildStandalonePackBuilderHtml(prefill?: {
           city = parts[0].trim();
           coordPart = parts.slice(1).join(" ").trim();
         }
-        const m = coordPart.match(/(-?\\d{1,2}\\.\\d+)\\s*[,\\s]+\\s*(-?\\d{1,3}\\.\\d+)/);
+        const m = coordPart.match(/(-?\\d{1,2}(?:\\.\\d+)?)\\s*[,\\s]+\\s*(-?\\d{1,3}(?:\\.\\d+)?)/);
         if (!m) return false;
         const lat = Number(m[1]);
         const lon = Number(m[2]);
@@ -356,8 +356,8 @@ export function buildStandalonePackBuilderHtml(prefill?: {
       function buildOverpassQuery(bbox, detail) {
         const hwFilter =
           detail === "major"
-            ? '["highway"~"^(motorway|trunk|primary|secondary|tertiary)$"]'
-            : '["highway"~"^(motorway|trunk|primary|secondary|tertiary|residential|unclassified)$"]';
+            ? '["highway"~"^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link)$"]'
+            : '["highway"~"^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|residential|unclassified)$"]';
         return (
           "[out:json][timeout:55][maxsize:16777216];(" +
           "way" + hwFilter + "(" + bbox + ");" +
@@ -547,10 +547,10 @@ export function buildStandalonePackBuilderHtml(prefill?: {
 
         const dLat = radiusKm / 111.0;
         const dLon = radiusKm / (111.0 * Math.max(0.2, Math.cos((lat * Math.PI) / 180)));
-        const minLat = lat - dLat;
-        const maxLat = lat + dLat;
-        const minLon = lon - dLon;
-        const maxLon = lon + dLon;
+        const minLat = Math.max(-85, lat - dLat);
+        const maxLat = Math.min(85, lat + dLat);
+        const minLon = Math.max(-180, lon - dLon);
+        const maxLon = Math.min(180, lon + dLon);
 
         const split = radiusKm >= 7 ? 2 : 1;
         const boxes = [];
