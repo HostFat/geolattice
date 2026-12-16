@@ -87,6 +87,29 @@ impl SignalState {
         true
     }
 
+    /// Incremental validation for `#[contract(update_validates)]`: verifies only
+    /// incoming signals whose exact full value is not already in trusted `existing`.
+    pub fn validate_incremental(&self, existing: &Self, params: &SignalParams) -> bool {
+        if self.signals.len() > params.max_signals as usize {
+            return false;
+        }
+        for (slot, sig) in &self.signals {
+            if existing.signals.get(slot) == Some(sig) {
+                continue;
+            }
+            if &sig.slot_key() != slot {
+                return false;
+            }
+            if sig
+                .verify_self(&params.layer_id, params.signal_pow_q8, params.report_pow_q8)
+                .is_err()
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     pub fn merge_in_place(&mut self, other: Self, params: &SignalParams) {
         for (slot, sig) in other.signals {
             match self.signals.get(&slot) {
@@ -128,7 +151,7 @@ impl SignalState {
 
 pub struct SignalContract;
 
-#[contract]
+#[contract(update_validates)]
 impl ContractInterface for SignalContract {
     fn validate_state(
         parameters: Parameters<'static>,
@@ -153,32 +176,28 @@ impl ContractInterface for SignalContract {
         let params = SignalParams::from_bytes(parameters.as_ref())?;
         let mut current: SignalState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
-        if !current.validate(&params) {
-            return Err(ContractError::InvalidState);
-        }
 
         let before = current.clone();
         for item in data {
-            let bytes: &[u8] = match &item {
-                UpdateData::State(s) => s.as_ref(),
-                UpdateData::Delta(d) => d.as_ref(),
-                UpdateData::StateAndDelta { state, .. } => state.as_ref(),
+            let chunks: [&[u8]; 2] = match &item {
+                UpdateData::State(s) => [s.as_ref(), &[]],
+                UpdateData::Delta(d) => [d.as_ref(), &[]],
+                UpdateData::StateAndDelta { state, delta } => [state.as_ref(), delta.as_ref()],
                 _ => continue,
             };
-            if bytes.is_empty() {
-                continue;
+            for bytes in chunks {
+                if bytes.is_empty() {
+                    continue;
+                }
+                let incoming: SignalState =
+                    cbor_decode_strict(bytes).map_err(|_| ContractError::InvalidUpdate)?;
+                if !incoming.validate_incremental(&current, &params) {
+                    return Err(ContractError::InvalidUpdate);
+                }
+                current.merge_in_place(incoming, &params);
             }
-            let incoming: SignalState =
-                cbor_decode_strict(bytes).map_err(|_| ContractError::InvalidUpdate)?;
-            if !incoming.validate(&params) {
-                return Err(ContractError::InvalidUpdate);
-            }
-            current.merge_in_place(incoming, &params);
         }
 
-        if !current.validate(&params) {
-            return Err(ContractError::InvalidUpdate);
-        }
         if current == before {
             Ok(UpdateModification::valid(state))
         } else {

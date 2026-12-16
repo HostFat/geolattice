@@ -182,6 +182,69 @@ impl LdiAnnounceState {
         true
     }
 
+    /// Incremental validation for `#[contract(update_validates)]`: verifies only
+    /// incoming entries, counter-claims, and vitality pings not already identical in `existing`.
+    pub fn validate_incremental(&self, existing: &Self, params: &LdiAnnounceParams) -> bool {
+        if self.entries.len() > params.max_entries as usize
+            || self.counter_claims.len() > params.max_counter_claims as usize
+            || self.vitality_pings.len() > MAX_VITALITY_PINGS
+        {
+            return false;
+        }
+        for (layer_id, rec) in &self.entries {
+            if existing.entries.get(layer_id) == Some(rec) {
+                continue;
+            }
+            if &rec.entry.layer_id != layer_id {
+                return false;
+            }
+            if rec
+                .verify_self(
+                    params.tier,
+                    params.cell,
+                    params.epoch,
+                    params.shard_id,
+                    params.shard_count,
+                    params.min_announce_pow_q8,
+                    params.min_update_pow_q8,
+                    params.q_succession_min,
+                    params.q_fork_min,
+                )
+                .is_err()
+            {
+                return false;
+            }
+        }
+        for ((layer_id, challenger_pk), cc) in &self.counter_claims {
+            if existing.counter_claims.get(&(*layer_id, *challenger_pk)) == Some(cc) {
+                continue;
+            }
+            if &cc.layer_id != layer_id || &cc.challenger_pk != challenger_pk {
+                return false;
+            }
+            if !self.entries.contains_key(layer_id) && !existing.entries.contains_key(layer_id) {
+                return false;
+            }
+            if cc.verify_self(params.min_counter_claim_pow_q8).is_err() {
+                return false;
+            }
+        }
+        for ((epoch_72h, layer_id, author_tag), vp) in &self.vitality_pings {
+            if existing.vitality_pings.get(&(*epoch_72h, *layer_id, *author_tag)) == Some(vp) {
+                continue;
+            }
+            if vp.epoch_72h != *epoch_72h
+                || &vp.layer_id != layer_id
+                || &vp.author_tag != author_tag
+                || (!self.entries.contains_key(layer_id) && !existing.entries.contains_key(layer_id))
+                || vp.verify_self().is_err()
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     pub fn merge_in_place(&mut self, other: Self, params: &LdiAnnounceParams) {
         for (lid, rec) in other.entries {
             match self.entries.get(&lid) {
@@ -286,7 +349,7 @@ impl LdiAnnounceState {
 
 pub struct LdiAnnounceContract;
 
-#[contract]
+#[contract(update_validates)]
 impl ContractInterface for LdiAnnounceContract {
     fn validate_state(
         parameters: Parameters<'static>,
@@ -313,31 +376,35 @@ impl ContractInterface for LdiAnnounceContract {
         let params = LdiAnnounceParams::from_bytes(parameters.as_ref())?;
         let mut current: LdiAnnounceState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
-        if !current.validate(&params) {
-            return Err(ContractError::InvalidState);
-        }
 
+        let before = current.clone();
         for item in data {
-            let raw: &[u8] = match &item {
-                UpdateData::State(s) => s.as_ref(),
-                UpdateData::Delta(d) => d.as_ref(),
-                UpdateData::StateAndDelta { state, .. } => state.as_ref(),
+            let chunks: [&[u8]; 2] = match &item {
+                UpdateData::State(s) => [s.as_ref(), &[]],
+                UpdateData::Delta(d) => [d.as_ref(), &[]],
+                UpdateData::StateAndDelta { state, delta } => [state.as_ref(), delta.as_ref()],
                 _ => continue,
             };
-            if raw.is_empty() {
-                continue;
+            for raw in chunks {
+                if raw.is_empty() {
+                    continue;
+                }
+                let incoming: LdiAnnounceState =
+                    cbor_decode_strict(raw).map_err(|_| ContractError::InvalidUpdate)?;
+                if !incoming.validate_incremental(&current, &params) {
+                    return Err(ContractError::InvalidUpdate);
+                }
+                current.merge_in_place(incoming, &params);
             }
-            let incoming: LdiAnnounceState =
-                cbor_decode_strict(raw).map_err(|_| ContractError::InvalidUpdate)?;
-            if !incoming.validate(&params) {
-                return Err(ContractError::InvalidUpdate);
-            }
-            current.merge_in_place(incoming, &params);
         }
 
-        let encoded =
-            cbor_encode_canonical(&current).map_err(|_| ContractError::InvalidUpdate)?;
-        Ok(UpdateModification::valid(State::from(encoded)))
+        if current == before {
+            Ok(UpdateModification::valid(state))
+        } else {
+            let encoded =
+                cbor_encode_canonical(&current).map_err(|_| ContractError::InvalidUpdate)?;
+            Ok(UpdateModification::valid(State::from(encoded)))
+        }
     }
 
     fn summarize_state(

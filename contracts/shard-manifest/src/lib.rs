@@ -196,6 +196,107 @@ impl ShardManifestState {
         true
     }
 
+    /// Incremental validation for `#[contract(update_validates)]`: verifies only
+    /// incoming manifest records whose exact full value is not already in trusted `existing`.
+    pub fn validate_incremental(&self, existing: &Self, params: &ShardManifestParams) -> bool {
+        if self.compactions.len() > MAX_COMPACTIONS
+            || self.attestations.len() > MAX_ATTESTATIONS
+            || self.overflows.len() > MAX_OVERFLOWS
+            || self.splits.len() > MAX_SPLITS
+            || self.active_shards.len() > MAX_ACTIVE_SHARDS
+        {
+            return false;
+        }
+
+        for (cid, comp) in &self.compactions {
+            if existing.compactions.get(cid) == Some(comp) {
+                continue;
+            }
+            if &comp.compaction_id() != cid {
+                return false;
+            }
+            if comp
+                .verify_self(&params.layer_id, params.shard_key, params.min_pow_q8)
+                .is_err()
+            {
+                return false;
+            }
+        }
+
+        for (aid, att) in &self.attestations {
+            if existing.attestations.get(aid) == Some(att) {
+                continue;
+            }
+            if &att.attestation_id() != aid {
+                return false;
+            }
+            let Some(comp) = self
+                .compactions
+                .get(&att.compaction_id)
+                .or_else(|| existing.compactions.get(&att.compaction_id))
+            else {
+                return false;
+            };
+            if att.verify_against(comp, params.min_pow_q8).is_err() {
+                return false;
+            }
+        }
+
+        for (&ep, ov) in &self.overflows {
+            if existing.overflows.get(&ep) == Some(ov) {
+                continue;
+            }
+            if ov.saturated_epoch != ep {
+                return false;
+            }
+            if ov
+                .verify_self(&params.layer_id, params.shard_key, params.min_pow_q8)
+                .is_err()
+            {
+                return false;
+            }
+        }
+
+        for (&ep, sp) in &self.splits {
+            if existing.splits.get(&ep) == Some(sp) {
+                continue;
+            }
+            if sp.split.split_epoch != ep {
+                return false;
+            }
+            if sp
+                .verify_self(&params.layer_id, params.shard_key, params.min_pow_q8)
+                .is_err()
+            {
+                return false;
+            }
+        }
+
+        let effective_shard_pow = params.min_pow_q8.max(MIN_ACTIVE_SHARD_POW_Q8);
+        let mut declarer_counts: BTreeMap<PubKey, usize> = BTreeMap::new();
+        for (&(cell, epoch), entry) in &self.active_shards {
+            let c = declarer_counts.entry(entry.declarer_pk).or_insert(0);
+            *c += 1;
+            if *c > MAX_ACTIVE_SHARDS_PER_DECLARER {
+                return false;
+            }
+            if existing.active_shards.get(&(cell, epoch)) == Some(entry) {
+                continue;
+            }
+            if entry.cell != cell || entry.epoch != epoch {
+                return false;
+            }
+            if entry
+                .verify_self(&params.layer_id, effective_shard_pow)
+                .is_err()
+            {
+                return false;
+            }
+        }
+
+        true
+    }
+
     pub fn merge_in_place(&mut self, other: Self) {
         for (cid, comp) in other.compactions {
             self.compactions.entry(cid).or_insert(comp);
@@ -321,7 +422,7 @@ impl ShardManifestState {
 
 pub struct ShardManifestContract;
 
-#[contract]
+#[contract(update_validates)]
 impl ContractInterface for ShardManifestContract {
     fn validate_state(
         parameters: Parameters<'static>,
@@ -346,32 +447,28 @@ impl ContractInterface for ShardManifestContract {
         let params = ShardManifestParams::from_bytes(parameters.as_ref())?;
         let mut current: ShardManifestState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
-        if !current.validate(&params) {
-            return Err(ContractError::InvalidState);
-        }
 
         let before = current.clone();
         for item in data {
-            let bytes: &[u8] = match &item {
-                UpdateData::State(s) => s.as_ref(),
-                UpdateData::Delta(d) => d.as_ref(),
-                UpdateData::StateAndDelta { state, .. } => state.as_ref(),
+            let chunks: [&[u8]; 2] = match &item {
+                UpdateData::State(s) => [s.as_ref(), &[]],
+                UpdateData::Delta(d) => [d.as_ref(), &[]],
+                UpdateData::StateAndDelta { state, delta } => [state.as_ref(), delta.as_ref()],
                 _ => continue,
             };
-            if bytes.is_empty() {
-                continue;
+            for bytes in chunks {
+                if bytes.is_empty() {
+                    continue;
+                }
+                let incoming: ShardManifestState =
+                    cbor_decode_strict(bytes).map_err(|_| ContractError::InvalidUpdate)?;
+                if !incoming.validate_incremental(&current, &params) {
+                    return Err(ContractError::InvalidUpdate);
+                }
+                current.merge_in_place(incoming);
             }
-            let incoming: ShardManifestState =
-                cbor_decode_strict(bytes).map_err(|_| ContractError::InvalidUpdate)?;
-            if !incoming.validate(&params) {
-                return Err(ContractError::InvalidUpdate);
-            }
-            current.merge_in_place(incoming);
         }
 
-        if !current.validate(&params) {
-            return Err(ContractError::InvalidUpdate);
-        }
         if current == before {
             Ok(UpdateModification::valid(state))
         } else {

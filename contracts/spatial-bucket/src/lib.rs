@@ -136,6 +136,69 @@ impl SpatialBucketState {
         true
     }
 
+    /// Incremental validation for `#[contract(update_validates)]`:
+    /// `existing` is already trusted (validated when stored by the node). Only records
+    /// whose exact full value (key + signed fields + PoW + signature) is not already
+    /// present in `existing` undergo Ed25519 + BLAKE3 verification.
+    pub fn validate_incremental(&self, existing: &Self, params: &SpatialBucketParams) -> bool {
+        if self.points.len() > params.max_points as usize
+            || self.revisions.len() > params.max_revisions as usize
+        {
+            return false;
+        }
+
+        for (pid, pt) in &self.points {
+            if existing.points.get(pid) == Some(pt) {
+                continue;
+            }
+            if &pt.header.header_hash() != pid
+                || pt.header.layer_id != params.layer_id
+                || pt.header.created_ts < params.min_created_ts
+            {
+                return false;
+            }
+            let Ok(pt_bytes) = cbor_encode_canonical(pt) else {
+                return false;
+            };
+            if pt_bytes.len() > MAX_LIGHT_POINT_BYTES {
+                return false;
+            }
+            if pt.verify_complete(params.floor_q8).is_err() {
+                return false;
+            }
+        }
+
+        for (rid, rev) in &self.revisions {
+            if existing.revisions.get(rid) == Some(rev) {
+                continue;
+            }
+            if &rev.revision_id() != rid {
+                return false;
+            }
+            let Some(target) = self
+                .points
+                .get(&rev.target_point_id)
+                .or_else(|| existing.points.get(&rev.target_point_id))
+            else {
+                return false;
+            };
+            let Ok(rev_bytes) = cbor_encode_canonical(rev) else {
+                return false;
+            };
+            if rev_bytes.len() > MAX_LIGHT_REVISION_BYTES {
+                return false;
+            }
+            if rev
+                .verify_against(&target.header, &params.owner_set_snapshot, params.floor_q8)
+                .is_err()
+            {
+                return false;
+            }
+        }
+
+        true
+    }
+
     pub fn merge_in_place(&mut self, other: Self, params: &SpatialBucketParams) {
         for (pid, pt) in other.points {
             self.points.entry(pid).or_insert(pt);
@@ -191,7 +254,7 @@ impl SpatialBucketState {
 
 pub struct SpatialBucketContract;
 
-#[contract]
+#[contract(update_validates)]
 impl ContractInterface for SpatialBucketContract {
     fn validate_state(
         parameters: Parameters<'static>,
@@ -216,32 +279,28 @@ impl ContractInterface for SpatialBucketContract {
         let params = SpatialBucketParams::from_bytes(parameters.as_ref())?;
         let mut current: SpatialBucketState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
-        if !current.validate(&params) {
-            return Err(ContractError::InvalidState);
-        }
 
         let before = current.clone();
         for item in data {
-            let bytes: &[u8] = match &item {
-                UpdateData::State(s) => s.as_ref(),
-                UpdateData::Delta(d) => d.as_ref(),
-                UpdateData::StateAndDelta { state, .. } => state.as_ref(),
+            let chunks: [&[u8]; 2] = match &item {
+                UpdateData::State(s) => [s.as_ref(), &[]],
+                UpdateData::Delta(d) => [d.as_ref(), &[]],
+                UpdateData::StateAndDelta { state, delta } => [state.as_ref(), delta.as_ref()],
                 _ => continue,
             };
-            if bytes.is_empty() {
-                continue;
+            for bytes in chunks {
+                if bytes.is_empty() {
+                    continue;
+                }
+                let incoming: SpatialBucketState =
+                    cbor_decode_strict(bytes).map_err(|_| ContractError::InvalidUpdate)?;
+                if !incoming.validate_incremental(&current, &params) {
+                    return Err(ContractError::InvalidUpdate);
+                }
+                current.merge_in_place(incoming, &params);
             }
-            let incoming: SpatialBucketState =
-                cbor_decode_strict(bytes).map_err(|_| ContractError::InvalidUpdate)?;
-            if !incoming.validate(&params) {
-                return Err(ContractError::InvalidUpdate);
-            }
-            current.merge_in_place(incoming, &params);
         }
 
-        if !current.validate(&params) {
-            return Err(ContractError::InvalidUpdate);
-        }
         if current == before {
             Ok(UpdateModification::valid(state))
         } else {
@@ -429,5 +488,51 @@ mod tests {
         assert_eq!(left, right);
         assert_eq!(left.points.len(), 2);
         assert!(left.validate(&params));
+    }
+
+    #[test]
+    fn update_validates_rejects_corrupted_sig_reusing_existing_id() {
+        let params = SpatialBucketParams {
+            layer_id: Hash32([0x12; 32]),
+            h3_cell: 0x861e804fffffff,
+            epoch: 0,
+            floor_q8: 6 * 256,
+            owner_set_snapshot: [public_key_from_seed(&OWNER_SEED)].into_iter().collect(),
+            min_created_ts: 1_700_000_000,
+            max_points: 10,
+            max_revisions: 10,
+        };
+        let p1 = make_point(params.layer_id, &AUTHOR_SEED, 1_800_000_001, "valid-1");
+        let p2 = make_point(params.layer_id, &AUTHOR_SEED, 1_800_000_002, "valid-2");
+        let pid1 = p1.header.header_hash();
+
+        let mut base = SpatialBucketState::empty();
+        base.points.insert(pid1, p1.clone());
+        let p_bytes = Parameters::from(cbor_encode_canonical(&params).unwrap());
+        let s_base = State::from(cbor_encode_canonical(&base).unwrap());
+
+        // 1. Valid incremental update merges cleanly & passes full validate_state
+        let mut delta_ok = SpatialBucketState::empty();
+        delta_ok.points.insert(p2.header.header_hash(), p2);
+        let d_ok = UpdateData::Delta(StateDelta::from(cbor_encode_canonical(&delta_ok).unwrap()));
+        let merged = SpatialBucketContract::update_state(p_bytes.clone(), s_base.clone(), vec![d_ok])
+            .expect("valid incremental delta must succeed");
+        let merged_state = merged.new_state.expect("merged state expected");
+        assert_eq!(
+            SpatialBucketContract::validate_state(p_bytes.clone(), merged_state.clone(), RelatedContracts::default())
+                .unwrap(),
+            ValidateResult::Valid
+        );
+
+        // 2. Forged record reusing existing `pid1` with corrupted signature MUST be rejected!
+        let mut forged = p1;
+        forged.header.author_sig.0[0] ^= 0xff;
+        let mut bad_delta = SpatialBucketState::empty();
+        bad_delta.points.insert(pid1, forged);
+        let d_bad = UpdateData::Delta(StateDelta::from(cbor_encode_canonical(&bad_delta).unwrap()));
+        assert!(
+            SpatialBucketContract::update_state(p_bytes, merged_state, vec![d_bad]).is_err(),
+            "corrupted signature reusing existing ID must fail incremental validation!"
+        );
     }
 }

@@ -285,3 +285,51 @@ stdlib = "0.12.3"
 code_hash = "3e4bf6458d00b70d7ebf861c0b4ffdecbd11df29bafa69465450cf7fbe6d70cd"
 recorded_at = "2026-12-14"
 note = "v0.3.0 — hardened active_shards: 16-bit PoW floor, higher-floor anti-shadowing tie-break, per-declarer 64-shard cap, and owner_pk snapshot for succession continuity"
+
+[[entry]]
+component = "spatial-bucket"
+generation = 3
+stdlib = "0.12.3"
+code_hash = "d2c3e922434387af29848a198b4e7ad51221e0e75d844766a1a8aff1995ad65d"
+recorded_at = "2026-12-16"
+note = "v0.2.0 — #[contract(update_validates)] incremental delta validation (full-struct equality) + crypto opt-level = 3 (ed25519-dalek, curve25519-dalek, blake3)"
+
+[[entry]]
+component = "mod-filter"
+generation = 3
+stdlib = "0.12.3"
+code_hash = "9bbc03c684288453fe2a623951ebf5253070317c4c92425567da99cb438bf942"
+recorded_at = "2026-12-16"
+note = "v0.3.0 — #[contract(update_validates)] incremental delta validation + crypto opt-level = 3"
+
+[[entry]]
+component = "signal"
+generation = 3
+stdlib = "0.12.3"
+code_hash = "300afbfadaaf7d38caacf0a9dd1f8c463850a30513fe3be4f3ab37643dcabc81"
+recorded_at = "2026-12-16"
+note = "v0.2.0 — #[contract(update_validates)] incremental delta validation + crypto opt-level = 3"
+
+[[entry]]
+component = "ldi-announce"
+generation = 3
+stdlib = "0.12.3"
+code_hash = "c73195c619e2c79a9f3e30f0f9223b082c002a83e362f9dbe8bc7691ce6c4aab"
+recorded_at = "2026-12-16"
+note = "v0.3.0 — #[contract(update_validates)] incremental delta validation + crypto opt-level = 3"
+
+[[entry]]
+component = "shard-manifest"
+generation = 4
+stdlib = "0.12.3"
+code_hash = "fa307d6ed1198c52897acf591be95b04c5680766f27eeb650bd38dc3e796417a"
+recorded_at = "2026-12-16"
+note = "v0.4.0 — #[contract(update_validates)] incremental delta validation + crypto opt-level = 3"
+
+[[entry]]
+component = "tile-index"
+generation = 3
+stdlib = "0.12.3"
+code_hash = "131284ae88ad98cd58b759a0173de503e614f8da820ed9579e6cb3bff5c9c176"
+recorded_at = "2026-12-16"
+note = "v0.2.0 — #[contract(update_validates)] incremental delta validation + crypto opt-level = 3"

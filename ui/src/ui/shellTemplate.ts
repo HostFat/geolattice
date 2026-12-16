@@ -264,9 +264,10 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
           <details class="collapsible-section" style="margin-top:6px;">
             <summary>Technical Details &amp; Backup Reminder</summary>
             <div class="mono" style="line-height:1.6;">
-              Engine: Freenet P2P (<code>freenet-stdlib 0.12.3</code>, <code>freenet-migrate 0.8.0</code>) · BLAKE3-only PoW (<code>target_q8</code>)<br/>
-              Basemap (Zero-CDN): Tier A offline vector world (~4,500 cities) + Tier B on-demand Freenet HD tiles (highways, rail, urban areas, airports, ports &amp; ~71k municipalities). Data: Natural Earth 10m (Public Domain / CC0) &amp; GeoNames cities5000 (CC-BY 4.0).<br/>
+              Engine: Freenet P2P (<code>freenet-stdlib 0.12.3</code> / UI <code>0.12.4</code>, <code>freenet-migrate 0.8.0</code>) · BLAKE3-only PoW (<code>target_q8</code>) · Incremental <code>#[contract(update_validates)]</code><br/>
+              Basemap (Zero-CDN): Tier A offline vector world (~4,500 cities) + Tier B on-demand Freenet HD tiles (highways, rail, urban areas, airports, ports &amp; ~71k municipalities) + Tier C modular city street packs (<code>.glpack</code> / IndexedDB / Freenet). Data: Natural Earth 10m (Public Domain / CC0), GeoNames cities5000 (CC-BY 4.0) &amp; OpenStreetMap contributors (ODbL).<br/>
               WASM components: 13 active Freenet contracts + user-delegate v0.4.0 · License: LGPL-3.0-or-later<br/>
+              Author &amp; Source: <strong>HostFat</strong> · <code>github.com/HostFat/geolattice</code><br/>
               Migration: Use <strong>Export Seed</strong> + <strong>Export Workspace</strong> before switching devices.
             </div>
           </details>

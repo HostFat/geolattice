@@ -73,6 +73,29 @@ impl TileIndexState {
         true
     }
 
+    /// Incremental validation for `#[contract(update_validates)]`: verifies only
+    /// incoming Heavy point summaries not already identical in trusted `existing`.
+    pub fn validate_incremental(&self, existing: &Self, params: &TileIndexParams) -> bool {
+        if self.points.len() > params.max_points as usize {
+            return false;
+        }
+        for (pid, entry) in &self.points {
+            if existing.points.get(pid) == Some(entry) {
+                continue;
+            }
+            if &entry.point_id() != pid {
+                return false;
+            }
+            if entry
+                .verify_self(&params.layer_id, params.min_point_pow_q8)
+                .is_err()
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     pub fn merge_in_place(&mut self, other: Self, params: &TileIndexParams) {
         for (pid, entry) in other.points {
             match self.points.get(&pid) {
@@ -114,7 +137,7 @@ impl TileIndexState {
 
 pub struct TileIndexContract;
 
-#[contract]
+#[contract(update_validates)]
 impl ContractInterface for TileIndexContract {
     fn validate_state(
         parameters: Parameters<'static>,
@@ -141,31 +164,35 @@ impl ContractInterface for TileIndexContract {
         let params = TileIndexParams::from_bytes(parameters.as_ref())?;
         let mut current: TileIndexState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
-        if !current.validate(&params) {
-            return Err(ContractError::InvalidState);
-        }
 
+        let before = current.clone();
         for item in data {
-            let raw: &[u8] = match &item {
-                UpdateData::State(s) => s.as_ref(),
-                UpdateData::Delta(d) => d.as_ref(),
-                UpdateData::StateAndDelta { state, .. } => state.as_ref(),
+            let chunks: [&[u8]; 2] = match &item {
+                UpdateData::State(s) => [s.as_ref(), &[]],
+                UpdateData::Delta(d) => [d.as_ref(), &[]],
+                UpdateData::StateAndDelta { state, delta } => [state.as_ref(), delta.as_ref()],
                 _ => continue,
             };
-            if raw.is_empty() {
-                continue;
+            for raw in chunks {
+                if raw.is_empty() {
+                    continue;
+                }
+                let incoming: TileIndexState =
+                    cbor_decode_strict(raw).map_err(|_| ContractError::InvalidUpdate)?;
+                if !incoming.validate_incremental(&current, &params) {
+                    return Err(ContractError::InvalidUpdate);
+                }
+                current.merge_in_place(incoming, &params);
             }
-            let incoming: TileIndexState =
-                cbor_decode_strict(raw).map_err(|_| ContractError::InvalidUpdate)?;
-            if !incoming.validate(&params) {
-                return Err(ContractError::InvalidUpdate);
-            }
-            current.merge_in_place(incoming, &params);
         }
 
-        let encoded =
-            cbor_encode_canonical(&current).map_err(|_| ContractError::InvalidUpdate)?;
-        Ok(UpdateModification::valid(State::from(encoded)))
+        if current == before {
+            Ok(UpdateModification::valid(state))
+        } else {
+            let encoded =
+                cbor_encode_canonical(&current).map_err(|_| ContractError::InvalidUpdate)?;
+            Ok(UpdateModification::valid(State::from(encoded)))
+        }
     }
 
     fn summarize_state(

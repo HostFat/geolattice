@@ -146,6 +146,74 @@ impl ModFilterState {
         true
     }
 
+    /// Incremental validation for `#[contract(update_validates)]`: verifies only
+    /// incoming records whose exact full value is not already in trusted `existing`.
+    pub fn validate_incremental(&self, existing: &Self, params: &ModFilterParams) -> bool {
+        if self.events.len() > params.max_events as usize
+            || self.permanent_illegal.len() > MAX_PERMANENT_ILLEGAL
+            || self.co_mods.len() > MAX_OVERLAY_COMODS
+            || self.overlay_actions.len() > MAX_OVERLAY_ACTIONS
+        {
+            return false;
+        }
+
+        let mut allowed_actors = BTreeSet::new();
+        allowed_actors.insert(params.authority_pk);
+        for pk in existing.co_mods.keys() {
+            allowed_actors.insert(*pk);
+        }
+        for (pk, cert) in &self.co_mods {
+            if existing.co_mods.get(pk) != Some(cert) {
+                if &cert.co_mod_pk != pk
+                    || cert.verify_self(&params.layer_id, &params.authority_pk).is_err()
+                {
+                    return false;
+                }
+            }
+            allowed_actors.insert(*pk);
+        }
+
+        for (&rev, ev) in &self.events {
+            if existing.events.get(&rev) == Some(ev) {
+                continue;
+            }
+            if ev.rev != rev || ev.authority_pk != params.authority_pk {
+                return false;
+            }
+            if ev.verify_self(&params.layer_id).is_err() {
+                return false;
+            }
+        }
+
+        for (media_hash, ev) in &self.permanent_illegal {
+            if existing.permanent_illegal.get(media_hash) == Some(ev) {
+                continue;
+            }
+            if ev.authority_pk != params.authority_pk
+                || ev.action != ModAction::PermanentIllegalMedia
+                || ev.target_media_hash != Some(*media_hash)
+            {
+                return false;
+            }
+            if ev.verify_self(&params.layer_id).is_err() {
+                return false;
+            }
+        }
+
+        for (aid, act) in &self.overlay_actions {
+            if existing.overlay_actions.get(aid) == Some(act) {
+                continue;
+            }
+            if &act.action_id() != aid
+                || act.verify_self(&params.layer_id, &allowed_actors).is_err()
+            {
+                return false;
+            }
+        }
+
+        true
+    }
+
     pub fn merge_in_place(&mut self, other: Self, params: &ModFilterParams) {
         for (rev, ev) in other.events {
             match self.events.get(&rev) {
@@ -258,7 +326,7 @@ impl ModFilterState {
 
 pub struct ModFilterContract;
 
-#[contract]
+#[contract(update_validates)]
 impl ContractInterface for ModFilterContract {
     fn validate_state(
         parameters: Parameters<'static>,
@@ -283,32 +351,28 @@ impl ContractInterface for ModFilterContract {
         let params = ModFilterParams::from_bytes(parameters.as_ref())?;
         let mut current: ModFilterState =
             cbor_decode_strict(state.as_ref()).map_err(|_| ContractError::InvalidState)?;
-        if !current.validate(&params) {
-            return Err(ContractError::InvalidState);
-        }
 
         let before = current.clone();
         for item in data {
-            let bytes: &[u8] = match &item {
-                UpdateData::State(s) => s.as_ref(),
-                UpdateData::Delta(d) => d.as_ref(),
-                UpdateData::StateAndDelta { state, .. } => state.as_ref(),
+            let chunks: [&[u8]; 2] = match &item {
+                UpdateData::State(s) => [s.as_ref(), &[]],
+                UpdateData::Delta(d) => [d.as_ref(), &[]],
+                UpdateData::StateAndDelta { state, delta } => [state.as_ref(), delta.as_ref()],
                 _ => continue,
             };
-            if bytes.is_empty() {
-                continue;
+            for bytes in chunks {
+                if bytes.is_empty() {
+                    continue;
+                }
+                let incoming: ModFilterState =
+                    cbor_decode_strict(bytes).map_err(|_| ContractError::InvalidUpdate)?;
+                if !incoming.validate_incremental(&current, &params) {
+                    return Err(ContractError::InvalidUpdate);
+                }
+                current.merge_in_place(incoming, &params);
             }
-            let incoming: ModFilterState =
-                cbor_decode_strict(bytes).map_err(|_| ContractError::InvalidUpdate)?;
-            if !incoming.validate(&params) {
-                return Err(ContractError::InvalidUpdate);
-            }
-            current.merge_in_place(incoming, &params);
         }
 
-        if !current.validate(&params) {
-            return Err(ContractError::InvalidUpdate);
-        }
         if current == before {
             Ok(UpdateModification::valid(state))
         } else {
