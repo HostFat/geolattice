@@ -1297,12 +1297,35 @@ async function bootstrap(): Promise<void> {
       lon: Number.isFinite(parsedLon) && parsedLon >= -180 && parsedLon <= 180 ? parsedLon : vp.centerLon,
     };
     const wantPublic = nlPublishMode === "public" && Boolean(freenetWs?.delegateReady);
+    const nlProtectedEl = document.getElementById("nl-protected-slot") as HTMLInputElement | null;
+    if (wantPublic) {
+      const previewName = nlName.value.trim() || "Untitled Civic Layer";
+      const previewTier = Number(nlTier.value) as 0 | 1 | 2 | 3;
+      const previewArea = Number(nlArea.value) || 25;
+      const scopeStr =
+        formatLdiScopeLabel(previewTier) + (nlProtectedEl?.checked ? " · 🛡 Protected 22-bit PoW" : "");
+      const okCreatePub = await openAppConfirm({
+        title: "🌐 Create & Publish Layer to Freenet P2P?",
+        message: "You are about to create and publish this new layer publicly on the Freenet peer-to-peer network.",
+        details: [
+          { label: "Layer", value: `${previewName} (${nlWeight.value})` },
+          { label: "Discovery", value: scopeStr },
+          { label: "Center", value: `${layerCenter.lat.toFixed(4)}, ${layerCenter.lon.toFixed(4)} (${previewArea} km²)` },
+          { label: "Signed by", value: shortSignerPk() },
+        ],
+        note: "Public & permanent: once distributed on Freenet P2P, no central server can erase it. Switch to 'Local Draft' if you want to test privately first.",
+        confirmLabel: "Create & Publish",
+      });
+      if (!okCreatePub) {
+        nlStatus.textContent = "Publish cancelled — switch to Local Draft or edit before creating.";
+        return;
+      }
+    }
     if (btnNewLayerCreateEl) btnNewLayerCreateEl.disabled = true;
     nlStatus.textContent = "Solving BLAKE3 genesis PoW…";
     try {
       const nlTopicEl = document.getElementById("nl-topic") as HTMLSelectElement | null;
       const nlRatingEl = document.getElementById("nl-rating") as HTMLSelectElement | null;
-      const nlProtectedEl = document.getElementById("nl-protected-slot") as HTMLInputElement | null;
       const res = await createNewLayer(
         {
           name: nlName.value,
@@ -1333,9 +1356,13 @@ async function bootstrap(): Promise<void> {
       refreshLayerView();
       if (wantPublic) {
         nlStatus.textContent = "Publishing new layer LIVE to Freenet P2P…";
-        const ok = await publishLayerToFreenetNow(res.layer, (msg) => {
-          nlStatus.textContent = msg;
-        });
+        const ok = await publishLayerToFreenetNow(
+          res.layer,
+          (msg) => {
+            nlStatus.textContent = msg;
+          },
+          true
+        );
         if (!ok) {
           nlStatus.textContent = `Created locally, but Freenet publish failed: ${freenetSyncStatus.textContent}`;
           return;
@@ -2263,6 +2290,29 @@ async function bootstrap(): Promise<void> {
         const att = pt.media.find((m) => m.blobHash === hash);
         const isManifestMedia =
           Boolean(att?.isMultiChunkManifest) || (att?.sizeBytes ?? 0) > 512 * 1024 || att?.kind === "Video";
+        const chunkId = att?.freenetChunkContractId ?? binding?.contractId;
+        const chunkKey = att?.freenetChunkKeyHex ?? binding?.keyHex;
+        if (
+          freenetWs?.delegateReady &&
+          ((isManifestMedia && /^[0-9a-f]{64}$/i.test(hash)) || (chunkId && chunkKey))
+        ) {
+          const okRetire = await openAppConfirm({
+            title: "🗑 Physically Retire Media on Freenet?",
+            message: "This will publish a signed MediaRetirement update that permanently erases the media bytes from Freenet.",
+            details: [
+              { label: "Layer", value: layer.name },
+              { label: "Media", value: `${att?.kind ?? "Media"} · hash ${hash.slice(0, 14)}…` },
+              { label: "Signed by", value: shortSignerPk() },
+            ],
+            note: "Irreversible on Freenet P2P: once retired, the original media bytes cannot be recovered from this contract.",
+            confirmLabel: "Retire Media",
+            danger: true,
+          });
+          if (!okRetire) {
+            presidioStatus.textContent = "Media retirement cancelled.";
+            return;
+          }
+        }
         // Bug B fix: Multi-chunk MediaManifestContract physical retirement erases ALL underlying chunks on-chain!
         if (freenetWs?.delegateReady && isManifestMedia && /^[0-9a-f]{64}$/i.test(hash)) {
           presidioStatus.textContent = `Physically retiring multi-chunk MediaManifest chunks on Freenet…`;
@@ -2291,8 +2341,6 @@ async function bootstrap(): Promise<void> {
           }
           return;
         }
-        const chunkId = att?.freenetChunkContractId ?? binding?.contractId;
-        const chunkKey = att?.freenetChunkKeyHex ?? binding?.keyHex;
         if (freenetWs?.delegateReady && chunkId && chunkKey) {
           presidioStatus.textContent = `Signing physical MediaRetirement inside user-delegate & updating MediaChunkContract…`;
           try {
@@ -3454,6 +3502,29 @@ async function bootstrap(): Promise<void> {
           if (tierCStatusEl) tierCStatusEl.textContent = "Connect to your Freenet node first to publish a City Pack.";
           return;
         }
+        const packRec = tierCPacks.getPack(pid);
+        const packMeta = packRec?.manifest;
+        const okPack = await openAppConfirm({
+          title: "🏙 Publish Street Pack to Freenet P2P?",
+          message: "You are about to publish this City Street Pack as public immutable chunks on Freenet.",
+          details: [
+            { label: "Pack", value: packMeta?.name ?? pid.slice(0, 14) },
+            {
+              label: "Data",
+              value:
+                packRec && packMeta
+                  ? `${packMeta.tiles.length} tile(s) · ~${Math.max(1, Math.round(packRec.totalBytes / 1024))} KB`
+                  : "Compiled GLT2 street tiles",
+            },
+            { label: "Sharing", value: "Immutable <= 384 KiB chunks, shareable via #pack= link & QR" },
+          ],
+          note: "Public & permanent: once distributed on Freenet P2P, anyone with the #pack= link can subscribe to these street tiles.",
+          confirmLabel: "Publish Pack",
+        });
+        if (!okPack) {
+          if (tierCStatusEl) tierCStatusEl.textContent = "Street pack publish cancelled.";
+          return;
+        }
         b.disabled = true;
         try {
           const res = await tierCPacks.publishPackToFreenet(
@@ -3732,6 +3803,8 @@ async function bootstrap(): Promise<void> {
   const appDialogModalEl = document.getElementById("app-dialog-modal") as HTMLElement | null;
   const appDialogTitleEl = document.getElementById("app-dialog-title") as HTMLElement | null;
   const appDialogMessageEl = document.getElementById("app-dialog-message") as HTMLElement | null;
+  const appDialogDetailsEl = document.getElementById("app-dialog-details") as HTMLElement | null;
+  const appDialogNoteEl = document.getElementById("app-dialog-note") as HTMLElement | null;
   const appDialogInputRowEl = document.getElementById("app-dialog-input-row") as HTMLElement | null;
   const appDialogInputEl = document.getElementById("app-dialog-input") as HTMLInputElement | null;
   const btnAppDialogOk = document.getElementById("btn-app-dialog-ok") as HTMLButtonElement | null;
@@ -3762,9 +3835,31 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  function shortSignerPk(): string {
+    const pk = freenetWs?.identityPublicKeyHex;
+    return pk ? `pk:${pk.slice(0, 12)}… (your Ed25519 key)` : "local Ed25519 key";
+  }
+
+  function formatLdiScopeLabel(tier: number | undefined): string {
+    if (tier === 0) return "Worldwide (Global tier)";
+    if (tier === 1) return "Large Region / Continent (Res0 · ~1,100 km)";
+    if (tier === 2) return "Metro / Region (Res1 · ~220 km)";
+    return "City / Neighborhood (Res2 · ~55 km)";
+  }
+
+  function escapeDialogHtml(s: string): string {
+    return s
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
   function openAppConfirm(opts: {
     title: string;
     message: string;
+    details?: Array<{ label: string; value: string }>;
+    note?: string;
     confirmLabel?: string;
     danger?: boolean;
   }): Promise<boolean> {
@@ -3774,6 +3869,29 @@ async function bootstrap(): Promise<void> {
     if (activeDialogResolve) closeAppDialog(null);
     appDialogTitleEl.textContent = opts.title;
     appDialogMessageEl.textContent = opts.message;
+    if (appDialogDetailsEl) {
+      if (opts.details && opts.details.length > 0) {
+        appDialogDetailsEl.innerHTML = opts.details
+          .map(
+            (row) =>
+              `<div class="dialog-detail-row"><span class="dialog-detail-label">${escapeDialogHtml(row.label)}</span><span class="dialog-detail-val">${escapeDialogHtml(row.value)}</span></div>`
+          )
+          .join("");
+        appDialogDetailsEl.style.display = "flex";
+      } else {
+        appDialogDetailsEl.innerHTML = "";
+        appDialogDetailsEl.style.display = "none";
+      }
+    }
+    if (appDialogNoteEl) {
+      if (opts.note) {
+        appDialogNoteEl.textContent = opts.note;
+        appDialogNoteEl.style.display = "block";
+      } else {
+        appDialogNoteEl.textContent = "";
+        appDialogNoteEl.style.display = "none";
+      }
+    }
     if (appDialogInputRowEl) appDialogInputRowEl.style.display = "none";
     btnAppDialogOk.textContent = opts.confirmLabel ?? "Confirm";
     btnAppDialogOk.className = opts.danger ? "" : "primary";
@@ -3798,6 +3916,14 @@ async function bootstrap(): Promise<void> {
     if (activeDialogResolve) closeAppDialog(null);
     appDialogTitleEl.textContent = opts.title;
     appDialogMessageEl.textContent = opts.message;
+    if (appDialogDetailsEl) {
+      appDialogDetailsEl.innerHTML = "";
+      appDialogDetailsEl.style.display = "none";
+    }
+    if (appDialogNoteEl) {
+      appDialogNoteEl.textContent = "";
+      appDialogNoteEl.style.display = "none";
+    }
     if (appDialogInputRowEl) appDialogInputRowEl.style.display = "flex";
     appDialogInputEl.value = opts.initialValue;
     btnAppDialogOk.textContent = opts.confirmLabel ?? "Save";
@@ -4564,6 +4690,7 @@ async function bootstrap(): Promise<void> {
 
     const choice = qpTargetSelectEl?.value ?? "__new__";
     const pinCoord: Coord = { ...(qpDrawVertices[0] ?? draftCoord) };
+    let qpSkipFeatureConfirm = false;
     if (btnQpPublishEl) btnQpPublishEl.disabled = true;
 
     try {
@@ -4602,6 +4729,7 @@ async function bootstrap(): Promise<void> {
             if (qpStatusEl) qpStatusEl.textContent = `Layer publish failed: ${freenetSyncStatus.textContent}`;
             return;
           }
+          qpSkipFeatureConfirm = true;
         }
       } else if (choice === "__publish_active__") {
         const active = layers[activeLayerIdx];
@@ -4618,6 +4746,7 @@ async function bootstrap(): Promise<void> {
             if (qpStatusEl) qpStatusEl.textContent = `Layer publish failed: ${freenetSyncStatus.textContent}`;
             return;
           }
+          qpSkipFeatureConfirm = true;
         }
       } else if (choice !== "__local__") {
         const pickedIdx = layers.findIndex((l) => l.layerId === choice);
@@ -4654,7 +4783,7 @@ async function bootstrap(): Promise<void> {
           ? `Signing & publishing ${qpGeomKind} to Freenet…`
           : `Signing local draft ${qpGeomKind}…`;
       }
-      const addedOk = await handleAddPoint();
+      const addedOk = await handleAddPoint(qpSkipFeatureConfirm);
       if (addedOk) {
         if (quickPinModalEl) quickPinModalEl.style.display = "none";
       } else if (qpStatusEl) {
@@ -5199,6 +5328,25 @@ async function bootstrap(): Promise<void> {
       .map((cb) => Number(cb.dataset.batchIdx));
     if (selectedIndices.length === 0) return;
 
+    const livePublish = Boolean(freenetWs?.delegateReady && layer.freenetLayerContractId);
+    if (livePublish) {
+      const okBatch = await openAppConfirm({
+        title: `📦 Publish ${selectedIndices.length} Feature(s) to Freenet P2P?`,
+        message: "Each selected feature will be signed with PoW and published publicly onto this live Freenet layer.",
+        details: [
+          { label: "Layer", value: `${layer.name} (${layer.weightClass})` },
+          { label: "Features", value: `${selectedIndices.length} selected from ${pendingBatchFmt}` },
+          { label: "Signed by", value: shortSignerPk() },
+        ],
+        note: "Public & permanent on Freenet P2P: once distributed, published features cannot be centrally erased (you can stop mid-way or hide items via ModFilter).",
+        confirmLabel: `Publish ${selectedIndices.length} Feature(s)`,
+      });
+      if (!okBatch) {
+        if (batchProgText) batchProgText.textContent = "Batch publish cancelled.";
+        return;
+      }
+    }
+
     batchImportRunning = true;
     batchImportAborted = false;
     btnBatchStart.disabled = true;
@@ -5207,7 +5355,6 @@ async function bootstrap(): Promise<void> {
 
     const defaultVocab = Number(batchVocabEl?.value ?? "1") || 1;
     const defaultProv = Number(batchProvEl?.value ?? "1") as ProvenanceTier;
-    const livePublish = Boolean(freenetWs?.delegateReady && layer.freenetLayerContractId);
     const fmtTag = `${pendingBatchFmt.toLowerCase()}-import`;
     const importedCoords: Coord[] = [];
     let okCount = 0;
@@ -5713,6 +5860,20 @@ async function bootstrap(): Promise<void> {
     if (!wasm) return;
     const nowTs = liveNowTs();
     if (freenetWs?.connected && layer.freenetLdiContractId && layer.freenetLdiRecordCborHex) {
+      const okEndorse = await openAppConfirm({
+        title: "▲ Publish Endorsement to Freenet P2P?",
+        message: "Cast an anonymous 17-bit PoW endorsement on the live Freenet LDI contract to boost this layer's ranking.",
+        details: [
+          { label: "Layer", value: layer.name },
+          { label: "Proof of Work", value: "17-bit BLAKE3 (~0.3–1s, 1 vote per user per 72h)" },
+          { label: "Privacy", value: "Anonymous daily rotating tag — no username or text" },
+        ],
+        confirmLabel: "Publish Endorsement",
+      });
+      if (!okEndorse) {
+        vitalityStatus.textContent = "Endorsement cancelled.";
+        return;
+      }
       vitalityStatus.textContent = "Solving 17-bit anonymous Endorse PoW & updating live LdiAnnounceContract…";
       try {
         const live = await freenetWs.publishLdiVitalityPing(layer, 1, nowTs);
@@ -5743,6 +5904,24 @@ async function bootstrap(): Promise<void> {
     const nowTs = liveNowTs();
     const curEpoch = Math.floor(nowTs / (72 * 3600));
     if (freenetWs?.connected && layer.freenetLayerContractId) {
+      const okSig = await openAppConfirm({
+        title: direction === "Deboost" ? "⚠ Publish Contest (Deboost) Ballot?" : "🛡 Publish Defend Ballot?",
+        message:
+          direction === "Deboost"
+            ? "Publish a public 72-hour PoW Contest ballot on Freenet to signal spam or abuse in public Explore lists (never deletes the layer)."
+            : "Publish a public 72-hour PoW Defend ballot on Freenet (defending costs half as much PoW as contesting).",
+        details: [
+          { label: "Layer", value: layer.name },
+          { label: "Direction", value: `${direction} · ${clampedBits}-bit BLAKE3 PoW (72h epoch #${curEpoch})` },
+          { label: "Visibility", value: "Public PoW signal contract (fail-open Bitcoin anchor if available)" },
+        ],
+        confirmLabel: direction === "Deboost" ? "Publish Deboost" : "Publish Defend",
+        danger: direction === "Deboost",
+      });
+      if (!okSig) {
+        vitalityStatus.textContent = `${direction} ballot cancelled.`;
+        return;
+      }
       vitalityStatus.textContent = `Solving ${clampedBits}-bit 72h ${direction} PoW & publishing to PowSignalContract…`;
       try {
         const live = await freenetWs.publishPowSignalBallot(layer, direction, nowTs, clampedBits);
@@ -6285,7 +6464,7 @@ async function bootstrap(): Promise<void> {
   });
 
   // Add signed feature (Point / LineString / Polygon + Category/Provenance/Tags/DAG + Image/PDF/Audio + Real UTC clock)
-  async function handleAddPoint(): Promise<boolean> {
+  async function handleAddPoint(skipConfirm = false): Promise<boolean> {
     if (!wasm || addPointInFlight) return false;
     const text = newTextEl.value.trim() || "New civic observation";
     const layer = layers[activeLayerIdx];
@@ -6305,14 +6484,14 @@ async function bootstrap(): Promise<void> {
     const addBtnEl = document.getElementById("btn-add-point") as HTMLButtonElement | null;
     if (addBtnEl) addBtnEl.disabled = true;
     try {
-      return await handleAddPointInner(layer, text);
+      return await handleAddPointInner(layer, text, skipConfirm);
     } finally {
       addPointInFlight = false;
       if (addBtnEl) addBtnEl.disabled = false;
     }
   }
 
-  async function handleAddPointInner(layer: CivicLayer, text: string): Promise<boolean> {
+  async function handleAddPointInner(layer: CivicLayer, text: string, skipConfirm = false): Promise<boolean> {
     if (!wasm) return false;
 
     const draftGeometry = buildDraftGeometry();
@@ -6370,7 +6549,44 @@ async function bootstrap(): Promise<void> {
       return "application/octet-stream";
     };
 
+    const confirmLiveFeaturePublish = async (): Promise<boolean> => {
+      if (skipConfirm) return true;
+      const geomLabel =
+        draftGeometry.kind === "Point"
+          ? "Point"
+          : draftGeometry.kind === "LineString"
+            ? `LineString (${draftGeometry.vertices.length} vertices${draftGeometry.directed ? ", directed" : ""})`
+            : `Polygon (${draftGeometry.outer.length} vertices)`;
+      const details: Array<{ label: string; value: string }> = [
+        { label: "Layer", value: `${layer.name} (${layer.weightClass})` },
+        { label: "Feature", value: `${geomLabel} · ${geomCenter.lat.toFixed(5)}, ${geomCenter.lon.toFixed(5)}` },
+        { label: "Content", value: text.length > 90 ? `${text.slice(0, 90)}…` : text },
+      ];
+      if (selectedFile) {
+        const kb = Math.max(1, Math.round(selectedFile.size / 1024));
+        const privNote = isSelectedImage
+          ? attachPqExif
+            ? "EXIF stripped + PQ-EXIF encrypted"
+            : "EXIF/GPS stripped before upload"
+          : "uploaded as Freenet chunk(s)";
+        details.push({ label: "Media", value: `${selectedFile.name} (${kb} KB · ${privNote})` });
+      }
+      details.push({ label: "Signed by", value: shortSignerPk() });
+      const ok = await openAppConfirm({
+        title: "📍 Publish Feature to Freenet P2P?",
+        message: "You are about to sign and publish this feature publicly onto the Freenet peer-to-peer network.",
+        details,
+        note: "Public & permanent: once distributed on Freenet P2P, no central server can erase it (layer owners can only hide it via optional ModFilter or physically retire attached media).",
+        confirmLabel: "Publish to Freenet",
+      });
+      if (!ok) {
+        powStatusEl.textContent = "Publish cancelled — nothing was sent to Freenet.";
+      }
+      return ok;
+    };
+
     if (freenetWs?.delegateReady && layer.freenetLayerContractId && layer.weightClass === "Heavy") {
+      if (!(await confirmLiveFeaturePublish())) return false;
       powStatusEl.textContent = "Validating Heavy feature (≤ 64 KiB CBOR) before media upload…";
       try {
         const t0 = performance.now();
@@ -6696,6 +6912,8 @@ async function bootstrap(): Promise<void> {
           hasMediaPlaceholder: Boolean(selectedFile),
           hasPqExifPlaceholder: Boolean(selectedFile && isSelectedImage && attachPqExif),
         });
+
+        if (!(await confirmLiveFeaturePublish())) return false;
 
         const mediaRpcInputs: Array<{
           blob_hash_hex: string;
@@ -7167,6 +7385,23 @@ async function bootstrap(): Promise<void> {
       const declaredTs = freenetWs?.delegateReady && layer.freenetLayerContractId ? liveNowTs() : cutoffTs;
       if (freenetWs?.delegateReady && layer.freenetLayerContractId) {
         const nextRev = layer.modEvents.reduce((m, e) => Math.max(m, e.rev), 0) + 1;
+        const okMod = await openAppConfirm({
+          title: "🛡 Publish ModFilter Rule to Freenet?",
+          message: "You are about to sign and publish a public moderation rule on this layer's ModFilterContract.",
+          details: [
+            { label: "Layer", value: layer.name },
+            { label: "Action", value: `${action} (rev ${nextRev})` },
+            { label: "Target", value: targetPointId ? `${targetPointId.slice(0, 18)}…` : "Layer-wide" },
+            ...(reason.trim() ? [{ label: "Reason", value: reason.trim().slice(0, 80) }] : []),
+            { label: "Signed by", value: shortSignerPk() },
+          ],
+          note: "ModFilter rules are public and non-destructive: viewers apply them by default, or can toggle ModFilter off locally.",
+          confirmLabel: "Publish ModFilter",
+        });
+        if (!okMod) {
+          modStatus.textContent = "ModFilter publish cancelled.";
+          return;
+        }
         modStatus.textContent = `Signing ModFilter rev=${nextRev} inside user-delegate & syncing ModFilterContract v0.2…`;
         const live = await freenetWs.publishModFilterEvent(layer, {
           rev: nextRev,
@@ -7218,6 +7453,21 @@ async function bootstrap(): Promise<void> {
     reportStatus.textContent = "Solving 14-bit BLAKE3 Report PoW…";
     try {
       if (freenetWs?.delegateReady && layer.freenetLayerContractId) {
+        const okRep = await openAppConfirm({
+          title: "🚩 Publish PoW Report to Freenet?",
+          message: "You are about to publish a public 14-bit PoW abuse/accuracy report on this layer's SignalContract.",
+          details: [
+            { label: "Layer", value: layer.name },
+            { label: "Target", value: `${targetId.slice(0, 18)}…` },
+            { label: "Reason", value: reasonLabel },
+            { label: "Signed by", value: shortSignerPk() },
+          ],
+          confirmLabel: "Publish Report",
+        });
+        if (!okRep) {
+          reportStatus.textContent = "PoW Report cancelled.";
+          return;
+        }
         const nowTs = liveNowTs();
         const declaredDay = Math.floor(nowTs / 86_400);
         const nextSeq = reports.filter((r) => r.targetPointId === targetId).length + 1;
@@ -7860,6 +8110,22 @@ async function bootstrap(): Promise<void> {
       return;
     }
     if (freenetWs?.delegateReady && layer.freenetLayerContractId) {
+      const okRed = await openAppConfirm({
+        title: "✂ Publish RedactPoint Overlay to Freenet?",
+        message: "You are about to publish a public text redaction rule on ModFilterContract.",
+        details: [
+          { label: "Layer", value: layer.name },
+          { label: "Target", value: `${pid.slice(0, 18)}…` },
+          { label: "Phrase", value: `"${phrase.slice(0, 60)}"` },
+          { label: "Signed by", value: shortSignerPk() },
+        ],
+        note: "Public & non-destructive: redacts the phrase when ModFilter is enabled, without altering the underlying immutable point.",
+        confirmLabel: "Publish Redaction",
+      });
+      if (!okRed) {
+        overlayStatus.textContent = "RedactPoint publish cancelled.";
+        return;
+      }
       overlayStatus.textContent = `Signing RedactPoint "${phrase}" inside user-delegate & syncing ModFilterContract v0.2…`;
       try {
         const res = await freenetWs.publishRedactPointOverlay(layer, pid, [phrase], liveNowTs());
@@ -9118,7 +9384,8 @@ async function bootstrap(): Promise<void> {
 
   async function publishLayerToFreenetNow(
     layer: CivicLayer,
-    onStatus?: (msg: string) => void
+    onStatus?: (msg: string) => void,
+    skipConfirm = false
   ): Promise<boolean> {
     const report = (msg: string) => {
       freenetSyncStatus.textContent = msg;
@@ -9147,6 +9414,24 @@ async function bootstrap(): Promise<void> {
       freenetWs.identityPublicKeyHex &&
       layer.ownerPk === freenetWs.identityPublicKeyHex
     ) {
+      const unsyncedLocal = layer.points.filter((pt) => !pt.freenetBucketContractId);
+      if (unsyncedLocal.length > 0) {
+        const okSync = await openAppConfirm({
+          title: `🌐 Sync ${unsyncedLocal.length} Local Feature(s) to Freenet?`,
+          message: "This layer is already live on Freenet. Confirm to sign and publish your remaining local draft feature(s).",
+          details: [
+            { label: "Layer", value: `${layer.name} (${layer.weightClass})` },
+            { label: "Pending", value: `${unsyncedLocal.length} unsynced local feature(s)` },
+            { label: "Signed by", value: shortSignerPk() },
+          ],
+          note: "Public & permanent: synced features will be distributed on Freenet P2P and cannot be centrally erased.",
+          confirmLabel: "Sync to Freenet",
+        });
+        if (!okSync) {
+          report("Sync cancelled — local draft feature(s) remain on this device only.");
+          return false;
+        }
+      }
       const syncedLocal = await syncLocalDraftPointsToFreenet(layer, report);
       freenetContractIdInput.value = layer.freenetLayerContractId;
       syncTimeMachineRangeForLayer(layer);
@@ -9159,6 +9444,33 @@ async function bootstrap(): Promise<void> {
         `Published LIVE on Freenet! ContractId=${layer.freenetLayerContractId} · layerId=${layer.layerId.slice(0, 12)}… · Canary seq=${layer.ownerCanarySeq ?? 1}${ldiPart}${metaPart}${pinPart} · persisted in delegate.`
       );
       return true;
+    }
+
+    if (!skipConfirm) {
+      const scopeStr =
+        formatLdiScopeLabel(layer.ldiTier) + (layer.ldiProtectedSlot ? " · 🛡 Protected 22-bit PoW" : "");
+      const okPublishLayer = await openAppConfirm({
+        title: "🌐 Publish Layer to Freenet P2P?",
+        message: "You are about to publish this layer publicly to the Freenet peer-to-peer network (LayerContract + LDI discovery).",
+        details: [
+          { label: "Layer", value: `${layer.name} (${layer.weightClass})` },
+          {
+            label: "Contents",
+            value:
+              layer.points.length > 0
+                ? `${layer.points.length} feature(s) will also be published`
+                : "Empty layer (you can add pins, lines & areas after)",
+          },
+          { label: "Discovery", value: scopeStr },
+          { label: "Signed by", value: shortSignerPk() },
+        ],
+        note: "Public & permanent: once distributed on Freenet P2P, no central server can erase it. You can later hide points via optional ModFilter, and anyone can fork the layer.",
+        confirmLabel: "Publish to Freenet",
+      });
+      if (!okPublishLayer) {
+        report("Publish cancelled — layer stays local on this device.");
+        return false;
+      }
     }
     const prevLayerId = layer.layerId;
     const nowTs = liveNowTs();

@@ -237,7 +237,16 @@ async function main() {
     await root.locator("#nl-lat").fill("0.0000");
     await root.locator("#nl-lon").fill("0.0000");
     await root.locator("#btn-new-layer-create").click();
-    await root.locator("#new-layer-modal").waitFor({ state: "hidden", timeout: 15_000 });
+    // Verify Freenet publish confirmation modal shows rich details & permanence warning, and Cancel aborts cleanly!
+    await root.locator("#app-dialog-details").filter({ hasText: uniqueLayerName }).waitFor({ timeout: 5_000 });
+    await root.locator("#app-dialog-note").filter({ hasText: /Public & permanent/i }).waitFor({ timeout: 5_000 });
+    await root.locator("#btn-app-dialog-cancel").click();
+    await root.locator("#nl-status").filter({ hasText: /Publish cancelled/i }).waitFor({ timeout: 5_000 });
+    // Now confirm Create & Publish to Freenet
+    await root.locator("#btn-new-layer-create").click();
+    await root.locator("#btn-app-dialog-ok").click();
+    await root.locator("#new-layer-modal").waitFor({ state: "hidden", timeout: 60_000 });
+    console.log(`[live-freenet-e2e] Freenet publish confirmation modal (Cancel + Confirm with details) verified!`);
 
     console.log(`[live-freenet-e2e] User A publishing "${uniqueLayerName}" @ (0.0, 0.0) (Layer + LDI + LAYER_META)...`);
     await root.locator("#btn-freenet-put-layer").click();
@@ -287,6 +296,7 @@ async function main() {
     });
     await root.locator("#new-point-pq-exif").check();
     await root.locator("#btn-add-point").click();
+    await root.locator("#btn-app-dialog-ok").click();
     await root
       .locator("#pow-status")
       .filter({ hasText: /Published LIVE.*EXIF 2026:11:20.*\+ PQ-EXIF sealed/ })
@@ -356,6 +366,7 @@ async function main() {
       buffer: Buffer.from("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"),
     });
     await root.locator("#btn-add-point").click();
+    await root.locator("#btn-app-dialog-ok").click();
     await root
       .locator("#pow-status")
       .filter({ hasText: /Published LIVE Point.*Document/ })
@@ -405,6 +416,7 @@ async function main() {
     await root.locator("#new-point-link-parent").check();
     await root.locator("#new-text").fill(`Live Directed Cycleway v25 ${Date.now()}`);
     await root.locator("#btn-add-point").click();
+    await root.locator("#btn-app-dialog-ok").click();
     await root
       .locator("#pow-status")
       .filter({ hasText: /Published LIVE LineString/ })
@@ -456,6 +468,7 @@ async function main() {
       buffer: wavHeader,
     });
     await root.locator("#btn-add-point").click();
+    await root.locator("#btn-app-dialog-ok").click();
     await root
       .locator("#pow-status")
       .filter({ hasText: /Published LIVE Polygon.*Audio/ })
@@ -477,6 +490,7 @@ async function main() {
 
     // 6. Live VitalityPing + PowSignal Defend & Deboost + OwnerCanary UPDATE + LIVE RAID MODE UPDATE + ModFilter!
     await root.locator("#btn-layer-still-valid").click();
+    await root.locator("#btn-app-dialog-ok").click();
     await root
       .locator("#vitality-status")
       .filter({ hasText: /Endorsed LIVE on LDI|Evergreen LayerVote LIVE on LDI/ })
@@ -486,11 +500,13 @@ async function main() {
       await powSigDet.locator("summary").click();
     }
     await root.locator("#btn-signal-defend").click();
+    await root.locator("#btn-app-dialog-ok").click();
     await root
       .locator("#vitality-status")
       .filter({ hasText: "72h Defend LIVE on Freenet PowSignal" })
       .waitFor({ timeout: 40_000 });
     await root.locator("#btn-signal-deboost").click();
+    await root.locator("#btn-app-dialog-ok").click();
     await root
       .locator("#vitality-status")
       .filter({ hasText: "72h Deboost LIVE on Freenet PowSignal" })
@@ -533,6 +549,7 @@ async function main() {
     // Live ModFilter Hide (on Point B) + Live RedactPoint (on Point A) + Live PoW Report (SignalContract on Point A)!
     await root.locator("#tab-btn-mod").click();
     await root.locator("#btn-mod-apply").click();
+    await root.locator("#btn-app-dialog-ok").click();
     await root
       .locator("#mod-status")
       .filter({ hasText: "ModFilter LIVE on Freenet!" })
@@ -542,6 +559,7 @@ async function main() {
     await root.locator("#mod-target-point").fill(pointAId);
     await root.locator("#overlay-redact-phrase").fill("Stripped");
     await root.locator("#btn-overlay-redact").click();
+    await root.locator("#btn-app-dialog-ok").click();
     await root
       .locator("#overlay-status")
       .filter({ hasText: /RedactPoint LIVE on Freenet/ })
@@ -550,6 +568,7 @@ async function main() {
 
     await root.locator("#report-target-point").fill(pointAId);
     await root.locator("#btn-pow-report").click();
+    await root.locator("#btn-app-dialog-ok").click();
     await root
       .locator("#report-status")
       .filter({ hasText: /PoW Report LIVE on Freenet SignalContract/ })
@@ -583,6 +602,7 @@ async function main() {
 
     await root.locator("#tab-btn-explore").click();
     await root.locator("#btn-freenet-put-layer").click();
+    await root.locator("#btn-app-dialog-ok").click();
     await root
       .locator("#freenet-sync-status")
       .filter({ hasText: /Published LIVE on Freenet!.*ForkNotice=[1-9A-HJ-NP-Za-km-z]{8,}/ })
@@ -772,6 +792,7 @@ async function main() {
     // CRITICAL CRYPTOGRAPHIC ENFORCEMENT TEST: User B (pk_B) tries to Physically Retire User A's (pk_A) photo BEFORE delegation!
     // The REAL Freenet node MUST reject this UPDATE because pk_B != layer_owner_pk (pk_A) and no delegation exists yet!
     await root.locator("button[data-retire-blob]").first().click();
+    await root.locator("#btn-app-dialog-ok").click();
     await root
       .locator("#freenet-sync-status")
       .filter({ hasText: /Media retirement error:/ })
@@ -798,6 +819,7 @@ async function main() {
     await root.locator("#draft-lon").dispatchEvent("change");
     await root.locator("#new-text").fill(`User B Collaborative Point ${Date.now()}`);
     await root.locator("#btn-add-point").click();
+    await root.locator("#btn-app-dialog-ok").click();
     await root
       .locator("#pow-status")
       .filter({ hasText: /Published LIVE/ })
@@ -861,6 +883,7 @@ async function main() {
     const retireBtn = root.locator("button[data-retire-blob]").first();
     const retiredHash = await retireBtn.getAttribute("data-retire-blob");
     await retireBtn.click();
+    await root.locator("#btn-app-dialog-ok").click();
     await root
       .locator(`div[data-media-retired="${retiredHash}"]`)
       .waitFor({ timeout: 20_000 });
