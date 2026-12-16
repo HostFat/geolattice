@@ -1065,6 +1065,7 @@ async function bootstrap(): Promise<void> {
     const ctxEl = document.getElementById("map-context-menu");
     if (ctxEl && ctxEl.style.display !== "none") ctxEl.style.display = "none";
     if (measureActive) setMeasureMode(false);
+    if (qpDrawActive) setQuickDrawMode(false);
   });
 
   document.getElementById("btn-reset-demo")?.addEventListener("click", () => {
@@ -1587,9 +1588,21 @@ async function bootstrap(): Promise<void> {
     const pinDiffBtnHtml = hasPinDiff
       ? `<button type="button" id="btn-point-temporal-diff" title="Compare earlier vs later text/tags/media across revisions & DAG follow-ups">⇄ Diff (${historyTimeline[0].dateIso}→${historyTimeline[historyTimeline.length - 1].dateIso})</button>`
       : "";
+    const isLocalEditablePt =
+      !layer.freenetLayerContractId &&
+      !pt.freenetBucketContractId &&
+      !pt.freenetPointHeavyContractId &&
+      !pt.tags.includes("freenet-p2p") &&
+      (!DEFAULT_DEMO_LAYER_IDS.has(layer.layerId) || pt.authorLabel === "local-preview");
+    const localPtActionsHtml = isLocalEditablePt
+      ? `<div style="display:flex;gap:5px;flex-wrap:wrap;margin:6px 0 2px;padding-top:6px;border-top:1px dashed rgba(251,191,36,0.35);">
+           <button type="button" id="btn-point-edit-local" class="primary" title="Edit text, category, tags, or geometry of this local draft feature">✏️ Edit Local</button>
+           <button type="button" id="btn-point-delete-local" style="border-color:rgba(251,113,133,0.55);color:#fda4af;" title="Permanently delete this local feature from the draft">🗑 Delete Local</button>
+         </div>`
+      : "";
 
     inspector.innerHTML = `
-      <div><strong>${escHtml(pt.categoryLabel)}</strong> (${PROVENANCE_LABELS[pt.provenance]})${isHeavyLive ? ` <span class="pill ok" style="font-size:10px;padding:1px 6px;">Heavy</span>` : ""}</div>
+      <div><strong>${escHtml(pt.categoryLabel)}</strong> (${PROVENANCE_LABELS[pt.provenance]})${isHeavyLive ? ` <span class="pill ok" style="font-size:10px;padding:1px 6px;">Heavy</span>` : ""}${isLocalEditablePt ? ` <span class="pill warn" style="font-size:10px;padding:1px 6px;">Local Draft</span>` : ""}</div>
       ${bodyBlockHtml}
       <div id="pin-temporal-diff-host" style="display:none;"></div>
       ${revisionsHtml}
@@ -1599,6 +1612,7 @@ async function bootstrap(): Promise<void> {
       ${tagsHtml}
       ${parentsHtml}
       <div class="mono">Countersigns: ${pt.countersigns} · Still Valid: ${pt.stillValidCount ?? pt.countersigns} · Disputes: ${pt.disputes}</div>
+      ${localPtActionsHtml}
       <div style="display:flex;gap:5px;flex-wrap:wrap;margin:6px 0;">
         <button id="btn-point-still-valid">✓ Still Valid</button>
         <button id="btn-point-countersign" title="Sign live SignalRecord::Countersign (12-bit PoW)">✓ Countersign</button>
@@ -1612,6 +1626,34 @@ async function bootstrap(): Promise<void> {
       ${reportsHtml}
       <div>${mediaHtml}</div>
     `;
+
+    if (isLocalEditablePt) {
+      inspector.querySelector("#btn-point-edit-local")?.addEventListener("click", () => {
+        openEditLocalFeatureModal(pt);
+      });
+      inspector.querySelector("#btn-point-delete-local")?.addEventListener("click", async () => {
+        if (
+          typeof window !== "undefined" &&
+          !window.confirm(`Delete local ${pt.geometry.kind} "${pt.bodyText.slice(0, 48)}"?`)
+        ) {
+          return;
+        }
+        const idx = layer.points.findIndex((p) => p.pointId === pt.pointId);
+        if (idx >= 0) {
+          layer.points.splice(idx, 1);
+          selectedPoint = null;
+          await persistWorkspace();
+          rebuildLayerDropdown();
+          refreshLayerView();
+          map.setSelectedPoint(null);
+          renderInspector(null);
+          showMapActionToast({
+            live: false,
+            text: `🗑 Deleted local ${pt.geometry.kind} from "${layer.name}"`,
+          });
+        }
+      });
+    }
 
     // Point-level Temporal Diff ("2019 vs 2024") inline viewer
     if (hasPinDiff) {
@@ -2304,6 +2346,15 @@ async function bootstrap(): Promise<void> {
           measureCoords.push(exact);
           map.setMeasurePoints(measureCoords);
           renderMeasureBar();
+          return;
+        }
+        if (qpDrawActive) {
+          if (qpGeomKind === "Point") {
+            qpDrawVertices = [exact];
+          } else if (qpDrawVertices.length < 256) {
+            qpDrawVertices.push(exact);
+          }
+          renderQuickDrawOverlay();
           return;
         }
         if (draftGeomKind === "LineString" || draftGeomKind === "Polygon") {
@@ -3322,6 +3373,9 @@ async function bootstrap(): Promise<void> {
   const localDraftBannerEl = document.getElementById("local-draft-banner") as HTMLElement | null;
   const localDraftBannerTextEl = document.getElementById("local-draft-banner-text") as HTMLElement | null;
   const btnLocalDraftPublish = document.getElementById("btn-local-draft-publish") as HTMLButtonElement | null;
+  const btnLocalDraftRename = document.getElementById("btn-local-draft-rename") as HTMLButtonElement | null;
+  const btnLocalDraftDelete = document.getElementById("btn-local-draft-delete") as HTMLButtonElement | null;
+  const btnDeleteActiveDraft = document.getElementById("btn-delete-active-draft") as HTMLButtonElement | null;
   const composerTargetBannerEl = document.getElementById("composer-target-banner") as HTMLElement | null;
   let mapContextHintAutoTimer: number | null = null;
   let mapContextHintShownThisBoot = false;
@@ -3334,7 +3388,59 @@ async function bootstrap(): Promise<void> {
     ).length;
   }
 
+  function isUnpublishedUserDraft(layer: CivicLayer | undefined): boolean {
+    return Boolean(layer && !layer.freenetLayerContractId && !DEFAULT_DEMO_LAYER_IDS.has(layer.layerId));
+  }
+
+  async function deleteLocalDraftLayerById(layerId: string): Promise<void> {
+    const idx = layers.findIndex((l) => l.layerId === layerId);
+    if (idx < 0) return;
+    const target = layers[idx];
+    if (!isUnpublishedUserDraft(target)) return;
+    if (
+      typeof window !== "undefined" &&
+      !window.confirm(
+        `Permanently delete local draft "${target.name}" and its ${target.points.length} local feature(s)?`
+      )
+    ) {
+      return;
+    }
+    const deletedName = target.name;
+    layers.splice(idx, 1);
+    hiddenLayerIds.delete(layerId);
+    overlayLayerIds = overlayLayerIds.filter((x) => x !== layerId);
+    if (crossedLayerId === layerId) crossedLayerId = null;
+    if (activeLayerIdx >= layers.length) activeLayerIdx = Math.max(0, layers.length - 1);
+    ensureActiveLayerVisible();
+    selectedPoint = null;
+    await persistWorkspace();
+    rebuildLayerDropdown();
+    refreshLayerView();
+    map.setSelectedPoint(null);
+    renderInspector(null);
+    showMapActionToast({
+      live: false,
+      text: `🗑 Permanently deleted local draft "${deletedName}"`,
+    });
+  }
+
+  async function renameLocalDraftLayerById(layerId: string): Promise<void> {
+    const target = layers.find((l) => l.layerId === layerId);
+    if (!target || !isUnpublishedUserDraft(target)) return;
+    if (typeof window === "undefined") return;
+    const nextName = window.prompt("Rename local draft layer:", target.name);
+    if (!nextName || !nextName.trim() || nextName.trim() === target.name) return;
+    target.name = nextName.trim().slice(0, 100);
+    await persistWorkspace();
+    rebuildLayerDropdown();
+    refreshLayerView();
+  }
+
   function renderComposerTargetBanner(layer: CivicLayer | undefined): void {
+    const isDraft = isUnpublishedUserDraft(layer);
+    if (btnDeleteActiveDraft) {
+      btnDeleteActiveDraft.style.display = isDraft ? "inline-flex" : "none";
+    }
     if (localDraftBannerEl && localDraftBannerTextEl) {
       if (!layer || layer.freenetLayerContractId) {
         localDraftBannerEl.style.display = "none";
@@ -3345,22 +3451,26 @@ async function bootstrap(): Promise<void> {
           const cnt = countUnsyncedLocalPins(layer);
           localDraftBannerTextEl.textContent =
             cnt > 0
-              ? `⚠ Local draft (${cnt} pin${cnt === 1 ? "" : "s"}) — not on Freenet (may be lost)`
-              : "⚠ Local draft — not on Freenet (may be lost)";
+              ? `⚠ Local draft (${cnt}) · not on Freenet`
+              : "⚠ Local draft · not on Freenet";
           localDraftBannerEl.style.display = "inline-flex";
           if (btnLocalDraftPublish) {
             btnLocalDraftPublish.style.display = freenetWs?.delegateReady ? "inline-flex" : "none";
             btnLocalDraftPublish.disabled = false;
             btnLocalDraftPublish.textContent = cnt > 0 ? `Publish (+${cnt})` : "Publish";
           }
+          if (btnLocalDraftRename) btnLocalDraftRename.style.display = "inline-flex";
+          if (btnLocalDraftDelete) btnLocalDraftDelete.style.display = "inline-flex";
         } else if (userLocalPins > 0) {
-          localDraftBannerTextEl.textContent = `⚠ ${userLocalPins} local pin${userLocalPins === 1 ? "" : "s"} on Sample — not on Freenet`;
+          localDraftBannerTextEl.textContent = `⚠ ${userLocalPins} local item${userLocalPins === 1 ? "" : "s"} on Sample`;
           localDraftBannerEl.style.display = "inline-flex";
           if (btnLocalDraftPublish) {
             btnLocalDraftPublish.style.display = freenetWs?.delegateReady ? "inline-flex" : "none";
             btnLocalDraftPublish.disabled = false;
             btnLocalDraftPublish.textContent = "Publish copy";
           }
+          if (btnLocalDraftRename) btnLocalDraftRename.style.display = "none";
+          if (btnLocalDraftDelete) btnLocalDraftDelete.style.display = "none";
         } else {
           localDraftBannerEl.style.display = "none";
         }
@@ -3378,15 +3488,28 @@ async function bootstrap(): Promise<void> {
       composerTargetBannerEl.textContent = `🟢 Publishing LIVE to Freenet in "${layer.name}"`;
     } else if (isSample) {
       composerTargetBannerEl.className = "composer-target-banner local";
-      composerTargetBannerEl.textContent = `⚠ Sample layer ("${layer.name}") — pins save locally only. Create (+ New) & Publish Layer to go live on Freenet.`;
+      composerTargetBannerEl.textContent = `⚠ Sample layer ("${layer.name}") — items save locally only. Create (+ New) & Publish to go live on Freenet.`;
     } else if (!layer.freenetLayerContractId) {
       composerTargetBannerEl.className = "composer-target-banner local";
-      composerTargetBannerEl.textContent = `⚠ Local draft ("${layer.name}") — not on Freenet (may be lost). Click Publish to upload layer & pins.`;
+      composerTargetBannerEl.textContent = `⚠ Local draft ("${layer.name}") — not on Freenet (may be lost). Click Publish to upload layer & all features.`;
     } else {
       composerTargetBannerEl.className = "composer-target-banner local";
       composerTargetBannerEl.textContent = `⚠ Offline preview ("${layer.name}") — connect to a Freenet node to publish live.`;
     }
   }
+
+  btnLocalDraftRename?.addEventListener("click", () => {
+    const layer = layers[activeLayerIdx];
+    if (layer) void renameLocalDraftLayerById(layer.layerId);
+  });
+  btnLocalDraftDelete?.addEventListener("click", () => {
+    const layer = layers[activeLayerIdx];
+    if (layer) void deleteLocalDraftLayerById(layer.layerId);
+  });
+  btnDeleteActiveDraft?.addEventListener("click", () => {
+    const layer = layers[activeLayerIdx];
+    if (layer) void deleteLocalDraftLayerById(layer.layerId);
+  });
 
   btnLocalDraftPublish?.addEventListener("click", async () => {
     const layer = layers[activeLayerIdx];
@@ -3473,20 +3596,37 @@ async function bootstrap(): Promise<void> {
     dismissMapContextHint(true);
   });
   const quickPinModalEl = document.getElementById("quick-pin-modal") as HTMLElement | null;
+  const qpModalTitleEl = document.getElementById("qp-modal-title") as HTMLElement | null;
   const qpCoordsBadgeEl = document.getElementById("qp-coords-badge") as HTMLElement | null;
   const qpLayerBadgeEl = document.getElementById("qp-layer-badge") as HTMLElement | null;
+  const qpTargetRowEl = document.getElementById("qp-target-row") as HTMLElement | null;
   const qpTargetSelectEl = document.getElementById("qp-target-select") as HTMLSelectElement | null;
   const qpNewLayerFieldsEl = document.getElementById("qp-new-layer-fields") as HTMLElement | null;
   const qpPublishModeBar = document.getElementById("qp-publish-mode-bar") as HTMLElement | null;
   const qpModeExplainEl = document.getElementById("qp-mode-explain") as HTMLElement | null;
   const qpNewLayerNameEl = document.getElementById("qp-new-layer-name") as HTMLInputElement | null;
   const qpNewLayerTierEl = document.getElementById("qp-new-layer-tier") as HTMLSelectElement | null;
+  const qpGeomBarEl = document.getElementById("qp-geom-bar") as HTMLElement | null;
+  const qpGeomDrawRowEl = document.getElementById("qp-geom-draw-row") as HTMLElement | null;
+  const qpGeomSummaryEl = document.getElementById("qp-geom-summary") as HTMLElement | null;
+  const qpDirectedWrapEl = document.getElementById("qp-directed-wrap") as HTMLElement | null;
+  const qpDirectedEl = document.getElementById("qp-directed") as HTMLInputElement | null;
+  const btnQpDrawOnMapEl = document.getElementById("btn-qp-draw-on-map") as HTMLButtonElement | null;
   const btnQpPublishEl = document.getElementById("btn-qp-publish") as HTMLButtonElement | null;
+  const btnQpOpenFullEl = document.getElementById("btn-qp-open-full") as HTMLButtonElement | null;
+  const qpFileRowEl = document.getElementById("qp-file-row") as HTMLElement | null;
   let qpNewLayerMode: "public" | "local" = "public";
+  let qpGeomKind: "Point" | "LineString" | "Polygon" = "Point";
+  let qpDrawVertices: Coord[] = [];
+  let qpDrawActive = false;
+  let editingLocalPointId: string | null = null;
   const qpVocabEl = document.getElementById("qp-vocab") as HTMLSelectElement | null;
   const qpBodyEl = document.getElementById("qp-body") as HTMLTextAreaElement | null;
+  const qpTagsEl = document.getElementById("qp-tags") as HTMLInputElement | null;
   const qpFileEl = document.getElementById("qp-file") as HTMLInputElement | null;
   const qpStatusEl = document.getElementById("qp-status") as HTMLElement | null;
+  const drawGeomBarEl = document.getElementById("draw-geom-bar") as HTMLElement | null;
+  const drawGeomReadoutEl = document.getElementById("draw-geom-readout") as HTMLElement | null;
   const measureBarEl = document.getElementById("measure-bar") as HTMLElement | null;
   const measureReadoutEl = document.getElementById("measure-readout") as HTMLElement | null;
   const btnMeasureToggle = document.getElementById("btn-measure-toggle") as HTMLButtonElement | null;
@@ -3717,13 +3857,183 @@ async function bootstrap(): Promise<void> {
     syncQuickPinTargetUi();
   }
 
+  function renderQuickDrawOverlay(): void {
+    if (!qpDrawActive) {
+      if (drawGeomBarEl) drawGeomBarEl.style.display = "none";
+      return;
+    }
+    if (drawGeomBarEl) drawGeomBarEl.style.display = "flex";
+    const previewGeom: PointGeometry | null =
+      qpGeomKind === "Point"
+        ? qpDrawVertices[0]
+          ? { kind: "Point", coord: qpDrawVertices[0] }
+          : null
+        : qpGeomKind === "LineString"
+          ? { kind: "LineString", vertices: qpDrawVertices.slice(), directed: Boolean(qpDirectedEl?.checked) }
+          : { kind: "Polygon", outer: qpDrawVertices.slice() };
+    map.setDraftGeometry(previewGeom);
+    if (drawGeomReadoutEl) {
+      if (qpGeomKind === "Point") {
+        const c = qpDrawVertices[0];
+        drawGeomReadoutEl.textContent = c
+          ? `● Pin at ${c.lat.toFixed(5)}, ${c.lon.toFixed(5)} — tap map to move`
+          : "● Tap map to place pin";
+      } else if (qpGeomKind === "LineString") {
+        const lenTxt = qpDrawVertices.length >= 2 ? ` · ${formatDistance(polylineLengthMeters(qpDrawVertices))}` : " (need ≥ 2 pts)";
+        drawGeomReadoutEl.textContent = `╱ Line (${qpDrawVertices.length} pt${qpDrawVertices.length === 1 ? "" : "s"}${lenTxt}) — tap map`;
+      } else {
+        const areaTxt = qpDrawVertices.length >= 3 ? ` · ${formatArea(polygonAreaSqMeters(qpDrawVertices))}` : " (need ≥ 3 pts)";
+        drawGeomReadoutEl.textContent = `⬠ Polygon (${qpDrawVertices.length} pt${qpDrawVertices.length === 1 ? "" : "s"}${areaTxt}) — tap map`;
+      }
+    }
+  }
+
+  function setQuickDrawMode(active: boolean): void {
+    qpDrawActive = active;
+    if (active) {
+      if (measureActive) setMeasureMode(false);
+      if (quickPinModalEl) quickPinModalEl.style.display = "none";
+      if (window.innerWidth <= 860) setSheetOpen(false);
+      renderQuickDrawOverlay();
+    } else {
+      if (drawGeomBarEl) drawGeomBarEl.style.display = "none";
+      map.setDraftGeometry(null);
+    }
+  }
+
+  document.getElementById("btn-qdraw-undo")?.addEventListener("click", () => {
+    qpDrawVertices.pop();
+    renderQuickDrawOverlay();
+  });
+  document.getElementById("btn-qdraw-clear")?.addEventListener("click", () => {
+    qpDrawVertices = [];
+    renderQuickDrawOverlay();
+  });
+  document.getElementById("btn-qdraw-cancel")?.addEventListener("click", () => {
+    setQuickDrawMode(false);
+    editingLocalPointId = null;
+  });
+  document.getElementById("btn-qdraw-done")?.addEventListener("click", () => {
+    if (qpGeomKind === "LineString" && qpDrawVertices.length < 2) {
+      if (drawGeomReadoutEl) drawGeomReadoutEl.textContent = "╱ Tap at least 2 points on the map for a Line";
+      return;
+    }
+    if (qpGeomKind === "Polygon" && qpDrawVertices.length < 3) {
+      if (drawGeomReadoutEl) drawGeomReadoutEl.textContent = "⬠ Tap at least 3 points on the map for a Polygon";
+      return;
+    }
+    if (qpGeomKind === "Point" && qpDrawVertices.length < 1) {
+      if (drawGeomReadoutEl) drawGeomReadoutEl.textContent = "● Tap the map to place the pin";
+      return;
+    }
+    if (qpDrawVertices[0]) setDraftCoord(qpDrawVertices[0]);
+    setQuickDrawMode(false);
+    syncQuickPinGeomUi();
+    if (quickPinModalEl) quickPinModalEl.style.display = "flex";
+    qpBodyEl?.focus();
+  });
+
+  function syncQuickPinGeomUi(): void {
+    qpGeomBarEl?.querySelectorAll<HTMLButtonElement>("button[data-qp-geom]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.qpGeom === qpGeomKind);
+    });
+    const showDrawRow = qpGeomKind !== "Point" || editingLocalPointId !== null;
+    if (qpGeomDrawRowEl) qpGeomDrawRowEl.style.display = showDrawRow ? "block" : "none";
+    if (qpDirectedWrapEl) qpDirectedWrapEl.style.display = qpGeomKind === "LineString" ? "flex" : "none";
+    if (qpGeomSummaryEl) {
+      if (qpGeomKind === "Point") {
+        const c = qpDrawVertices[0] ?? draftCoord;
+        qpGeomSummaryEl.textContent = `● Pin at ${c.lat.toFixed(5)}, ${c.lon.toFixed(5)}`;
+      } else if (qpGeomKind === "LineString") {
+        const n = qpDrawVertices.length;
+        const len = n >= 2 ? ` · ${formatDistance(polylineLengthMeters(qpDrawVertices))}` : " — tap Draw on Map to add vertices (≥ 2)";
+        qpGeomSummaryEl.textContent = `╱ Line: ${n} vertex${n === 1 ? "" : "es"}${len}`;
+      } else {
+        const n = qpDrawVertices.length;
+        const area = n >= 3 ? ` · ${formatArea(polygonAreaSqMeters(qpDrawVertices))}` : " — tap Draw on Map to add vertices (≥ 3)";
+        qpGeomSummaryEl.textContent = `⬠ Polygon: ${n} vertex${n === 1 ? "" : "es"}${area}`;
+      }
+    }
+    if (btnQpDrawOnMapEl) {
+      btnQpDrawOnMapEl.textContent =
+        qpGeomKind === "Point"
+          ? "🗺 Move Pin on Map →"
+          : qpDrawVertices.length >= (qpGeomKind === "Polygon" ? 3 : 2)
+            ? `🗺 Edit ${qpGeomKind === "Polygon" ? "Polygon" : "Line"} on Map →`
+            : `🗺 Draw ${qpGeomKind === "Polygon" ? "Polygon" : "Line"} on Map →`;
+    }
+  }
+
+  qpGeomBarEl?.querySelectorAll<HTMLButtonElement>("button[data-qp-geom]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = (btn.dataset.qpGeom as "Point" | "LineString" | "Polygon") || "Point";
+      qpGeomKind = next;
+      if (qpDrawVertices.length === 0) qpDrawVertices = [{ ...draftCoord }];
+      syncQuickPinGeomUi();
+    });
+  });
+
+  btnQpDrawOnMapEl?.addEventListener("click", () => {
+    if (qpDrawVertices.length === 0) qpDrawVertices = [{ ...draftCoord }];
+    setQuickDrawMode(true);
+  });
+
+  function openEditLocalFeatureModal(pt: CivicPoint): void {
+    const layer = layers[activeLayerIdx];
+    if (!layer || !quickPinModalEl) return;
+    editingLocalPointId = pt.pointId;
+    qpGeomKind = pt.geometry.kind;
+    qpDrawVertices =
+      pt.geometry.kind === "Point"
+        ? [{ ...pt.geometry.coord }]
+        : pt.geometry.kind === "LineString"
+          ? pt.geometry.vertices.map((v) => ({ ...v }))
+          : pt.geometry.outer.map((v) => ({ ...v }));
+    if (qpDirectedEl) {
+      qpDirectedEl.checked = pt.geometry.kind === "LineString" ? Boolean(pt.geometry.directed) : false;
+    }
+    if (qpDrawVertices[0]) setDraftCoord(qpDrawVertices[0]);
+    if (qpModalTitleEl) qpModalTitleEl.textContent = "✏️ Edit Local Feature";
+    if (qpCoordsBadgeEl) qpCoordsBadgeEl.textContent = `Editing local ${pt.geometry.kind} in "${layer.name}"`;
+    if (qpLayerBadgeEl) {
+      qpLayerBadgeEl.className = "denylist-box soft";
+      qpLayerBadgeEl.textContent = `📝 Local draft item — changes stay on this device until you click Publish on "${layer.name}".`;
+    }
+    if (qpTargetRowEl) qpTargetRowEl.style.display = "none";
+    if (qpNewLayerFieldsEl) qpNewLayerFieldsEl.style.display = "none";
+    if (qpFileRowEl) qpFileRowEl.style.display = "none";
+    if (btnQpOpenFullEl) btnQpOpenFullEl.style.display = "none";
+    if (qpVocabEl) qpVocabEl.value = String(pt.vocabCode);
+    if (qpBodyEl) qpBodyEl.value = pt.bodyText;
+    if (qpTagsEl) qpTagsEl.value = pt.tags.filter((t) => t !== "offline-preview").join(", ");
+    if (qpStatusEl) qpStatusEl.textContent = "Edit text, category, tags, or tap Map button to move/redraw vertices.";
+    if (btnQpPublishEl) {
+      btnQpPublishEl.disabled = false;
+      btnQpPublishEl.className = "primary";
+      btnQpPublishEl.textContent = "Save Local Changes";
+    }
+    syncQuickPinGeomUi();
+    quickPinModalEl.style.display = "flex";
+    qpBodyEl?.focus();
+  }
+
   document.getElementById("ctx-pin-here")?.addEventListener("click", () => {
     const c = contextMenuCoord;
     closeMapContextMenu();
     if (!c || !quickPinModalEl) return;
+    editingLocalPointId = null;
+    qpGeomKind = "Point";
+    qpDrawVertices = [{ ...c }];
+    if (qpDirectedEl) qpDirectedEl.checked = false;
+    if (qpModalTitleEl) qpModalTitleEl.textContent = "➕ Add Here";
+    if (qpTargetRowEl) qpTargetRowEl.style.display = "flex";
+    if (qpFileRowEl) qpFileRowEl.style.display = "flex";
+    if (btnQpOpenFullEl) btnQpOpenFullEl.style.display = "inline-flex";
     setDraftCoord(c);
     populateQuickPinModal(c);
+    syncQuickPinGeomUi();
     if (qpBodyEl) qpBodyEl.value = "";
+    if (qpTagsEl) qpTagsEl.value = "";
     if (qpFileEl) qpFileEl.value = "";
     if (qpStatusEl) qpStatusEl.textContent = "EXIF/GPS metadata is stripped locally before upload.";
     if (btnQpPublishEl) btnQpPublishEl.disabled = false;
@@ -3753,22 +4063,81 @@ async function bootstrap(): Promise<void> {
   });
 
   document.getElementById("btn-qp-close")?.addEventListener("click", () => {
+    editingLocalPointId = null;
     if (quickPinModalEl) quickPinModalEl.style.display = "none";
   });
   quickPinModalEl?.addEventListener("click", (ev) => {
-    if (ev.target === quickPinModalEl) quickPinModalEl.style.display = "none";
+    if (ev.target === quickPinModalEl) {
+      editingLocalPointId = null;
+      quickPinModalEl.style.display = "none";
+    }
   });
   document.getElementById("btn-qp-open-full")?.addEventListener("click", () => {
     if (quickPinModalEl) quickPinModalEl.style.display = "none";
+    draftGeomKind = qpGeomKind;
+    draftVertices = qpDrawVertices.slice();
+    draftDirected = Boolean(qpDirectedEl?.checked);
+    updateDraftGeometryUi();
     if (qpVocabEl) newPointVocabEl.value = qpVocabEl.value;
     if (qpBodyEl && qpBodyEl.value.trim()) newTextEl.value = qpBodyEl.value.trim();
+    if (qpTagsEl && qpTagsEl.value.trim()) newPointTagsEl.value = qpTagsEl.value.trim();
     if (window.innerWidth <= 860) setSheetOpen(true);
     newTextEl.focus();
   });
   document.getElementById("btn-qp-publish")?.addEventListener("click", async () => {
     if (!wasm) return;
+    // Validate Line/Polygon minimum vertices — launch on-map drawing automatically if incomplete!
+    if (qpGeomKind === "LineString" && qpDrawVertices.length < 2) {
+      setQuickDrawMode(true);
+      return;
+    }
+    if (qpGeomKind === "Polygon" && qpDrawVertices.length < 3) {
+      setQuickDrawMode(true);
+      return;
+    }
+
+    // In-place update when editing an existing local draft feature (Point / LineString / Polygon)
+    if (editingLocalPointId) {
+      const layer = layers[activeLayerIdx];
+      const pt = layer?.points.find((p) => p.pointId === editingLocalPointId);
+      if (layer && pt) {
+        const nextGeom: PointGeometry =
+          qpGeomKind === "Point"
+            ? { kind: "Point", coord: { ...(qpDrawVertices[0] ?? draftCoord) } }
+            : qpGeomKind === "LineString"
+              ? {
+                  kind: "LineString",
+                  vertices: qpDrawVertices.map((v) => ({ ...v })),
+                  directed: Boolean(qpDirectedEl?.checked),
+                }
+              : { kind: "Polygon", outer: qpDrawVertices.map((v) => ({ ...v })) };
+        const nextVocab = Number(qpVocabEl?.value || pt.vocabCode);
+        const parsedTags = (qpTagsEl?.value ?? "")
+          .split(",")
+          .map((t) => t.trim().replace(/^#/, ""))
+          .filter(Boolean);
+        pt.geometry = nextGeom;
+        pt.vocabCode = nextVocab;
+        pt.categoryLabel = VOCAB_LABELS[nextVocab] ?? pt.categoryLabel;
+        pt.bodyText = qpBodyEl?.value.trim() || pt.bodyText;
+        pt.tags = Array.from(new Set([...parsedTags, "offline-preview"]));
+        editingLocalPointId = null;
+        await persistWorkspace();
+        rebuildLayerDropdown();
+        refreshLayerView();
+        map.setSelectedPoint(pt.pointId);
+        renderInspector(pt);
+        if (quickPinModalEl) quickPinModalEl.style.display = "none";
+        showMapActionToast({
+          live: false,
+          text: `✓ Updated local ${pt.geometry.kind} in "${layer.name}"`,
+        });
+      }
+      return;
+    }
+
     const choice = qpTargetSelectEl?.value ?? "__new__";
-    const pinCoord: Coord = { ...draftCoord };
+    const pinCoord: Coord = { ...(qpDrawVertices[0] ?? draftCoord) };
     if (btnQpPublishEl) btnQpPublishEl.disabled = true;
 
     try {
@@ -3838,11 +4207,13 @@ async function bootstrap(): Promise<void> {
       }
 
       setDraftCoord(pinCoord);
-      draftGeomKind = "Point";
-      draftVertices = [];
+      draftGeomKind = qpGeomKind;
+      draftVertices = qpGeomKind === "Point" ? [] : qpDrawVertices.map((v) => ({ ...v }));
+      draftDirected = Boolean(qpDirectedEl?.checked);
       updateDraftGeometryUi();
       if (qpVocabEl) newPointVocabEl.value = qpVocabEl.value;
       newTextEl.value = qpBodyEl?.value.trim() || "Field observation";
+      if (qpTagsEl) newPointTagsEl.value = qpTagsEl.value.trim();
       if (qpFileEl?.files && qpFileEl.files.length > 0 && typeof DataTransfer !== "undefined") {
         try {
           const dt = new DataTransfer();
@@ -3854,8 +4225,8 @@ async function bootstrap(): Promise<void> {
       }
       if (qpStatusEl) {
         qpStatusEl.textContent = layers[activeLayerIdx]?.freenetLayerContractId
-          ? "Signing & publishing pin to Freenet…"
-          : "Signing local draft pin…";
+          ? `Signing & publishing ${qpGeomKind} to Freenet…`
+          : `Signing local draft ${qpGeomKind}…`;
       }
       await handleAddPoint();
       if (quickPinModalEl) quickPinModalEl.style.display = "none";
@@ -3980,12 +4351,27 @@ async function bootstrap(): Promise<void> {
     });
   });
 
+  const shellEl = app.querySelector(".shell") as HTMLElement | null;
+  function syncBottomHudOffset(): void {
+    if (!tmFooterEl) return;
+    const collapsed = tmFooterEl.classList.contains("tm-collapsed");
+    shellEl?.classList.toggle("tm-collapsed-shell", collapsed);
+    const rect = tmFooterEl.getBoundingClientRect();
+    const bottomMargin = window.innerWidth <= 860 ? 16 : 18;
+    if (rect.height > 0) {
+      map.setBottomHudOffsetPx(Math.round(rect.height + bottomMargin));
+    }
+  }
+
   btnTmCollapse?.addEventListener("click", () => {
     if (!tmFooterEl) return;
     const collapsed = tmFooterEl.classList.toggle("tm-collapsed");
     btnTmCollapse.setAttribute("aria-expanded", collapsed ? "false" : "true");
     btnTmCollapse.title = collapsed ? "Expand Time Machine slider" : "Collapse Time Machine slider";
+    syncBottomHudOffset();
   });
+  window.addEventListener("resize", () => syncBottomHudOffset());
+  window.requestAnimationFrame(() => syncBottomHudOffset());
 
   function jumpToOfflinePlace(place: OfflinePlaceResult): void {
     userHasMovedMap = true;
@@ -4926,6 +5312,9 @@ async function bootstrap(): Promise<void> {
     },
     onHideLayer: (lid) => hideLayerByIdLocally(lid),
     onUnhideLayer: (lid) => unhideLayerByIdLocally(lid),
+    onDeleteLocalDraft: (lid) => {
+      void deleteLocalDraftLayerById(lid);
+    },
     onHideAllSamples: () => hideAllDemoLayersLocally(),
     onRestoreAllHidden: () => restoreAllHiddenLayersLocally(),
     onDiscoverHere: async () => {

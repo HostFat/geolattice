@@ -157,6 +157,12 @@ describe("Build #73 — Blocco 1 (Measure, Unified Layer+Pack Share, Layer Searc
     expect(html).toContain('id="nl-publish-mode-bar"');
     expect(html).toContain('id="local-draft-banner"');
     expect(html).toContain('id="btn-local-draft-publish"');
+    expect(html).toContain('id="btn-local-draft-rename"');
+    expect(html).toContain('id="btn-local-draft-delete"');
+    expect(html).toContain('id="btn-delete-active-draft"');
+    expect(html).toContain('class="map-hud-stack"');
+    expect(html).toContain('id="qp-geom-bar"');
+    expect(html).toContain('id="draw-geom-bar"');
     expect(html).toContain('id="composer-target-banner"');
     expect(html).toContain("Quick Map Actions:");
     expect(html).toContain("press &amp; hold (mobile) or right-click (desktop)");

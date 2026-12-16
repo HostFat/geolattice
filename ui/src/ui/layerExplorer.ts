@@ -276,6 +276,7 @@ export function createLayerExplorer(opts: {
   onShareLayer?: (layerId: string) => void;
   onHideLayer: (layerId: string) => void;
   onUnhideLayer: (layerId: string) => void;
+  onDeleteLocalDraft?: (layerId: string) => void;
   onHideAllSamples: () => void;
   onRestoreAllHidden: () => void;
   onDiscoverHere: () => Promise<{ status: string; discoveredCount: number; ok: boolean }>;
@@ -467,6 +468,11 @@ export function createLayerExplorer(opts: {
           const shareBtn = row.isHidden
             ? ""
             : `<button type="button" class="le-act-btn" data-le-share="${escHtml(row.layer.layerId)}" title="Share link & QR for this layer">🔗</button>`;
+          const isLocalDraft = !row.layer.freenetLayerContractId && !row.isSample;
+          const deleteBtn =
+            isLocalDraft && opts.onDeleteLocalDraft
+              ? `<button type="button" class="le-act-btn" style="border-color:rgba(251,113,133,0.55);color:#fda4af;" data-le-delete="${escHtml(row.layer.layerId)}" title="Permanently delete this unpublished local draft">🗑 Delete</button>`
+              : "";
           const hideBtn = row.isHidden
             ? `<button type="button" class="le-act-btn primary" data-le-unhide="${escHtml(row.layer.layerId)}">Restore</button>`
             : `<button type="button" class="le-act-btn" data-le-hide="${escHtml(row.layer.layerId)}" title="Hide locally">Hide</button>`;
@@ -497,7 +503,7 @@ export function createLayerExplorer(opts: {
             </div>
             <div class="le-card-bottom">
               <span class="mono">${escHtml(distText)} · S:${row.rankScore.toFixed(1)} · Ev:${row.evergreenScore} · ${row.layer.points.length} pts</span>
-              <div class="le-card-actions">${openBtn}${overlayBtn}${crossBtn}${shareBtn}${subBtn}${hideBtn}</div>
+              <div class="le-card-actions">${openBtn}${overlayBtn}${crossBtn}${shareBtn}${subBtn}${deleteBtn}${hideBtn}</div>
             </div>
           </div>`;
         })
@@ -550,6 +556,16 @@ export function createLayerExplorer(opts: {
           if (id && opts.onShareLayer) {
             close();
             opts.onShareLayer(id);
+          }
+        });
+      });
+      listEl.querySelectorAll<HTMLButtonElement>("button[data-le-delete]").forEach((btn) => {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const id = btn.dataset.leDelete;
+          if (id && opts.onDeleteLocalDraft) {
+            opts.onDeleteLocalDraft(id);
+            render();
           }
         });
       });

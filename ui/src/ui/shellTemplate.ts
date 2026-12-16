@@ -42,18 +42,31 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <button type="button" id="btn-toggle-hd-map" class="hd-btn hd-active" aria-pressed="true" title="HD Basemap Tiles from Freenet (10m roads, rail, urban areas, airports, 71k towns at z >= 6.5) — click to toggle">HD</button>
             <button type="button" id="btn-tierc-open" class="hd-btn" title="City Street Packs (Tier C — urban streets, names & transit from local .glpack / OSM or Freenet)">🏙</button>
           </div>
-          <button type="button" id="btn-search-this-area" class="search-area-btn" style="display:none;" title="Query Freenet LDI layers in this map area">
-            🔍 Search this area
-          </button>
-          <div id="local-draft-banner" class="local-draft-banner" style="display:none;" role="status">
-            <span id="local-draft-banner-text">⚠ Local draft — not on Freenet (may be lost)</span>
-            <button type="button" id="btn-local-draft-publish" class="local-draft-pub-btn" title="Publish this local layer and all its pins to Freenet P2P">Publish</button>
-          </div>
-          <div id="measure-bar" class="measure-bar" style="display:none;">
-            <span id="measure-readout" class="mono">📏 Tap points on map to measure</span>
-            <button type="button" id="btn-measure-undo" title="Undo last ruler vertex">Undo</button>
-            <button type="button" id="btn-measure-clear" title="Clear ruler">Clear</button>
-            <button type="button" id="btn-measure-done" class="primary">Done</button>
+          <div class="map-hud-stack">
+            <div id="local-draft-banner" class="local-draft-banner" style="display:none;" role="status" title="Saved on this device only — may be lost until you publish to Freenet">
+              <span id="local-draft-banner-text">⚠ Local draft · not on Freenet</span>
+              <div class="local-draft-actions">
+                <button type="button" id="btn-local-draft-publish" class="local-draft-pub-btn" title="Publish this local layer and all its features to Freenet P2P">Publish</button>
+                <button type="button" id="btn-local-draft-rename" class="local-draft-icon-btn" title="Rename this local draft layer">✏</button>
+                <button type="button" id="btn-local-draft-delete" class="local-draft-icon-btn danger" title="Permanently delete this local draft layer">🗑</button>
+              </div>
+            </div>
+            <button type="button" id="btn-search-this-area" class="search-area-btn" style="display:none;" title="Query Freenet LDI layers in this map area">
+              🔍 Search this area
+            </button>
+            <div id="draw-geom-bar" class="measure-bar" style="display:none;">
+              <span id="draw-geom-readout" class="mono">╱ Tap map to add vertices</span>
+              <button type="button" id="btn-qdraw-undo" title="Remove last vertex">Undo</button>
+              <button type="button" id="btn-qdraw-clear" title="Clear vertices">Clear</button>
+              <button type="button" id="btn-qdraw-cancel" title="Cancel drawing">Cancel</button>
+              <button type="button" id="btn-qdraw-done" class="primary">✓ Done</button>
+            </div>
+            <div id="measure-bar" class="measure-bar" style="display:none;">
+              <span id="measure-readout" class="mono">📏 Tap points on map to measure</span>
+              <button type="button" id="btn-measure-undo" title="Undo last ruler vertex">Undo</button>
+              <button type="button" id="btn-measure-clear" title="Clear ruler">Clear</button>
+              <button type="button" id="btn-measure-done" class="primary">Done</button>
+            </div>
           </div>
         </div>
       </div>
@@ -78,23 +91,23 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
       <!-- FLOATING MAP CONTEXT MENU (LONG-PRESS MOBILE / RIGHT-CLICK DESKTOP) -->
       <div id="map-context-menu" class="map-context-menu" style="display:none;" role="menu">
         <div id="map-context-coords" class="mono map-context-coords"></div>
-        <button type="button" id="ctx-pin-here" role="menuitem">📍 + Pin here</button>
+        <button type="button" id="ctx-pin-here" role="menuitem">➕ Add here (Pin / Line / Area)</button>
         <button type="button" id="ctx-measure-here" role="menuitem">📏 Measure from here</button>
         <button type="button" id="ctx-share-here" role="menuitem">🔗 Share this place</button>
         <button type="button" id="ctx-tierc-here" role="menuitem">🏙 City street packs</button>
       </div>
 
-      <!-- QUICK-PIN MINI-COMPOSER (1-TAP FROM MAP LONG-PRESS / RIGHT-CLICK) -->
+      <!-- ADD HERE / EDIT LOCAL FEATURE MINI-COMPOSER (PIN / LINE / POLYGON) -->
       <div id="quick-pin-modal" class="modal-backdrop">
         <div class="card modal-card" style="max-width:440px;">
           <div class="row" style="margin-bottom:6px;">
-            <h3 style="margin:0;">📍 Quick Pin Here</h3>
+            <h3 id="qp-modal-title" style="margin:0;">➕ Add Here</h3>
             <button type="button" id="btn-qp-close">Close ✕</button>
           </div>
           <div id="qp-coords-badge" class="mono" style="margin-bottom:6px;color:#7dd3fc;"></div>
           <div id="qp-layer-badge" class="denylist-box note" style="margin:0 0 6px 0;"></div>
-          <div class="row" style="margin-bottom:6px;">
-            <select id="qp-target-select" style="flex:1;font-size:11.5px;" title="Choose which map layer receives this pin"></select>
+          <div class="row" id="qp-target-row" style="margin-bottom:6px;">
+            <select id="qp-target-select" style="flex:1;font-size:11.5px;" title="Choose which map layer receives this feature"></select>
           </div>
           <div id="qp-new-layer-fields" class="qp-new-layer-box" style="display:none;">
             <div class="mono" style="font-size:10.5px;color:#bae6fd;margin-bottom:4px;">New layer visibility &amp; name:</div>
@@ -115,6 +128,23 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               </select>
             </div>
           </div>
+          <div class="row" style="margin-bottom:6px;gap:6px;">
+            <div class="bucket-bar" id="qp-geom-bar" style="flex:1;justify-content:space-between;" title="Choose geometry type">
+              <button type="button" data-qp-geom="Point" class="active" style="flex:1;">● Pin</button>
+              <button type="button" data-qp-geom="LineString" style="flex:1;">╱ Line</button>
+              <button type="button" data-qp-geom="Polygon" style="flex:1;">⬠ Polygon</button>
+            </div>
+          </div>
+          <div id="qp-geom-draw-row" class="qp-geom-draw-row" style="display:none;">
+            <div id="qp-geom-summary" class="mono" style="font-size:10.5px;color:#bae6fd;margin-bottom:5px;"></div>
+            <div class="row" style="margin-bottom:0;gap:6px;">
+              <label id="qp-directed-wrap" style="display:none;align-items:center;gap:4px;font-size:11px;">
+                <input type="checkbox" id="qp-directed" />
+                Directed →
+              </label>
+              <button type="button" id="btn-qp-draw-on-map" class="primary" style="flex:1;">🗺 Draw on Map →</button>
+            </div>
+          </div>
           <div class="row">
             <select id="qp-vocab" style="flex:1;">
               <option value="1" selected>${VOCAB_LABELS[1]}</option>
@@ -128,12 +158,15 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
           <div class="row">
             <textarea id="qp-body" rows="3" placeholder="What is here? (e.g. Drinking fountain, blocked bike lane, #accessible)" style="width:100%;font-size:12px;"></textarea>
           </div>
-          <div class="row" style="align-items:center;">
+          <div class="row">
+            <input type="text" id="qp-tags" placeholder="Tags (comma-separated, optional)…" style="flex:1;font-size:11px;" />
+          </div>
+          <div class="row" id="qp-file-row" style="align-items:center;">
             <input type="file" id="qp-file" accept="image/jpeg,image/png,image/webp,application/pdf,text/plain" style="flex:1;font-size:11px;" />
           </div>
           <div class="row" style="margin-top:6px;">
-            <button type="button" id="btn-qp-open-full" title="Open full composer in sidebar (LineString, Polygon, DAG, PQ-EXIF)">More options…</button>
-            <button type="button" id="btn-qp-publish" class="primary" style="flex:1;">Publish Pin</button>
+            <button type="button" id="btn-qp-open-full" title="Open full composer in sidebar (DAG, PQ-EXIF, audio/video)">More options…</button>
+            <button type="button" id="btn-qp-publish" class="primary" style="flex:1;">Publish</button>
           </div>
           <div id="qp-status" class="mono" style="margin-top:4px;">EXIF/GPS metadata is stripped locally before upload.</div>
         </div>
@@ -536,6 +569,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             </div>
             <div class="row">
               <button id="btn-hide-active-layer" title="Hide the active layer locally (samples or Freenet layers)">Hide Layer</button>
+              <button type="button" id="btn-delete-active-draft" style="display:none;border-color:rgba(251,113,133,0.55);color:#fda4af;" title="Permanently delete this unpublished local draft layer">🗑 Delete Draft</button>
               <button id="btn-hide-all-demos" title="Hide all 7 built-in sample layers in one click">Hide Samples</button>
               <button id="btn-hidden-layers-open" title="Manage locally hidden layers">Hidden (0)</button>
             </div>

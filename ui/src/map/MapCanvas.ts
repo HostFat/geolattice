@@ -150,6 +150,7 @@ export class OfflineVectorMap {
   } | null = null;
   private extraLayerOverlays: ExtraLayerOverlay[] = [];
   private measurePoints: Coord[] = [];
+  private bottomHudOffsetPx: number | null = null;
 
   private dragging = false;
   private dragMoved = false;
@@ -239,6 +240,11 @@ export class OfflineVectorMap {
 
   setMeasurePoints(points: Coord[]): void {
     this.measurePoints = points.slice();
+    this.render();
+  }
+
+  setBottomHudOffsetPx(px: number | null): void {
+    this.bottomHudOffsetPx = px;
     this.render();
   }
 
@@ -1861,8 +1867,13 @@ export class OfflineVectorMap {
     const isNarrow = w < 540;
     const isMobileLayout = w <= 860;
     const marginX = isMobileLayout ? 8 : 12;
-    // Clear the 2-row Time Machine on mobile (<= 860px) and 1-row Time Machine on desktop
-    const baseY = isMobileLayout ? h - 88 : h - 72;
+    // Clear the actual Time Machine footer height (adapts cleanly when collapsed vs expanded!)
+    const baseY =
+      this.bottomHudOffsetPx !== null
+        ? h - this.bottomHudOffsetPx
+        : isMobileLayout
+          ? h - 88
+          : h - 72;
 
     // Metric scale bar (compact range on narrow screens so it never pushes coords off-screen)
     const metersPerPx =
