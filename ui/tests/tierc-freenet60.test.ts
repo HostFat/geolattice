@@ -7,7 +7,9 @@ import { findNearestPlaceName } from "../src/geo/placeSearch";
 import { decodeGlVectorTile, GltLineKind, GltPoiKind, GltPolyKind } from "../src/map/glmapLoader";
 import { buildStandalonePackBuilderHtml } from "../src/map/tierCBuilderHtml";
 import {
+  buildDirectOverpassXmlUrl,
   convertGeoJsonToGlPack,
+  convertOsmXmlToGlPack,
   convertOverpassJsonToGlPack,
   encodeGlVectorTile,
   exportGlPackFile,
@@ -271,5 +273,160 @@ describe("Build #60 — Tier C City Street Packs (Scenario A + B) & Freenet v0.2
     await client.saveWorkspaceToDelegate({ version: 2, layers: [] }, "ws_shrink");
     expect(store.get("ws_shrink__c0")).toBe("");
     expect(store.get("ws_shrink__c1")).toBe("");
+  });
+
+  it("builds 1-click direct Overpass [out:xml] URLs and parses both geom-inline and node-ref OSM XML files", async () => {
+    const built = buildDirectOverpassXmlUrl({
+      lat: -25.2867,
+      lon: -57.647,
+      radiusKm: 4,
+      mirrorId: "private-coffee",
+    });
+    expect(built.url).toContain("overpass.private.coffee/api/interpreter?data=");
+    expect(decodeURIComponent(built.url)).toContain("[out:xml][timeout:60];");
+    expect(decodeURIComponent(built.url)).toContain("out tags geom qt;");
+    expect(built.bbox.north).toBeGreaterThan(-25.2867);
+    expect(built.bbox.south).toBeLessThan(-25.2867);
+
+    // 1. Direct Overpass `out tags geom qt;` XML saved as extensionless "interpreter"
+    const geomXml = `<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API">
+  <node id="101" lat="-25.2867" lon="-57.6470">
+    <tag k="railway" v="station"/>
+    <tag k="name" v="Estaci&#243;n Central &amp; Museo"/>
+  </node>
+  <way id="201">
+    <nd ref="1" lat="-25.2900" lon="-57.6500"/>
+    <nd ref="2" lat="-25.2867" lon="-57.6470"/>
+    <nd ref="3" lat="-25.2820" lon="-57.6420"/>
+    <tag k="highway" v="primary"/>
+    <tag k="name" v="Av. Mariscal L&#243;pez"/>
+  </way>
+</osm>`;
+    const parsedXml = await parseTierCImportFile(
+      new TextEncoder().encode(geomXml),
+      "interpreter",
+      () => "Asunción"
+    );
+    expect(parsedXml.inputKind).toBe("osm-xml");
+    expect(parsedXml.manifest.name).toBe("Asunción");
+    expect(parsedXml.manifest.tiles.length).toBe(1);
+    const decodedTile = await decodeGlVectorTile(
+      parsedXml.manifest.tiles[0].id,
+      parsedXml.payloads.get(parsedXml.manifest.tiles[0].id)!
+    );
+    expect(decodedTile.lines[0].name).toBe("Av. Mariscal López");
+    expect(decodedTile.pois[0].name).toBe("Estación Central & Museo");
+
+    // 2. Classic `.osm` XML where ways reference `<node>` coordinates by `ref`
+    const classicXml = `<osm version="0.6">
+  <node id="1" lat="51.5074" lon="-0.1278"/>
+  <node id="2" lat="51.5090" lon="-0.1250"/>
+  <way id="10">
+    <nd ref="1"/><nd ref="2"/>
+    <tag k="highway" v="secondary"/>
+    <tag k="name" v="Strand"/>
+  </way>
+</osm>`;
+    const classicPack = await convertOsmXmlToGlPack(classicXml, "London Strand");
+    expect(classicPack.manifest.tiles.length).toBe(1);
+
+    // 3. Overpass HTML error response surfaces a clear error message
+    await expect(
+      convertOsmXmlToGlPack("<html><head><title>504 Gateway Time-out</title></head><body>Busy</body></html>", "Err")
+    ).rejects.toThrow(/504 Gateway Time-out/);
+  });
+
+  it("preserves multiple Freenet-backed packs across boot races, transient failures, and On/Off toggles", async () => {
+    const chunkStore = new Map<string, Uint8Array>();
+    let seq = 0;
+
+    const makePack = async (name: string, lat: number, lon: number) => {
+      const built = await convertOverpassJsonToGlPack(
+        {
+          elements: [
+            {
+              type: "way",
+              id: 1,
+              tags: { highway: "primary", name: `${name} Ave` },
+              geometry: [
+                { lat, lon },
+                { lat: lat + 0.004, lon: lon + 0.004 },
+              ],
+            },
+          ],
+        },
+        name
+      );
+      const mgr = new TierCPackManager({ onUpdate: () => {} });
+      const rec = await mgr.addLocalPack(built.manifest, built.payloads);
+      const pub = await mgr.publishPackToFreenet(rec.manifest.id, async (bytes) => {
+        const cid = `cid_persist_${++seq}`;
+        chunkStore.set(cid, bytes);
+        return { blake3Hex: `h_${seq}`, contractId: cid, keyHex: `k_${seq}`, sizeBytes: bytes.length };
+      });
+      return { rec: mgr.getPack(rec.manifest.id)!, pub };
+    };
+
+    const p1 = await makePack("Asunción", -25.2867, -57.647);
+    const p2 = await makePack("Buenos Aires", -34.6037, -58.3816);
+
+    const savedRefs = [
+      {
+        id: p1.rec.manifest.id,
+        name: p1.rec.manifest.name,
+        minLon: p1.rec.manifest.minLon,
+        minLat: p1.rec.manifest.minLat,
+        maxLon: p1.rec.manifest.maxLon,
+        maxLat: p1.rec.manifest.maxLat,
+        enabled: false, // toggled OFF before reload!
+        manifestContractId: p1.pub.manifestContractId,
+        manifestBlake3Hex: p1.pub.manifestBlake3Hex,
+        tileCount: 1,
+        totalBytes: p1.pub.totalBytes,
+      },
+      {
+        id: p2.rec.manifest.id,
+        name: p2.rec.manifest.name,
+        minLon: p2.rec.manifest.minLon,
+        minLat: p2.rec.manifest.minLat,
+        maxLon: p2.rec.manifest.maxLon,
+        maxLat: p2.rec.manifest.maxLat,
+        enabled: true,
+        manifestContractId: p2.pub.manifestContractId,
+        manifestBlake3Hex: p2.pub.manifestBlake3Hex,
+        tileCount: 1,
+        totalBytes: p2.pub.totalBytes,
+      },
+    ];
+
+    // Simulate reload: seed pending refs synchronously BEFORE fetcher is ready
+    const reloaded = new TierCPackManager({ onUpdate: () => {} });
+    reloaded.seedPendingWorkspaceRefs(savedRefs);
+
+    // An immediate `persistWorkspace()` during boot MUST NOT wipe the 2 pending packs!
+    expect(reloaded.toWorkspaceRefs().length).toBe(2);
+    expect(reloaded.activeEnabledCount()).toBe(1);
+
+    // Simulate transient failure on first fetch for pack 1 -> pack 1 MUST stay in pendingRefs & workspace!
+    let failP1 = true;
+    reloaded.setFetcher(async (_h, cid) => {
+      if (cid === p1.pub.manifestContractId && failP1) return null;
+      return chunkStore.get(cid) ?? null;
+    });
+    const restoredFirst = await reloaded.restoreWorkspaceRefs(savedRefs);
+    expect(restoredFirst).toBe(1);
+    expect(reloaded.listPacks().length).toBe(1);
+    expect(reloaded.listPendingRefs().length).toBe(1);
+    expect(reloaded.toWorkspaceRefs().length).toBe(2); // still 2!
+
+    // Now node recovers -> retryPendingRestore restores pack 1 with `enabled: false` preserved!
+    failP1 = false;
+    const recovered = await reloaded.retryPendingRestore(p1.rec.manifest.id, 0);
+    expect(recovered).toBe(true);
+    expect(reloaded.listPacks().length).toBe(2);
+    expect(reloaded.listPendingRefs().length).toBe(0);
+    expect(reloaded.getPack(p1.rec.manifest.id)?.enabled).toBe(false);
+    expect(reloaded.getPack(p2.rec.manifest.id)?.enabled).toBe(true);
   });
 });

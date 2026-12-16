@@ -1270,3 +1270,23 @@ details.collapsible-section[open] > summary {
   font-size: 11px;
   padding: 3px 8px;
 }
+.tierc-download-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 7px;
+  border: 1px solid #38bdf8;
+  background: #0284c7;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.tierc-download-link:hover {
+  background: #0369a1;
+}

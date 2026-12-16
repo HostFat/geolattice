@@ -121,13 +121,58 @@ try {
   await frame.locator("#btn-about-close").click();
   console.log("[e2e-basemap] About modal attribution verified.");
 
-  // 5. Tier C City Street Packs LIVE E2E (Scenario B import + Freenet publish -> #pack= QR -> Scenario A subscribe back!)
+  // 5. Tier C City Street Packs LIVE E2E:
+  //    - 1-click direct Overpass `[out:xml]` download link check (zero auto-requests!)
+  //    - Import extensionless `interpreter` OSM XML + second OSM JSON pack -> AUTO-PERSIST on Freenet (Option A!)
+  //    - Toggle 1 pack OFF + keep 1 ON -> FULL `page.reload()` -> prove BOTH survive reload with exact On/Off states!
+  //    - Share `#pack=` QR + Delete + Scenario A subscribe back by Manifest Contract ID!
   await frame.locator("#btn-tierc-open").click();
   await frame.locator("#tierc-modal").waitFor({ state: "visible", timeout: 5_000 });
   const tierCText = (await frame.locator("#tierc-modal").textContent()) || "";
   if (!tierCText.includes("Content-Security-Policy") || !tierCText.includes("Download Builder (.html)")) {
     throw new Error("Missing Freenet CSP explanation or Offline Builder download button in Tier C modal!");
   }
+  const directHref = (await frame.locator("#btn-tierc-direct-download").getAttribute("href")) || "";
+  if (!directHref.includes("overpass.private.coffee/api/interpreter?data=") || !decodeURIComponent(directHref).includes("[out:xml]")) {
+    throw new Error(`Invalid direct Overpass XML download href: ${directHref}`);
+  }
+  console.log("[e2e-basemap] Tier C 1-click Direct Overpass [out:xml] link verified (0 background requests).");
+
+  // Import #1: Direct Overpass OSM XML saved as extensionless "interpreter" (auto-named + auto-persisted on Freenet!)
+  const sampleOsmXml = `<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="Overpass API">
+  <node id="101" lat="-25.2867" lon="-57.6470">
+    <tag k="railway" v="station"/>
+    <tag k="name" v="Estaci&#243;n Central"/>
+  </node>
+  <way id="201">
+    <nd ref="1" lat="-25.291" lon="-57.651"/>
+    <nd ref="2" lat="-25.2867" lon="-57.6470"/>
+    <nd ref="3" lat="-25.282" lon="-57.642"/>
+    <tag k="highway" v="primary"/>
+    <tag k="name" v="Av. Mariscal L&#243;pez"/>
+  </way>
+</osm>`;
+  await frame.locator("#tierc-file-input").setInputFiles({
+    name: "interpreter",
+    mimeType: "application/osm3s+xml",
+    buffer: Buffer.from(sampleOsmXml, "utf8"),
+  });
+  await frame.waitForFunction(
+    () => {
+      const cards = document.querySelectorAll("#tierc-packs-list .tierc-pack-card");
+      return cards.length === 1 && (cards[0].textContent || "").includes("Freenet P2P");
+    },
+    null,
+    { timeout: 30_000 }
+  );
+  const firstCardTitle = (await frame.locator("#tierc-packs-list .tierc-pack-card strong").first().textContent()) || "";
+  if (firstCardTitle.toLowerCase().includes("interpreter")) {
+    throw new Error(`Expected nearest-city auto-name for generic 'interpreter' XML file, got: ${firstCardTitle}`);
+  }
+  console.log(`[e2e-basemap] Tier C OSM XML import ('interpreter' -> "${firstCardTitle}") auto-persisted on Freenet!`);
+
+  // Import #2: Second pack (Buenos Aires OSM JSON) -> also auto-persists on Freenet
   const sampleOsmPayload = JSON.stringify({
     elements: [
       { type: "node", id: 1, lat: -34.6037, lon: -58.3816, tags: { railway: "station", name: "Obelisco" } },
@@ -160,12 +205,33 @@ try {
     mimeType: "application/json",
     buffer: Buffer.from(sampleOsmPayload, "utf8"),
   });
-  await frame.locator("#tierc-packs-list .tierc-pack-card").first().waitFor({ timeout: 10_000 });
-  console.log("[e2e-basemap] Tier C Scenario B (local OSM JSON -> GLT2 IndexedDB) verified!");
+  await frame.waitForFunction(
+    () => {
+      const cards = Array.from(document.querySelectorAll("#tierc-packs-list .tierc-pack-card"));
+      const st = document.getElementById("tierc-status")?.textContent || "";
+      return (
+        cards.length === 2 &&
+        cards.every((c) => (c.textContent || "").includes("Freenet P2P")) &&
+        st.includes("survives page reload")
+      );
+    },
+    null,
+    { timeout: 30_000 }
+  );
 
-  // Publish to live Freenet node -> verifies Share #pack= modal opens with real Manifest Contract ID!
-  await frame.locator("button[data-tierc-publish]").first().click();
-  await frame.locator("#share-modal").waitFor({ state: "visible", timeout: 30_000 });
+  // Toggle the second card OFF (keep 1 ON, 1 OFF) and wait for delegate save before reload!
+  const toggleBoxes = frame.locator("#tierc-packs-list input[data-tierc-toggle]");
+  const secondPackId = await toggleBoxes.nth(1).getAttribute("data-tierc-toggle");
+  await toggleBoxes.nth(1).click();
+  await frame.waitForFunction(
+    () => (document.getElementById("tierc-status")?.textContent || "").includes("Saved pack state (Off)"),
+    null,
+    { timeout: 15_000 }
+  );
+
+  // Open Share #pack= QR modal for the first pack to grab its Manifest Contract ID
+  await frame.locator("button[data-tierc-share]").first().click();
+  await frame.locator("#share-modal").waitFor({ state: "visible", timeout: 10_000 });
   const packShareLocal = await frame.locator("#share-url-local").inputValue();
   const packMatch = packShareLocal.match(/[?&#]pack=([A-Za-z0-9_-]+)/);
   if (!packMatch) {
@@ -173,10 +239,68 @@ try {
   }
   const manifestCid = packMatch[1];
   await frame.locator("#btn-share-close").click();
-  console.log(`[e2e-basemap] Tier C Freenet publish & #pack=${manifestCid.slice(0, 12)}… share link verified!`);
+  console.log(`[e2e-basemap] Tier C #pack=${manifestCid.slice(0, 12)}… share link verified!`);
 
-  // Delete local copy, then subscribe back from Freenet by Manifest Contract ID (Scenario A!)
+  // FULL PAGE RELOAD on live Freenet -> verify BOTH packs + exact On/Off state survive reload!
+  await page.reload({ waitUntil: "domcontentloaded", timeout: 30_000 });
+  frame = page;
+  for (let i = 0; i < 40; i++) {
+    const f = page.frames().find((fr) => fr.url().includes("__sandbox=1"));
+    if (f) {
+      frame = f;
+      break;
+    }
+    const direct = await page.locator("#node-status").count().catch(() => 0);
+    if (direct > 0) break;
+    await page.waitForTimeout(250);
+  }
+  await frame.waitForFunction(
+    () => (document.getElementById("node-status")?.textContent || "").includes("LIVE + Delegate OK"),
+    null,
+    { timeout: 45_000 }
+  );
   await frame.locator("#btn-tierc-open").click();
+  await frame.locator("#tierc-modal").waitFor({ state: "visible", timeout: 5_000 });
+  try {
+    await frame.waitForFunction(
+      () => {
+        const cards = Array.from(document.querySelectorAll("#tierc-packs-list .tierc-pack-card"));
+        return cards.length === 2 && cards.every((c) => (c.textContent || "").includes("Freenet P2P"));
+      },
+      null,
+      { timeout: 30_000 }
+    );
+  } catch (reloadErr) {
+    const diag = await frame.evaluate(() => ({
+      packsHtml: document.getElementById("tierc-packs-list")?.textContent?.trim(),
+      tierCStatus: document.getElementById("tierc-status")?.textContent?.trim(),
+      syncStatus: document.getElementById("freenet-sync-status")?.textContent?.trim(),
+      nodeStatus: document.getElementById("node-status")?.textContent?.trim(),
+      btnTitle: document.getElementById("btn-tierc-open")?.getAttribute("title"),
+    }));
+    throw new Error(`Reload persistence check failed: ${JSON.stringify(diag)} — ${(reloadErr).message}`);
+  }
+  const reloadedToggleOffChecked = await frame
+    .locator(`input[data-tierc-toggle="${secondPackId}"]`)
+    .isChecked();
+  if (reloadedToggleOffChecked) {
+    throw new Error(`Expected pack ${secondPackId} to remain unchecked (OFF) after reload!`);
+  }
+  const tierCBtnActive = await frame
+    .locator("#btn-tierc-open")
+    .evaluate((el) => el.classList.contains("hd-active"));
+  if (!tierCBtnActive) {
+    throw new Error("Expected #btn-tierc-open to stay highlighted (hd-active) after reload!");
+  }
+  console.log("[e2e-basemap] Tier C multi-pack persistence across full Freenet page reload (2/2 packs + On/Off state) verified!");
+
+  // Delete both packs, then subscribe back from Freenet by Manifest Contract ID (Scenario A!)
+  await frame.locator("button[data-tierc-delete]").first().click();
+  await frame.waitForFunction(
+    () => document.querySelectorAll("#tierc-packs-list .tierc-pack-card").length === 1,
+    null,
+    { timeout: 5_000 }
+  );
   await frame.locator("button[data-tierc-delete]").first().click();
   await frame.waitForFunction(
     () => document.querySelectorAll("#tierc-packs-list .tierc-pack-card").length === 0,

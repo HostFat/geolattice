@@ -282,16 +282,39 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <button type="button" id="btn-tierc-close">Close ✕</button>
           </div>
           <p class="muted" style="margin:0 0 8px 0;font-size:12px;">
-            Add detailed urban street names, parks, and transit stops (<code>z &gt;= 11</code>) for your city — stored in local browser <strong>IndexedDB</strong> (never consuming your Freenet delegate quota) and optionally published as immutable <code>&lt;= 384 KiB</code> Freenet chunks.
+            Add detailed urban street names, parks, and transit stops (<code>z &gt;= 11</code>) for your city. Imported packs auto-persist as immutable <code>&lt;= 384 KiB</code> Freenet chunks so they survive page reloads.
           </p>
 
           <div class="tierc-section">
-            <div class="mono" style="margin-bottom:4px;color:#bae6fd;font-weight:600;">Load from File (Scenario B — Local / Offline)</div>
-            <div class="row" style="margin-bottom:4px;">
-              <input type="file" id="tierc-file-input" accept=".glpack,.json,.geojson,.gz" style="display:none;" />
-              <button type="button" id="btn-tierc-import-file" class="primary" style="flex:1;">📂 Import .glpack / OSM JSON / GeoJSON</button>
+            <div class="mono" style="margin-bottom:5px;color:#bae6fd;font-weight:600;">1. Download Streets Here (1-Click Direct Overpass)</div>
+            <div class="row" style="margin-bottom:5px;flex-wrap:wrap;gap:6px;">
+              <select id="tierc-direct-radius" title="Download radius around current map center" style="flex:0 0 auto;min-width:86px;font-size:11.5px;">
+                <option value="2">±2 km</option>
+                <option value="4" selected>±4 km</option>
+                <option value="6">±6 km</option>
+                <option value="8">±8 km</option>
+              </select>
+              <select id="tierc-direct-mirror" title="OpenStreetMap Overpass mirror" style="flex:1 1 170px;min-width:0;font-size:11.5px;">
+                <option value="private-coffee" selected>overpass.private.coffee (Fast)</option>
+                <option value="overpass-de">overpass-api.de (Official EU)</option>
+                <option value="vk-maps">maps.vk.com (Global Mirror)</option>
+                <option value="osm-ru">overpass.openstreetmap.ru</option>
+                <option value="osm-jp">overpass.osm.jp (Asia)</option>
+              </select>
             </div>
-            <div class="mono" style="font-size:10.5px;color:var(--muted);">Accepts native <code>.glpack</code>, OpenStreetMap Overpass <code>.json</code>, or <code>.geojson</code> road exports (auto-tiled into &lt;= 384 KiB <code>GLT2</code> chunks).</div>
+            <div class="row" style="margin-bottom:4px;">
+              <a id="btn-tierc-direct-download" class="tierc-download-link" href="#" target="_blank" rel="noopener noreferrer" style="flex:1;">⬇ Download Streets Here (OSM XML)</a>
+            </div>
+            <div id="tierc-direct-hint" class="mono" style="font-size:10.5px;color:var(--muted);">Triggers a native browser download (<code>interpreter</code> / <code>.osm</code>) via Overpass <code>application/osm3s+xml</code>, then import it below. Zero background requests.</div>
+          </div>
+
+          <div class="tierc-section">
+            <div class="mono" style="margin-bottom:4px;color:#bae6fd;font-weight:600;">2. Import Street File (Scenario B — Auto-Saved)</div>
+            <div class="row" style="margin-bottom:4px;">
+              <input type="file" id="tierc-file-input" style="display:none;" />
+              <button type="button" id="btn-tierc-import-file" class="primary" style="flex:1;">📂 Import File (.osm / .xml / .json / .glpack)</button>
+            </div>
+            <div class="mono" style="font-size:10.5px;color:var(--muted);">Accepts direct Overpass downloads (<code>interpreter</code> / <code>.osm</code> / <code>.xml</code>), native <code>.glpack</code>, OSM <code>.json</code>, or <code>.geojson</code>. Auto-tiled into &lt;= 384 KiB <code>GLT2</code> chunks.</div>
           </div>
 
           <div class="tierc-section">
@@ -303,15 +326,12 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
           </div>
 
           <div class="tierc-section tierc-why-box">
-            <div class="mono" style="margin-bottom:4px;color:#fde68a;font-weight:600;">Why a separate .html file is needed to download new city streets</div>
-            <p class="muted" style="margin:0 0 6px 0;font-size:11.5px;line-height:1.45;">
-              Freenet's security sandbox (<code>Content-Security-Policy</code>) <strong>strictly blocks web apps from contacting external Internet servers</strong> (including OpenStreetMap). That privacy guarantee stops any Freenet dApp from silently leaking your IP — so GeoLattice itself cannot query OpenStreetMap directly.
-            </p>
-            <p class="muted" style="margin:0 0 8px 0;font-size:11.5px;line-height:1.45;">
-              To generate a street pack for your city without any central server: download the tiny self-contained builder below once, open it <strong>outside Freenet</strong> (on Android choose <strong>Open with Chrome or Firefox</strong> — not Android's built-in HTML Viewer, which disables JavaScript), save the downloaded <code>.osm.json</code>, and import it above. <em>(Or export roads directly from <code>overpass-turbo.eu</code> as GeoJSON/JSON without downloading the builder.)</em>
+            <div class="mono" style="margin-bottom:4px;color:#fde68a;font-weight:600;">Advanced / Large City Fallback (Offline .html Builder)</div>
+            <p class="muted" style="margin:0 0 6px 0;font-size:11px;line-height:1.45;">
+              Freenet's security sandbox (<code>Content-Security-Policy</code>) blocks background fetches to external servers (Zero-CDN privacy). The 1-click download above uses your browser's own download tab; if you want automatic multi-mirror failover or 2×2 splitting for large areas (&gt;= 7 km), you can also use the standalone builder outside Freenet (on Android open with Chrome/Firefox):
             </p>
             <div class="row" style="margin-bottom:0;flex-wrap:wrap;gap:6px;">
-              <button type="button" id="btn-tierc-download-builder" class="primary" style="flex:1 1 165px;min-width:0;">⬇ Download Builder (.html)</button>
+              <button type="button" id="btn-tierc-download-builder" style="flex:1 1 165px;min-width:0;">⬇ Download Builder (.html)</button>
               <button type="button" id="btn-tierc-copy-center" style="flex:0 1 auto;min-width:0;" title="Copy current map center & nearest city name to paste into an already-downloaded builder HTML">📋 Copy Center</button>
             </div>
           </div>

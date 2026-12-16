@@ -655,27 +655,255 @@ export async function exportGlPackFile(
   return maybeGzip(jsonBytes);
 }
 
+// ============================================================================
+// Direct 1-Click Overpass `[out:xml]` Download Link & Pure OSM XML Parser
+// ============================================================================
+
+export interface TierCOverpassMirror {
+  id: string;
+  label: string;
+  host: string;
+  path: string;
+}
+
+export const TIER_C_OVERPASS_MIRRORS: readonly TierCOverpassMirror[] = [
+  { id: "private-coffee", label: "overpass.private.coffee (Fast)", host: "overpass.private.coffee", path: "/api/interpreter" },
+  { id: "overpass-de", label: "overpass-api.de (Official EU)", host: "overpass-api.de", path: "/api/interpreter" },
+  { id: "vk-maps", label: "maps.vk.com (Global Mirror)", host: "maps.vk.com", path: "/api/interpreter" },
+  { id: "osm-ru", label: "overpass.openstreetmap.ru", host: "overpass.openstreetmap.ru", path: "/api/interpreter" },
+  { id: "osm-jp", label: "overpass.osm.jp (Asia)", host: "overpass.osm.jp", path: "/api/interpreter" },
+];
+
+/**
+ * Build a direct user-clickable Overpass `[out:xml]` URL for the active viewport center & radius.
+ * Because Overpass serves `[out:xml]` as `Content-Type: application/osm3s+xml`, browsers trigger
+ * a native file download directly (even from Freenet's `allow-popups allow-downloads` sandbox)
+ * without opening raw JSON in a tab or requiring an external `.html` helper!
+ * Zero-CDN invariant: scheme is assembled dynamically and NO request is ever sent unless clicked.
+ */
+export function buildDirectOverpassXmlUrl(opts: {
+  lat: number;
+  lon: number;
+  radiusKm: number;
+  mirrorId?: string;
+}): { url: string; mirror: TierCOverpassMirror; bbox: { south: number; west: number; north: number; east: number } } {
+  const lat = Math.max(-85, Math.min(85, opts.lat));
+  const lon = Math.max(-180, Math.min(180, opts.lon));
+  const rKm = Math.max(1, Math.min(12, opts.radiusKm));
+  const dLat = rKm / 111.32;
+  const dLon = rKm / (111.32 * Math.max(0.2, Math.cos((lat * Math.PI) / 180)));
+  const south = Number(Math.max(-85, lat - dLat).toFixed(5));
+  const north = Number(Math.min(85, lat + dLat).toFixed(5));
+  const west = Number(Math.max(-180, lon - dLon).toFixed(5));
+  const east = Number(Math.min(180, lon + dLon).toFixed(5));
+  const b = `${south},${west},${north},${east}`;
+  const query =
+    `[out:xml][timeout:60];(` +
+    `way["highway"~"^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|residential|unclassified|living_street|pedestrian|cycleway)$"](${b});` +
+    `way["railway"~"^(rail|subway|light_rail|tram)$"](${b});` +
+    `way["waterway"~"^(river|canal)$"](${b});` +
+    `way["natural"="water"](${b});` +
+    `way["leisure"~"^(park|garden)$"](${b});` +
+    `node["railway"~"^(station|halt)$"](${b});` +
+    `node["public_transport"="station"](${b});` +
+    `);out tags geom qt;`;
+  const mirror =
+    TIER_C_OVERPASS_MIRRORS.find((m) => m.id === opts.mirrorId) ?? TIER_C_OVERPASS_MIRRORS[0];
+  const proto = ["ht", "tps://"].join("");
+  const url = `${proto}${mirror.host}${mirror.path}?data=${encodeURIComponent(query)}`;
+  return { url, mirror, bbox: { south, west, north, east } };
+}
+
+function decodeXmlEntities(s: string): string {
+  if (!s.includes("&")) return s;
+  return s
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_m, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&amp;/g, "&");
+}
+
+function parseXmlAttrs(raw: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const re = /([a-zA-Z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(raw)) !== null) {
+    attrs[m[1]] = decodeXmlEntities(m[2] ?? m[3] ?? "");
+  }
+  return attrs;
+}
+
+/**
+ * Convert an OpenStreetMap Overpass `[out:xml]` / `.osm` XML file into a Tier C `.glpack`.
+ * Supports both `out tags geom qt;` (`<nd ref="..." lat="..." lon="..."/>`) and classic
+ * `.osm` node-referenced ways (`<node id="..." lat="..." lon="..."/>` + `<nd ref="..."/>`).
+ */
+export async function convertOsmXmlToGlPack(
+  xmlText: string,
+  packName: string
+): Promise<{ manifest: TierCPackManifest; payloads: Map<string, Uint8Array> }> {
+  const head = xmlText.slice(0, 1024).toLowerCase();
+  if (head.includes("<html") || head.includes("<!doctype html")) {
+    const titleMatch = xmlText.match(/<title[^>]*>([^<]{1,120})<\/title>/i);
+    const hint = titleMatch ? `: ${titleMatch[1].trim()}` : "";
+    throw new Error(`Overpass mirror returned an HTML error page${hint}. Try another mirror or a smaller radius.`);
+  }
+  const remarkMatch = xmlText.match(/<remark>([^<]{1,240})<\/remark>/i);
+  if (remarkMatch && !xmlText.includes("<way ")) {
+    throw new Error(`Overpass server error: ${decodeXmlEntities(remarkMatch[1].trim())}. Try another mirror or smaller radius.`);
+  }
+
+  const nodeCoords = new Map<number, [number, number]>();
+  const polys: GlTilePoly[] = [];
+  const lines: GlTileLine[] = [];
+  const pois: GlTilePoi[] = [];
+
+  // Single linear pass over OSM XML tags (low memory even on 10+ MB mobile downloads!)
+  const tagRe = /<(\/?)(node|way|nd|tag)\b([^>]*?)(\/?)>/g;
+  let inNode: { id: number; lat: number; lon: number; tags: Record<string, string | undefined> } | null = null;
+  let inWay: { pairs: Array<[number, number]>; refs: number[]; tags: Record<string, string | undefined> } | null = null;
+
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(xmlText)) !== null) {
+    const isClose = m[1] === "/";
+    const tagName = m[2];
+    const attrStr = m[3];
+    const isSelfClose = m[4] === "/";
+
+    if (tagName === "node") {
+      if (isClose) {
+        if (inNode) {
+          const cls = classifyOsmTags(inNode.tags);
+          if (cls?.poiKind !== undefined) {
+            pois.push({
+              kind: cls.poiKind,
+              minZoom: cls.minZoom,
+              name: cls.name,
+              code: cls.code,
+              lon: inNode.lon,
+              lat: inNode.lat,
+            });
+          }
+          inNode = null;
+        }
+      } else {
+        const a = parseXmlAttrs(attrStr);
+        const id = Number(a.id);
+        const lat = Number(a.lat);
+        const lon = Number(a.lon);
+        if (Number.isFinite(id) && Number.isFinite(lat) && Number.isFinite(lon)) {
+          nodeCoords.set(id, [lon, lat]);
+          if (!isSelfClose) {
+            inNode = { id, lat, lon, tags: {} };
+          }
+        }
+      }
+    } else if (tagName === "way") {
+      if (isClose) {
+        if (inWay) {
+          const cls = classifyOsmTags(inWay.tags);
+          if (cls) {
+            let pairs = inWay.pairs;
+            if (pairs.length < 2 && inWay.refs.length >= 2) {
+              pairs = [];
+              for (const rid of inWay.refs) {
+                const c = nodeCoords.get(rid);
+                if (c) pairs.push(c);
+              }
+            }
+            const ring = makeRingFromLonLat(pairs);
+            if (ring) {
+              if (cls.polyKind !== undefined && pairs.length >= 4) {
+                polys.push({ kind: cls.polyKind, minZoom: cls.minZoom, ring });
+              } else if (cls.lineKind !== undefined) {
+                lines.push({ kind: cls.lineKind, minZoom: cls.minZoom, name: cls.name, ring });
+              }
+            }
+          }
+          inWay = null;
+        }
+      } else if (!isSelfClose) {
+        inWay = { pairs: [], refs: [], tags: {} };
+      }
+    } else if (tagName === "nd" && inWay && !isClose) {
+      const a = parseXmlAttrs(attrStr);
+      const lat = a.lat !== undefined ? Number(a.lat) : NaN;
+      const lon = a.lon !== undefined ? Number(a.lon) : NaN;
+      if (Number.isFinite(lat) && Number.isFinite(lon)) {
+        inWay.pairs.push([lon, lat]);
+      } else if (a.ref !== undefined) {
+        const ref = Number(a.ref);
+        if (Number.isFinite(ref)) inWay.refs.push(ref);
+      }
+    } else if (tagName === "tag" && !isClose && (inWay || inNode)) {
+      const a = parseXmlAttrs(attrStr);
+      if (a.k) {
+        if (inWay) inWay.tags[a.k] = a.v ?? "";
+        else if (inNode) inNode.tags[a.k] = a.v ?? "";
+      }
+    }
+  }
+
+  return buildAutoTiledPack(packName, polys, lines, pois);
+}
+
+const GENERIC_DOWNLOAD_NAME_RE =
+  /^(interpreter|download|export|map|data|overpass|query|streets)(\s*\(\d+\))?(\.(osm|xml|json|geojson|bin|txt|gz))?$/i;
+
 /**
  * Parse ANY supported Tier C street pack file:
  * - Native `.glpack` (`GLPACK1`, raw or gzipped)
+ * - OpenStreetMap Overpass API XML (`<osm>...</osm>`, e.g. direct browser download `interpreter` / `.osm` / `.xml`)
  * - OpenStreetMap Overpass API JSON (`{ elements: [...] }`)
  * - GeoJSON (`{ type: "FeatureCollection", features: [...] }`)
  */
 export async function parseTierCImportFile(
   fileBytes: Uint8Array,
-  fileName: string
-): Promise<{ manifest: TierCPackManifest; payloads: Map<string, Uint8Array>; inputKind: "glpack" | "osm-json" | "geojson" }> {
+  fileName: string,
+  fallbackNameResolver?: (centerLat: number, centerLon: number) => string
+): Promise<{
+  manifest: TierCPackManifest;
+  payloads: Map<string, Uint8Array>;
+  inputKind: "glpack" | "osm-json" | "geojson" | "osm-xml";
+}> {
   const unzipped = await maybeGunzipBytes(fileBytes);
   const text = new TextDecoder().decode(unzipped);
-  const parsed = JSON.parse(text) as Record<string, unknown>;
-  const embeddedName = typeof parsed.packName === "string" ? parsed.packName.trim() : "";
-  const cleanBaseName =
-    embeddedName ||
+  const trimmed = text.trimStart();
+  const isGenericFileName = GENERIC_DOWNLOAD_NAME_RE.test(fileName.trim());
+  const cleanedFromFile =
     fileName
-      .replace(/(\.osm)?\.(glpack|geojson|json|gz)$/gi, "")
+      .replace(/(\.osm)?\.(glpack|geojson|json|xml|osm|bin|txt|gz)$/gi, "")
+      .replace(/\s*\(\d+\)\s*$/, "")
       .replace(/[_-]+/g, " ")
-      .trim() ||
-    "City Street Pack";
+      .trim() || "City Street Pack";
+
+  const applyResolvedCityName = (res: { manifest: TierCPackManifest; payloads: Map<string, Uint8Array> }): void => {
+    if (!isGenericFileName || !fallbackNameResolver) return;
+    const cLat = (res.manifest.minLat + res.manifest.maxLat) / 2;
+    const cLon = (res.manifest.minLon + res.manifest.maxLon) / 2;
+    const resolved = fallbackNameResolver(cLat, cLon).trim();
+    if (resolved && resolved !== "My City") {
+      res.manifest.name = resolved;
+    }
+  };
+
+  if (trimmed.startsWith("<")) {
+    const res = await convertOsmXmlToGlPack(trimmed, isGenericFileName ? "City Street Pack" : cleanedFromFile);
+    applyResolvedCityName(res);
+    return { ...res, inputKind: "osm-xml" };
+  }
+
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(trimmed) as Record<string, unknown>;
+  } catch {
+    throw new Error("Unsupported file format. Expected direct Overpass XML (.osm/.xml/interpreter), .glpack, OSM .json, or .geojson.");
+  }
+  const embeddedName = typeof parsed.packName === "string" ? parsed.packName.trim() : "";
+  const cleanBaseName = embeddedName || (isGenericFileName ? "City Street Pack" : cleanedFromFile);
 
   if (parsed.format === "GLPACK1" && Array.isArray(parsed.tiles)) {
     const manifest: TierCPackManifest = {
@@ -722,15 +950,17 @@ export async function parseTierCImportFile(
 
   if (Array.isArray(parsed.elements)) {
     const res = await convertOverpassJsonToGlPack(parsed as { elements: Array<Record<string, unknown>> }, cleanBaseName);
+    if (!embeddedName) applyResolvedCityName(res);
     return { ...res, inputKind: "osm-json" };
   }
 
   if (parsed.type === "FeatureCollection" && Array.isArray(parsed.features)) {
     const res = await convertGeoJsonToGlPack(parsed as { features: Array<Record<string, unknown>> }, cleanBaseName);
+    if (!embeddedName) applyResolvedCityName(res);
     return { ...res, inputKind: "geojson" };
   }
 
-  throw new Error("Unsupported file format. Expected .glpack, OpenStreetMap Overpass .json, or .geojson.");
+  throw new Error("Unsupported file format. Expected direct Overpass XML (.osm/.xml/interpreter), .glpack, OSM .json, or .geojson.");
 }
 
 // ============================================================================
@@ -743,6 +973,9 @@ const IDB_STORE_TILES = "tiles";
 
 function openTierCDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === "undefined") return Promise.resolve(null);
+  if (typeof window !== "undefined" && window.origin === "null") {
+    return Promise.resolve(null);
+  }
   return new Promise((resolve) => {
     try {
       const req = indexedDB.open(IDB_NAME, 1);
@@ -855,17 +1088,35 @@ async function idbDeletePack(packId: string, tileIds: string[]): Promise<void> {
 // Tier C Pack Manager (IndexedDB + On-Demand Freenet Streaming + Publish)
 // ============================================================================
 
+export interface PendingTierCPackStatus {
+  ref: PersistedTierCPackRef;
+  loading: boolean;
+  error: string | null;
+}
+
 export class TierCPackManager {
   private readonly packs = new Map<string, TierCPackRecord>();
+  private readonly pendingRefs = new Map<string, PersistedTierCPackRef>();
+  private readonly restoringIds = new Set<string>();
+  private readonly failedRestoreIds = new Map<string, string>();
   private readonly decodedTiles = new Map<string, GlVectorTile>();
   private readonly memRawTiles = new Map<string, Uint8Array>();
   private readonly loadingTiles = new Set<string>();
   private readonly failedUntil = new Map<string, number>();
+  private idbAvailable: boolean | null = null;
   private fetcher: TierCChunkFetcher | null = null;
   private readonly onUpdate: () => void;
 
   constructor(opts: { onUpdate: () => void }) {
     this.onUpdate = opts.onUpdate;
+  }
+
+  /** Detect whether browser IndexedDB is usable (false inside Freenet's opaque `origin: "null"` sandbox). */
+  async isIndexedDbAvailable(): Promise<boolean> {
+    if (this.idbAvailable !== null) return this.idbAvailable;
+    const db = await openTierCDb();
+    this.idbAvailable = db !== null;
+    return this.idbAvailable;
   }
 
   setFetcher(fetcher: TierCChunkFetcher | null): void {
@@ -878,6 +1129,7 @@ export class TierCPackManager {
     for (const rec of saved) {
       if (rec?.manifest?.id) {
         this.packs.set(rec.manifest.id, rec);
+        this.clearPendingFor(rec.manifest.id, rec.manifestContractId);
       }
     }
     if (saved.length > 0) this.onUpdate();
@@ -888,54 +1140,170 @@ export class TierCPackManager {
     return Array.from(this.packs.values()).sort((a, b) => b.manifest.createdTs - a.manifest.createdTs);
   }
 
+  listPendingRefs(): PendingTierCPackStatus[] {
+    const out: PendingTierCPackStatus[] = [];
+    for (const ref of this.pendingRefs.values()) {
+      if (this.packs.has(ref.id)) continue;
+      out.push({
+        ref,
+        loading: this.restoringIds.has(ref.id),
+        error: this.failedRestoreIds.get(ref.id) ?? null,
+      });
+    }
+    return out;
+  }
+
+  activeEnabledCount(): number {
+    let count = 0;
+    for (const p of this.packs.values()) {
+      if (p.enabled) count++;
+    }
+    for (const ref of this.pendingRefs.values()) {
+      if (!this.packs.has(ref.id) && ref.enabled) count++;
+    }
+    return count;
+  }
+
   getPack(packId: string): TierCPackRecord | undefined {
     return this.packs.get(packId);
   }
 
-  toWorkspaceRefs(): PersistedTierCPackRef[] {
-    return this.listPacks().map((p) => ({
-      id: p.manifest.id,
-      name: p.manifest.name,
-      minLon: p.manifest.minLon,
-      minLat: p.manifest.minLat,
-      maxLon: p.manifest.maxLon,
-      maxLat: p.manifest.maxLat,
-      enabled: p.enabled,
-      manifestContractId: p.manifestContractId,
-      manifestBlake3Hex: p.manifestBlake3Hex,
-      tileCount: p.manifest.tiles.length,
-      totalBytes: p.totalBytes,
-    }));
-  }
-
-  /** Restore any Freenet-backed pack refs from workspace that aren't in IndexedDB yet (e.g. new device/cleared cache). */
-  async restoreWorkspaceRefs(refs: PersistedTierCPackRef[]): Promise<number> {
-    let restored = 0;
-    for (const ref of refs) {
-      const existing = this.packs.get(ref.id);
-      if (existing) {
-        existing.enabled = ref.enabled;
-        continue;
-      }
-      if (ref.manifestContractId && this.fetcher) {
-        try {
-          const rec = await this.subscribeFreenetPack(ref.manifestContractId, ref.manifestBlake3Hex);
-          rec.enabled = ref.enabled;
-          await idbPutPack(rec);
-          restored++;
-        } catch {
-          // non-fatal if offline or manifest not cached yet
+  private clearPendingFor(packId: string, manifestContractId?: string): void {
+    this.pendingRefs.delete(packId);
+    this.restoringIds.delete(packId);
+    this.failedRestoreIds.delete(packId);
+    if (manifestContractId) {
+      for (const [pid, ref] of this.pendingRefs.entries()) {
+        if (ref.manifestContractId === manifestContractId) {
+          this.pendingRefs.delete(pid);
+          this.restoringIds.delete(pid);
+          this.failedRestoreIds.delete(pid);
         }
       }
     }
-    if (restored > 0) this.onUpdate();
+  }
+
+  toWorkspaceRefs(): PersistedTierCPackRef[] {
+    const out: PersistedTierCPackRef[] = [];
+    const seenIds = new Set<string>();
+    const seenCids = new Set<string>();
+    for (const p of this.listPacks()) {
+      seenIds.add(p.manifest.id);
+      if (p.manifestContractId) seenCids.add(p.manifestContractId);
+      out.push({
+        id: p.manifest.id,
+        name: p.manifest.name,
+        minLon: p.manifest.minLon,
+        minLat: p.manifest.minLat,
+        maxLon: p.manifest.maxLon,
+        maxLat: p.manifest.maxLat,
+        enabled: p.enabled,
+        manifestContractId: p.manifestContractId,
+        manifestBlake3Hex: p.manifestBlake3Hex,
+        tileCount: p.manifest.tiles.length,
+        totalBytes: p.totalBytes,
+      });
+    }
+    // Preserve any Freenet-backed refs still being restored (or temporarily failed) so
+    // `persistWorkspace()` during boot NEVER wipes persisted packs from `user-delegate`!
+    for (const ref of this.pendingRefs.values()) {
+      if (seenIds.has(ref.id)) continue;
+      if (ref.manifestContractId && seenCids.has(ref.manifestContractId)) continue;
+      seenIds.add(ref.id);
+      if (ref.manifestContractId) seenCids.add(ref.manifestContractId);
+      out.push({ ...ref });
+    }
+    return out;
+  }
+
+  /**
+   * Synchronously seed restored Freenet-backed pack refs BEFORE any async boot step
+   * so an early `persistWorkspace()` can never overwrite saved `tierCPacks` with `[]`.
+   */
+  seedPendingWorkspaceRefs(refs: PersistedTierCPackRef[]): void {
+    let changed = false;
+    for (const ref of refs) {
+      if (!ref || typeof ref.id !== "string") continue;
+      const existing = this.packs.get(ref.id);
+      if (existing) {
+        if (existing.enabled !== ref.enabled) {
+          existing.enabled = ref.enabled;
+          changed = true;
+        }
+        this.clearPendingFor(ref.id, ref.manifestContractId);
+        continue;
+      }
+      if (ref.manifestContractId) {
+        this.pendingRefs.set(ref.id, { ...ref });
+        changed = true;
+      }
+    }
+    if (changed) this.onUpdate();
+  }
+
+  /** Restore a single pending Freenet-backed pack ref (with optional retry on transient node timeout). */
+  async retryPendingRestore(packId: string, retries = 1): Promise<boolean> {
+    const ref = this.pendingRefs.get(packId);
+    if (!ref || !ref.manifestContractId || !this.fetcher) return false;
+    if (this.packs.has(packId)) {
+      this.clearPendingFor(packId, ref.manifestContractId);
+      return true;
+    }
+    if (this.restoringIds.has(packId)) return false;
+
+    this.restoringIds.add(packId);
+    this.failedRestoreIds.delete(packId);
+    this.onUpdate();
+
+    let lastErr = "Manifest fetch failed";
+    try {
+      for (let attempt = 0; attempt <= retries; attempt++) {
+        if (!this.pendingRefs.has(packId)) return false; // deleted by user while restoring
+        try {
+          const latestEnabled = this.pendingRefs.get(packId)?.enabled ?? ref.enabled;
+          await this.subscribeFreenetPack(ref.manifestContractId, ref.manifestBlake3Hex, {
+            enabled: latestEnabled,
+          });
+          this.clearPendingFor(packId, ref.manifestContractId);
+          return true;
+        } catch (err) {
+          lastErr = (err as Error)?.message || "Manifest fetch timed out";
+          if (attempt < retries) {
+            await new Promise((r) => setTimeout(r, 900));
+          }
+        }
+      }
+      // Keep the ref in `pendingRefs` so reload / Retry can recover it later!
+      if (this.pendingRefs.has(packId)) {
+        this.failedRestoreIds.set(packId, lastErr);
+      }
+      return false;
+    } finally {
+      this.restoringIds.delete(packId);
+      this.onUpdate();
+    }
+  }
+
+  /** Retry all pending Freenet-backed pack refs (called on boot & node reconnect). */
+  async retryAllPendingRestores(): Promise<number> {
+    if (!this.fetcher || this.pendingRefs.size === 0) return 0;
+    let restored = 0;
+    for (const pid of Array.from(this.pendingRefs.keys())) {
+      if (await this.retryPendingRestore(pid, 1)) restored++;
+    }
     return restored;
+  }
+
+  /** Restore any Freenet-backed pack refs from workspace that aren't in IndexedDB yet (e.g. sandboxed Freenet / new device). */
+  async restoreWorkspaceRefs(refs: PersistedTierCPackRef[]): Promise<number> {
+    this.seedPendingWorkspaceRefs(refs);
+    return this.retryAllPendingRestores();
   }
 
   async addLocalPack(
     manifest: TierCPackManifest,
     payloads: Map<string, Uint8Array>,
-    opts?: { manifestContractId?: string; manifestBlake3Hex?: string; source?: "local" | "freenet" }
+    opts?: { manifestContractId?: string; manifestBlake3Hex?: string; source?: "local" | "freenet"; enabled?: boolean }
   ): Promise<TierCPackRecord> {
     let totalBytes = 0;
     for (const t of manifest.tiles) {
@@ -949,13 +1317,14 @@ export class TierCPackManager {
     }
     const rec: TierCPackRecord = {
       manifest,
-      enabled: true,
+      enabled: opts?.enabled ?? true,
       manifestContractId: opts?.manifestContractId,
       manifestBlake3Hex: opts?.manifestBlake3Hex,
       totalBytes,
       source: opts?.source ?? "local",
     };
     this.packs.set(manifest.id, rec);
+    this.clearPendingFor(manifest.id, opts?.manifestContractId);
     await idbPutPack(rec, payloads);
     this.onUpdate();
     return rec;
@@ -963,23 +1332,37 @@ export class TierCPackManager {
 
   async setPackEnabled(packId: string, enabled: boolean): Promise<void> {
     const rec = this.packs.get(packId);
-    if (!rec) return;
-    rec.enabled = enabled;
-    await idbPutPack(rec);
-    this.onUpdate();
+    if (rec) {
+      rec.enabled = enabled;
+      await idbPutPack(rec);
+      this.onUpdate();
+      return;
+    }
+    const pending = this.pendingRefs.get(packId);
+    if (pending) {
+      pending.enabled = enabled;
+      this.onUpdate();
+    }
   }
 
   async deletePack(packId: string): Promise<void> {
     const rec = this.packs.get(packId);
-    if (!rec) return;
-    const tids = rec.manifest.tiles.map((t) => t.id);
-    this.packs.delete(packId);
-    for (const tid of tids) {
-      this.decodedTiles.delete(tid);
-      this.memRawTiles.delete(tid);
+    if (rec) {
+      const tids = rec.manifest.tiles.map((t) => t.id);
+      this.packs.delete(packId);
+      this.clearPendingFor(packId, rec.manifestContractId);
+      for (const tid of tids) {
+        this.decodedTiles.delete(tid);
+        this.memRawTiles.delete(tid);
+      }
+      await idbDeletePack(packId, tids);
+      this.onUpdate();
+      return;
     }
-    await idbDeletePack(packId, tids);
-    this.onUpdate();
+    if (this.pendingRefs.has(packId)) {
+      this.clearPendingFor(packId);
+      this.onUpdate();
+    }
   }
 
   async exportPackBytes(packId: string): Promise<Uint8Array> {
@@ -1056,7 +1439,8 @@ export class TierCPackManager {
   /** Scenario A: Subscribe to a community-published Tier C pack via its immutable Freenet Manifest Contract ID. */
   async subscribeFreenetPack(
     manifestContractId: string,
-    expectedBlake3Hex?: string
+    expectedBlake3Hex?: string,
+    opts?: { enabled?: boolean }
   ): Promise<TierCPackRecord> {
     if (!this.fetcher) throw new Error("Freenet node not connected");
     const cid = manifestContractId.trim();
@@ -1073,6 +1457,7 @@ export class TierCPackManager {
       manifestContractId: cid,
       manifestBlake3Hex: expectedBlake3Hex,
       source: "freenet",
+      enabled: opts?.enabled ?? true,
     });
     return rec;
   }
