@@ -1246,6 +1246,33 @@ export class TierCPackManager {
     return this.packs.get(packId);
   }
 
+  /** Find an installed Freenet-published Tier C pack covering `(lat, lon)` (prefers enabled packs). */
+  findCoveringFreenetPack(lat: number, lon: number): TierCPackRecord | null {
+    let fallback: TierCPackRecord | null = null;
+    for (const rec of this.listPacks()) {
+      if (!rec.manifestContractId) continue;
+      const m = rec.manifest;
+      if (lat >= m.minLat && lat <= m.maxLat && lon >= m.minLon && lon <= m.maxLon) {
+        if (rec.enabled) return rec;
+        if (!fallback) fallback = rec;
+      }
+    }
+    return fallback;
+  }
+
+  /** Check whether a pack with this Freenet Manifest Contract ID is already installed or restoring. */
+  hasManifestContractId(manifestContractId: string): boolean {
+    const cid = manifestContractId.trim();
+    if (!cid) return false;
+    for (const rec of this.packs.values()) {
+      if (rec.manifestContractId === cid) return true;
+    }
+    for (const ref of this.pendingRefs.values()) {
+      if (ref.manifestContractId === cid) return true;
+    }
+    return false;
+  }
+
   private clearPendingFor(packId: string, manifestContractId?: string): void {
     this.pendingRefs.delete(packId);
     this.restoringIds.delete(packId);

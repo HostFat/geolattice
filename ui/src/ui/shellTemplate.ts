@@ -45,6 +45,53 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
           <button type="button" id="btn-search-this-area" class="search-area-btn" style="display:none;" title="Query Freenet LDI layers in this map area">
             🔍 Search this area
           </button>
+          <div id="measure-bar" class="measure-bar" style="display:none;">
+            <span id="measure-readout" class="mono">📏 Tap points on map to measure</span>
+            <button type="button" id="btn-measure-undo" title="Undo last ruler vertex">Undo</button>
+            <button type="button" id="btn-measure-clear" title="Clear ruler">Clear</button>
+            <button type="button" id="btn-measure-done" class="primary">Done</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- FLOATING MAP CONTEXT MENU (LONG-PRESS MOBILE / RIGHT-CLICK DESKTOP) -->
+      <div id="map-context-menu" class="map-context-menu" style="display:none;" role="menu">
+        <div id="map-context-coords" class="mono map-context-coords"></div>
+        <button type="button" id="ctx-pin-here" role="menuitem">📍 + Pin here</button>
+        <button type="button" id="ctx-measure-here" role="menuitem">📏 Measure from here</button>
+        <button type="button" id="ctx-share-here" role="menuitem">🔗 Share this place</button>
+        <button type="button" id="ctx-tierc-here" role="menuitem">🏙 City street packs</button>
+      </div>
+
+      <!-- QUICK-PIN MINI-COMPOSER (1-TAP FROM MAP LONG-PRESS / RIGHT-CLICK) -->
+      <div id="quick-pin-modal" class="modal-backdrop">
+        <div class="card modal-card" style="max-width:420px;">
+          <div class="row" style="margin-bottom:6px;">
+            <h3 style="margin:0;">📍 Quick Pin Here</h3>
+            <button type="button" id="btn-qp-close">Close ✕</button>
+          </div>
+          <div id="qp-coords-badge" class="mono" style="margin-bottom:6px;color:#7dd3fc;"></div>
+          <div class="row">
+            <select id="qp-vocab" style="flex:1;">
+              <option value="1" selected>${VOCAB_LABELS[1]}</option>
+              <option value="2">${VOCAB_LABELS[2]}</option>
+              <option value="3">${VOCAB_LABELS[3]}</option>
+              <option value="4">${VOCAB_LABELS[4]}</option>
+              <option value="5">${VOCAB_LABELS[5]}</option>
+              <option value="6">${VOCAB_LABELS[6]}</option>
+            </select>
+          </div>
+          <div class="row">
+            <textarea id="qp-body" rows="3" placeholder="What is here? (e.g. Drinking fountain, blocked bike lane, #accessible)" style="width:100%;font-size:12px;"></textarea>
+          </div>
+          <div class="row" style="align-items:center;">
+            <input type="file" id="qp-file" accept="image/jpeg,image/png,image/webp,application/pdf,text/plain" style="flex:1;font-size:11px;" />
+          </div>
+          <div class="row" style="margin-top:6px;">
+            <button type="button" id="btn-qp-open-full" title="Open full composer in sidebar (LineString, Polygon, DAG, PQ-EXIF)">More options…</button>
+            <button type="button" id="btn-qp-publish" class="primary" style="flex:1;">Publish Pin</button>
+          </div>
+          <div id="qp-status" class="mono" style="margin-top:4px;">EXIF/GPS metadata is stripped locally before upload.</div>
         </div>
       </div>
 
@@ -109,6 +156,10 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               <input type="checkbox" id="share-opt-tm" />
               Lock Time Machine date
             </label>
+            <label id="share-opt-pack-wrap" style="display:none;align-items:center;gap:5px;font-size:11px;color:#86efac;">
+              <input type="checkbox" id="share-opt-pack" checked />
+              <span id="share-opt-pack-label">Bundle City Street Pack</span>
+            </label>
           </div>
           <div id="share-freenet-row" style="margin-bottom:6px;">
             <div class="mono" style="margin-bottom:2px;">Freenet Universal Link (recommended for chat / mobile):</div>
@@ -124,9 +175,10 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               <button type="button" id="btn-share-copy-local">Copy</button>
             </div>
           </div>
-          <div class="row" style="margin-top:6px;">
+          <div class="row" style="margin-top:6px;flex-wrap:wrap;gap:6px;">
+            <button type="button" id="btn-share-export-card" class="primary" title="Export a 1200x675 social-ready PNG map snapshot with embedded offline QR code">📸 Export Map Card (PNG)</button>
             <button type="button" id="btn-share-native" style="display:none;">Share via Device…</button>
-            <span id="share-copy-status" class="mono" style="flex:1;"></span>
+            <span id="share-copy-status" class="mono" style="flex:1;min-width:120px;"></span>
           </div>
           <div class="share-qr-wrap">
             <canvas id="share-qr-canvas" width="180" height="180"></canvas>
@@ -194,14 +246,11 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
       <div id="new-layer-modal" class="modal-backdrop">
         <div class="card modal-card" style="max-width:460px;">
           <div class="row">
-            <h3 style="margin:0;">Create New Layer (BLAKE3 Genesis)</h3>
+            <h3 style="margin:0;">Create New Map Layer</h3>
             <button id="btn-new-layer-close">Close ✕</button>
           </div>
           <div class="row">
-            <input type="text" id="nl-name" placeholder="Layer name (e.g. London — Thames Bike Lanes)" />
-          </div>
-          <div class="row">
-            <input type="text" id="nl-desc" placeholder="Short description (optional)" />
+            <input type="text" id="nl-name" placeholder="Map title (e.g. Asunción — Safe Cycling Routes)" />
           </div>
           <div class="row">
             <label for="nl-topic" class="mono" style="white-space:nowrap;">Topic:</label>
@@ -210,9 +259,13 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             </select>
           </div>
           <div class="row">
+            <input type="text" id="nl-desc" placeholder="Short description (optional)" />
+          </div>
+          <div class="mono" style="font-size:10.5px;color:var(--muted);margin:4px 0 3px;">Map profile &amp; geographic scope (auto-filled from viewport)</div>
+          <div class="row">
             <select id="nl-weight" style="flex:1;">
-              <option value="Light" selected>Weight class: Light (SpatialBucket ≤ 4 KiB · media ≤ 512 KiB)</option>
-              <option value="Heavy">Weight class: Heavy (TileIndex + PointHeavy ≤ 64 KiB · media ≤ 24 MiB)</option>
+              <option value="Light" selected>Standard Map (Light — fast, ≤ 4 KiB pts, ≤ 512 KiB photos)</option>
+              <option value="Heavy">Archive / Dossier Map (Heavy — ≤ 64 KiB docs, ≤ 24 MiB PDF/video)</option>
             </select>
             ${helpIconHtml("new-layer-weight")}
           </div>
@@ -410,17 +463,24 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             </div>
             <div class="place-search-wrap">
               <div class="row" style="margin-bottom:4px;">
-                <input type="text" id="place-search-input" placeholder="Search places, towns, points, #tags, or lat,lon…" autocomplete="off" style="font-size:11px;" />
-                <button type="button" id="btn-place-search-go" title="Jump to place or coordinates">Go</button>
+                <input type="text" id="place-search-input" placeholder="Search points, layers, towns, airports, or lat,lon…" autocomplete="off" style="font-size:11px;" />
+                <button type="button" id="btn-place-search-go" title="Jump to point, layer, place, or coordinates">Go</button>
               </div>
               <div id="place-search-results" class="place-search-results" style="display:none;"></div>
+            </div>
+            <div id="layer-pack-banner" class="denylist-box note" style="display:none;margin-bottom:6px;padding:6px 8px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                <span id="layer-pack-banner-text" style="font-size:11px;"></span>
+                <button type="button" id="btn-layer-pack-load" class="primary" style="font-size:11px;padding:3px 8px;">🏙 Load Streets</button>
+              </div>
             </div>
             <div id="layer-buckets-row" class="badge-list" style="margin-top:0;margin-bottom:6px;"></div>
             <div class="row">
               <button id="btn-freenet-discover-ldi" title="Discover layers & shards near the current map center, active layer, and Global tier">Discover Here (LDI)</button>
               <button id="btn-layer-still-valid" class="primary">✓ Still Valid</button>
               <button type="button" id="btn-fit-points" title="Fit map viewport to all points & shards in this layer">Fit</button>
-              <button type="button" id="btn-share-active-layer" title="Create a shareable Freenet link & QR for this layer">🔗</button>
+              <button type="button" id="btn-measure-toggle" title="Measure distance & area on the map (multi-point ruler)">📏</button>
+              <button type="button" id="btn-share-active-layer" title="Create a shareable Freenet link, Map Card PNG & QR for this layer">🔗</button>
             </div>
             <div class="row">
               <button id="btn-hide-active-layer" title="Hide the active layer locally (samples or Freenet layers)">Hide Layer</button>
@@ -433,6 +493,22 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               <span id="pow-pill" class="pill">PoW: —</span>
               <span id="cluster-pill" class="pill">Items: —</span>
             </div>
+            <details class="collapsible-section" id="nearby-feed-details">
+              <summary><span id="nearby-feed-summary">Nearby &amp; Recent Activity</span></summary>
+              <div class="row" style="margin-bottom:4px;flex-wrap:wrap;gap:4px;">
+                <select id="feed-sort" style="width:auto;min-width:105px;font-size:11px;padding:3px 6px;">
+                  <option value="nearest" selected>Sort: Nearest</option>
+                  <option value="recent">Sort: Recent</option>
+                </select>
+                <div id="feed-filter-chips" class="bucket-bar" style="margin:0;">
+                  <button type="button" data-feed-filter="all" class="active">All</button>
+                  <button type="button" data-feed-filter="media">📷 Media</button>
+                  <button type="button" data-feed-filter="verified">✓ Verified</button>
+                  <button type="button" data-feed-filter="disputed">⚠ Disputed</button>
+                </div>
+              </div>
+              <div id="nearby-feed-list" class="nearby-feed-list"></div>
+            </details>
             <details class="collapsible-section" id="map-filters-details">
               <summary><span id="map-filters-summary">Map Filters (Category / Provenance / Tag / Media)</span></summary>
               <div class="row">
@@ -787,7 +863,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
         </div>
       </aside>
 
-      <footer class="timemachine">
+      <footer id="timemachine-footer" class="timemachine">
         <div class="tm-row-controls">
           <strong style="white-space:nowrap;">Time Machine</strong>
           ${helpIconHtml("time-machine")}
@@ -796,6 +872,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
           <button type="button" id="btn-tm-compare" class="tm-compare-btn" title="Temporal Diff: lock current date as Date A, then slide to Date B to highlight added (+), updated (~), and hidden (-) features">⇄ Diff</button>
         </div>
         <div class="tm-row-meta">
+          <button type="button" id="btn-tm-collapse" class="tm-collapse-btn" title="Collapse or expand Time Machine slider">⏱</button>
           <label style="white-space:nowrap;display:flex;align-items:center;gap:5px;">
             <input type="checkbox" id="tm-modfilter" checked />
             ModFilter

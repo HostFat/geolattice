@@ -1,0 +1,121 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  formatArea,
+  formatDistance,
+  haversineMeters,
+  polygonAreaSqMeters,
+  polygonPerimeterMeters,
+  polylineLengthMeters,
+} from "../src/geo/measure";
+import { searchLayersByQuery } from "../src/geo/placeSearch";
+import { convertOverpassJsonToGlPack, TierCPackManager } from "../src/map/tierCPacks";
+import { createInitialLayers } from "../src/state/sampleData";
+import { encodeShareParams, parseShareTargetFromLocation } from "../src/ui/shareLink";
+
+describe("Build #73 — Blocco 1 (Measure, Unified Layer+Pack Share, Layer Search, Pack Coverage)", () => {
+  it("computes accurate geodesic distance, perimeter, and spherical polygon area", () => {
+    // 1 degree of latitude along a meridian ≈ 111.195 km
+    const dLatDeg = haversineMeters({ lat: 0, lon: 0 }, { lat: 1, lon: 0 });
+    expect(dLatDeg).toBeGreaterThan(111_000);
+    expect(dLatDeg).toBeLessThan(111_400);
+
+    // 3-point polyline length
+    const polyLen = polylineLengthMeters([
+      { lat: -25.2867, lon: -57.647 },
+      { lat: -25.2867, lon: -57.637 },
+      { lat: -25.2767, lon: -57.637 },
+    ]);
+    expect(polyLen).toBeGreaterThan(2_000);
+    expect(polyLen).toBeLessThan(2_200);
+
+    // ~1 km x 1 km square at equator (0.008993 deg ≈ 1,000 m) -> ~1,000,000 m² = 100 ha
+    const d = 0.0089932;
+    const sq = [
+      { lat: 0, lon: 0 },
+      { lat: 0, lon: d },
+      { lat: d, lon: d },
+      { lat: d, lon: 0 },
+    ];
+    const area = polygonAreaSqMeters(sq);
+    expect(area).toBeGreaterThan(990_000);
+    expect(area).toBeLessThan(1_010_000);
+    const perim = polygonPerimeterMeters(sq);
+    expect(perim).toBeGreaterThan(3_980);
+    expect(perim).toBeLessThan(4_020);
+
+    expect(formatDistance(420)).toBe("420 m");
+    expect(formatDistance(2340)).toBe("2.34 km");
+    expect(formatArea(850)).toBe("850 m²");
+    expect(formatArea(48_200)).toBe("4.82 ha");
+    expect(formatArea(2_500_000)).toBe("2.50 km²");
+  });
+
+  it("round-trips unified Layer + Point + City Street Pack share links (#l=...&p=...&pack=...)", () => {
+    const encoded = encodeShareParams({
+      layerId: "layer-asuncion-01",
+      pointId: "pt-abc123",
+      at: { lat: -25.2867, lon: -57.647 },
+      zoom: 14.2,
+      packContractId: "8ov7uDK7YvuT9zExamplePackManifestCid",
+    });
+    expect(encoded).toContain("l=layer-asuncion-01");
+    expect(encoded).toContain("p=pt-abc123");
+    expect(encoded).toContain("pack=8ov7uDK7YvuT9zExamplePackManifestCid");
+
+    const parsed = parseShareTargetFromLocation("", `#${encoded}`);
+    expect(parsed?.layerId).toBe("layer-asuncion-01");
+    expect(parsed?.pointId).toBe("pt-abc123");
+    expect(parsed?.packContractId).toBe("8ov7uDK7YvuT9zExamplePackManifestCid");
+    expect(parsed?.zoom).toBe(14.2);
+  });
+
+  it("finds Freenet-published covering Tier C pack for auto-bundling in Share modal", async () => {
+    const built = await convertOverpassJsonToGlPack(
+      {
+        elements: [
+          {
+            type: "way",
+            id: 1,
+            tags: { highway: "primary", name: "Av. España" },
+            geometry: [
+              { lat: -25.295, lon: -57.655 },
+              { lat: -25.275, lon: -57.635 },
+            ],
+          },
+        ],
+      },
+      "Asunción"
+    );
+    const mgr = new TierCPackManager({ onUpdate: () => {} });
+    const rec = await mgr.addLocalPack(built.manifest, built.payloads);
+    // Unpublished local pack should NOT be bundled into Freenet share links
+    expect(mgr.findCoveringFreenetPack(-25.285, -57.645)).toBeNull();
+
+    let seq = 0;
+    const pub = await mgr.publishPackToFreenet(rec.manifest.id, async (bytes) => ({
+      blake3Hex: `h_${++seq}`,
+      contractId: `cid_asuncion_${seq}`,
+      keyHex: `k_${seq}`,
+      sizeBytes: bytes.length,
+    }));
+    const cov = mgr.findCoveringFreenetPack(-25.285, -57.645);
+    expect(cov?.manifestContractId).toBe(pub.manifestContractId);
+    expect(mgr.hasManifestContractId(pub.manifestContractId)).toBe(true);
+    // Point outside Asunción bbox returns null
+    expect(mgr.findCoveringFreenetPack(51.5074, -0.1278)).toBeNull();
+  });
+
+  it("searches visible layers in unified search while respecting hiddenLayerIds", () => {
+    const demoLayers = createInitialLayers();
+    const londonLayer = demoLayers.find((l) => l.name.toLowerCase().includes("london"))!;
+    const hits = searchLayersByQuery("london", demoLayers, new Set());
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits[0].kind).toBe("layer");
+    expect(hits[0].layerId).toBe(londonLayer.layerId);
+
+    const hidden = new Set([londonLayer.layerId]);
+    const afterHide = searchLayersByQuery("london", demoLayers, hidden);
+    expect(afterHide.some((h) => h.layerId === londonLayer.layerId)).toBe(false);
+  });
+});

@@ -268,6 +268,9 @@ export interface CivicLayer {
   /** Live Freenet on-network contract bindings (persisted in user-delegate). */
   freenetLayerContractId?: string;
   freenetLayerKeyHex?: string;
+  /** Optional bundled Tier C City Street Pack Freenet Manifest Contract ID for 1-click Layer+Streets sharing. */
+  recommendedTierCPackCid?: string;
+  recommendedTierCPackName?: string;
   /** Primary / most recent bucket ContractInstanceId (kept for quick UI display). */
   freenetBucketContractId?: string;
   freenetBucketKeyHex?: string;

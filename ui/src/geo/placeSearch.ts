@@ -14,8 +14,8 @@ export interface OfflinePlaceResult {
   lat: number;
   lon: number;
   zoom: number;
-  kind: "coord" | "city" | "country" | "airport" | "port" | "point";
-  /** Present when `kind === "point"` (full-text match across open/visible layers). */
+  kind: "coord" | "city" | "country" | "airport" | "port" | "point" | "layer";
+  /** Present when `kind === "point"` or `"layer"` (match across open/visible layers). */
   layerId?: string;
   pointId?: string;
 }
@@ -421,4 +421,45 @@ export function findNearestPlaceName(
     }
   }
   return bestName || `Area ${lat.toFixed(2)}, ${lon.toFixed(2)}`;
+}
+
+/** Search visible layers by title, description, or topic for the unified search bar. */
+export function searchLayersByQuery(
+  raw: string,
+  layers: readonly CivicLayer[],
+  hiddenLayerIds: ReadonlySet<string>,
+  limit = 4
+): OfflinePlaceResult[] {
+  const q = normText(raw);
+  if (q.length < 2) return [];
+  const scored: Array<{ score: number; res: OfflinePlaceResult }> = [];
+  for (const layer of layers) {
+    if (hiddenLayerIds.has(layer.layerId)) continue;
+    const nameN = normText(layer.name);
+    const descN = normText(layer.description ?? "");
+    const topicN = normText(layer.topic ?? "");
+    let score = 0;
+    if (nameN === q) score = 100;
+    else if (nameN.startsWith(q)) score = 88;
+    else if (nameN.includes(q)) score = 74;
+    else if (topicN === q || topicN.startsWith(q)) score = 66;
+    else if (descN.includes(q)) score = 55;
+    if (score === 0) continue;
+    const firstPt = layer.points[0] ? geometryCentroid(layer.points[0].geometry) : null;
+    const center = layer.center ?? firstPt ?? { lat: 51.5074, lon: -0.1278 };
+    scored.push({
+      score,
+      res: {
+        label: `🗂 ${layer.name}`,
+        subtitle: `Layer · ${layer.topic ?? "Civic"} · ${layer.points.length} pts`,
+        lat: center.lat,
+        lon: center.lon,
+        zoom: 12.2,
+        kind: "layer",
+        layerId: layer.layerId,
+      },
+    });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, limit).map((x) => x.res);
 }

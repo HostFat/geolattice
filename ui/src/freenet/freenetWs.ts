@@ -1262,7 +1262,7 @@ export class FreenetWsClient {
       actor_pk_hex: string;
       declared_ts: number;
     }>;
-    layerMeta: { name: string; description: string } | null;
+    layerMeta: { name: string; description: string; packCid?: string; packName?: string } | null;
   }> {
     await this.connect();
     const modWasmHex = await this.fetchVerifiedContractWasmHex("mod-filter");
@@ -1301,7 +1301,7 @@ export class FreenetWsClient {
     const dec = this.wasm.decodeModFilterState(String(resp.state_hex ?? ""));
     const overlayNotes = dec.overlay_notes ?? [];
     const overlayRedactions = dec.overlay_redactions ?? [];
-    let layerMeta: { name: string; description: string } | null = null;
+    let layerMeta: { name: string; description: string; packCid?: string; packName?: string } | null = null;
     let bestTs = -1;
     for (const n of overlayNotes) {
       if (
@@ -1311,12 +1311,19 @@ export class FreenetWsClient {
         n.declared_ts >= bestTs
       ) {
         try {
-          const parsed = JSON.parse(n.note.slice("LAYER_META:".length)) as { n?: string; d?: string };
+          const parsed = JSON.parse(n.note.slice("LAYER_META:".length)) as {
+            n?: string;
+            d?: string;
+            p?: string;
+            pn?: string;
+          };
           if (typeof parsed.n === "string" && parsed.n.trim().length > 0) {
             bestTs = n.declared_ts;
             layerMeta = {
               name: parsed.n.trim(),
               description: typeof parsed.d === "string" ? parsed.d.trim() : "",
+              packCid: typeof parsed.p === "string" && parsed.p.trim().length > 8 ? parsed.p.trim() : undefined,
+              packName: typeof parsed.pn === "string" && parsed.pn.trim().length > 0 ? parsed.pn.trim() : undefined,
             };
           }
         } catch {

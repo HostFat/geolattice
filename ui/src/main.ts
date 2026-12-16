@@ -36,11 +36,21 @@ import {
 } from "./geo/geoExchange";
 import { computeCrossLayerJoin } from "./geo/spatialJoin";
 import {
+  formatArea,
+  formatDistance,
+  haversineMeters,
+  polygonAreaSqMeters,
+  polygonPerimeterMeters,
+  polylineLengthMeters,
+} from "./geo/measure";
+import {
   findNearestPlaceName,
   OfflinePlaceResult,
+  searchLayersByQuery,
   searchOfflinePlaces,
   searchPointsAcrossLayers,
 } from "./geo/placeSearch";
+import { renderMapShareCardPng } from "./ui/mapCardExport";
 import { BasemapTileManager } from "./map/basemapTileLoader";
 import { buildStandalonePackBuilderHtml } from "./map/tierCBuilderHtml";
 import {
@@ -228,6 +238,9 @@ async function bootstrap(): Promise<void> {
   const shareUnpublishedWarn = document.getElementById("share-unpublished-warn") as HTMLElement;
   const shareOptView = document.getElementById("share-opt-view") as HTMLInputElement;
   const shareOptTm = document.getElementById("share-opt-tm") as HTMLInputElement;
+  const shareOptPackWrap = document.getElementById("share-opt-pack-wrap") as HTMLElement | null;
+  const shareOptPack = document.getElementById("share-opt-pack") as HTMLInputElement | null;
+  const shareOptPackLabel = document.getElementById("share-opt-pack-label") as HTMLElement | null;
   const shareFreenetRow = document.getElementById("share-freenet-row") as HTMLElement;
   const shareUrlFreenet = document.getElementById("share-url-freenet") as HTMLInputElement;
   const shareUrlLocal = document.getElementById("share-url-local") as HTMLInputElement;
@@ -235,9 +248,20 @@ async function bootstrap(): Promise<void> {
   const shareQrCanvas = document.getElementById("share-qr-canvas") as HTMLCanvasElement;
   const shareQrCaption = document.getElementById("share-qr-caption") as HTMLElement;
   const btnShareNative = document.getElementById("btn-share-native") as HTMLButtonElement;
+  const btnShareExportCard = document.getElementById("btn-share-export-card") as HTMLButtonElement | null;
   const btnShareLastPoint = document.getElementById("btn-share-last-point") as HTMLButtonElement;
   let lastPublishedShareCtx: { layerId: string; pointId: string } | null = null;
-  let activeShareContext: { layer: CivicLayer; point?: CivicPoint } | null = null;
+  let activeShareContext: {
+    layer: CivicLayer;
+    point?: CivicPoint;
+    customCoord?: Coord;
+    bundledPack?: { cid: string; name: string } | null;
+  } | null = null;
+  let measureActive = false;
+  let measureCoords: Coord[] = [];
+  let contextMenuCoord: Coord | null = null;
+  let nearbyFeedSort: "nearest" | "recent" = "nearest";
+  let nearbyFeedFilter: "all" | "media" | "verified" | "disputed" = "all";
   let resolvedWebappId: string | null =
     (typeof window !== "undefined"
       ? window.location.pathname.match(/\/v[12]\/contract\/web\/([^/]+)/)?.[1] ?? null
@@ -674,6 +698,10 @@ async function bootstrap(): Promise<void> {
           if (mf.layerMeta.description) {
             layer.description = mf.layerMeta.description;
           }
+          if (mf.layerMeta.packCid) {
+            layer.recommendedTierCPackCid = mf.layerMeta.packCid;
+            layer.recommendedTierCPackName = mf.layerMeta.packName;
+          }
         }
         const existingRevs = new Set(layer.modEvents.map((e) => e.rev));
         for (const ev of mf.events) {
@@ -989,6 +1017,11 @@ async function bootstrap(): Promise<void> {
     }
     const tierCEl = document.getElementById("tierc-modal");
     if (tierCEl && tierCEl.style.display === "flex") tierCEl.style.display = "none";
+    const qpEl = document.getElementById("quick-pin-modal");
+    if (qpEl && qpEl.style.display === "flex") qpEl.style.display = "none";
+    const ctxEl = document.getElementById("map-context-menu");
+    if (ctxEl && ctxEl.style.display !== "none") ctxEl.style.display = "none";
+    if (measureActive) setMeasureMode(false);
   });
 
   document.getElementById("btn-reset-demo")?.addEventListener("click", () => {
@@ -1363,9 +1396,9 @@ async function bootstrap(): Promise<void> {
 
     const geomDesc =
       pt.geometry.kind === "LineString"
-        ? `LineString (${pt.geometry.vertices.length} pts${pt.geometry.directed ? ", directed →" : ""})`
+        ? `LineString (${pt.geometry.vertices.length} pts · ${formatDistance(polylineLengthMeters(pt.geometry.vertices))}${pt.geometry.directed ? ", directed →" : ""})`
         : pt.geometry.kind === "Polygon"
-          ? `Polygon (${pt.geometry.outer.length} pts)`
+          ? `Polygon (${pt.geometry.outer.length} pts · ${formatArea(polygonAreaSqMeters(pt.geometry.outer))} · perim ${formatDistance(polygonPerimeterMeters(pt.geometry.outer))})`
           : "Point";
     const tagsHtml = pt.tags.length
       ? `<div class="mono" style="margin-top:2px;">Tags: ${pt.tags.map((t) => `#${escHtml(t)}`).join(" ")}</div>`
@@ -2172,18 +2205,29 @@ async function bootstrap(): Promise<void> {
         }
       },
       onMapClickCoord: (c) => {
+        const ctxEl = document.getElementById("map-context-menu");
+        if (ctxEl && ctxEl.style.display !== "none") ctxEl.style.display = "none";
         // Manual map taps place the pin/vertex freely at exact tapped coordinates (~1 m / 5 decimals).
         // GPS privacy rounding (`gpsState.mode`) applies ONLY to live GPS sensor readings, never manual drawing!
         const exact: Coord = {
           lat: Number(c.lat.toFixed(5)),
           lon: Number(c.lon.toFixed(5)),
         };
+        if (measureActive) {
+          measureCoords.push(exact);
+          map.setMeasurePoints(measureCoords);
+          renderMeasureBar();
+          return;
+        }
         if (draftGeomKind === "LineString" || draftGeomKind === "Polygon") {
           if (draftVertices.length < 256) {
             draftVertices.push({ ...exact });
           }
         }
         setDraftCoord(exact);
+      },
+      onMapContextMenu: (c, clientX, clientY) => {
+        openMapContextMenu({ lat: Number(c.lat.toFixed(5)), lon: Number(c.lon.toFixed(5)) }, clientX, clientY);
       },
       onSelectLayerHub: (cluster) => {
         if (cluster.layers.length === 1) {
@@ -2457,6 +2501,8 @@ async function bootstrap(): Promise<void> {
       const target = wasm.layerTargetQ8(layer.areaKm2 * 100, layer.ldiTier);
       powPill.textContent = `Genesis: ${target.bits.toFixed(2)} bits`;
     }
+    renderLayerRecommendedPackBanner(layer);
+    renderNearbyFeed(layer, filteredVisible);
   }
 
   function centerOnActiveLayer(): void {
@@ -2475,9 +2521,9 @@ async function bootstrap(): Promise<void> {
   function buildTargetForShare(
     layer: CivicLayer,
     point?: CivicPoint,
-    opts?: { includeView?: boolean; includeTimeMachine?: boolean }
+    opts?: { includeView?: boolean; includeTimeMachine?: boolean; packContractId?: string; customCoord?: Coord }
   ): ShareTarget {
-    const ptCoord = point ? geometryCentroid(point.geometry) : undefined;
+    const ptCoord = opts?.customCoord ?? (point ? geometryCentroid(point.geometry) : undefined);
     const vp = mapInstance?.getViewport();
     const target: ShareTarget = {
       layerId: layer.layerId,
@@ -2485,11 +2531,12 @@ async function bootstrap(): Promise<void> {
       center: layer.center ?? ptCoord,
       pointId: point?.pointId,
       at: ptCoord ?? (opts?.includeView && vp ? { lat: vp.centerLat, lon: vp.centerLon } : undefined),
-      zoom: opts?.includeView && vp ? vp.zoom : point ? 14 : undefined,
+      zoom: opts?.includeView && vp ? vp.zoom : point || opts?.customCoord ? 14 : undefined,
       ts: opts?.includeTimeMachine ? cutoffTs : undefined,
       crossLayerId: crossedLayerId && crossedLayerId !== layer.layerId ? crossedLayerId : undefined,
       crossRadiusMeters:
         crossedLayerId && crossedLayerId !== layer.layerId ? crossRadiusMeters : undefined,
+      packContractId: opts?.packContractId || undefined,
     };
     return target;
   }
@@ -2510,10 +2557,14 @@ async function bootstrap(): Promise<void> {
 
   function refreshShareModalUrls(): void {
     if (!activeShareContext) return;
-    const { layer, point } = activeShareContext;
+    const { layer, point, customCoord, bundledPack } = activeShareContext;
+    const packContractId =
+      bundledPack && shareOptPack && shareOptPack.checked ? bundledPack.cid : undefined;
     const target = buildTargetForShare(layer, point, {
       includeView: shareOptView.checked,
       includeTimeMachine: shareOptTm.checked,
+      packContractId,
+      customCoord,
     });
     const urls = buildShareUrls({
       target,
@@ -2523,10 +2574,19 @@ async function bootstrap(): Promise<void> {
     const isLocalUnpublished = !isSample && !layer.freenetLayerContractId;
     shareUnpublishedWarn.style.display = isLocalUnpublished ? "block" : "none";
 
-    shareModalTitle.textContent = point ? "Share Feature Link & Offline QR" : "Share Layer Link & Offline QR";
-    const ptLabel = point ? ` · Feature ${point.pointId.slice(0, 12)}… (${point.categoryLabel})` : "";
+    shareModalTitle.textContent = customCoord
+      ? "Share Place Link, Map Card & QR"
+      : point
+        ? "Share Feature Link, Map Card & QR"
+        : "Share Layer Link, Map Card & QR";
+    const ptLabel = customCoord
+      ? ` · @ ${customCoord.lat.toFixed(4)}, ${customCoord.lon.toFixed(4)}`
+      : point
+        ? ` · Feature ${point.pointId.slice(0, 12)}… (${point.categoryLabel})`
+        : "";
+    const packTxt = packContractId && bundledPack ? ` · +🏙 ${bundledPack.name}` : "";
     const tmLabelTxt = shareOptTm.checked ? ` · Time Machine ${new Date(cutoffTs * 1000).toISOString().slice(0, 10)}` : "";
-    shareTargetSummary.textContent = `${layer.name}${ptLabel}${tmLabelTxt}`;
+    shareTargetSummary.textContent = `${layer.name}${ptLabel}${packTxt}${tmLabelTxt}`;
 
     if (urls.freenetUrl) {
       shareFreenetRow.style.display = "block";
@@ -2551,11 +2611,37 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  function openShareModal(layer: CivicLayer, point?: CivicPoint): void {
-    activeShareContext = { layer, point };
+  function resolveBundledPackForShare(layer: CivicLayer, coord?: Coord): { cid: string; name: string } | null {
+    const ref = coord ?? layer.center ?? (layer.points[0] ? geometryCentroid(layer.points[0].geometry) : undefined);
+    if (ref && tierCPacksRef) {
+      const cov = tierCPacksRef.findCoveringFreenetPack(ref.lat, ref.lon);
+      if (cov?.manifestContractId) {
+        return { cid: cov.manifestContractId, name: cov.manifest.name };
+      }
+    }
+    if (layer.recommendedTierCPackCid) {
+      return { cid: layer.recommendedTierCPackCid, name: layer.recommendedTierCPackName ?? "City Streets" };
+    }
+    return null;
+  }
+
+  function openShareModal(layer: CivicLayer, point?: CivicPoint, customCoord?: Coord): void {
+    const refCoord = customCoord ?? (point ? geometryCentroid(point.geometry) : layer.center);
+    const bundledPack = resolveBundledPackForShare(layer, refCoord);
+    activeShareContext = { layer, point, customCoord, bundledPack };
     shareCopyStatus.textContent = "";
     shareOptView.checked = true;
     shareOptTm.checked = false;
+    if (shareOptPackWrap && shareOptPack && shareOptPackLabel) {
+      if (bundledPack) {
+        shareOptPackWrap.style.display = "flex";
+        shareOptPack.checked = true;
+        shareOptPackLabel.textContent = `Bundle "${bundledPack.name}" streets`;
+      } else {
+        shareOptPackWrap.style.display = "none";
+        shareOptPack.checked = false;
+      }
+    }
     refreshShareModalUrls();
     shareModal.style.display = "flex";
   }
@@ -2564,6 +2650,7 @@ async function bootstrap(): Promise<void> {
     activeShareContext = null;
     shareCopyStatus.textContent = "";
     shareUnpublishedWarn.style.display = "none";
+    if (shareOptPackWrap) shareOptPackWrap.style.display = "none";
     const urls = buildShareUrls({
       target: { layerId: "", packContractId: manifestContractId },
       webappId: resolvedWebappId,
@@ -2592,6 +2679,61 @@ async function bootstrap(): Promise<void> {
 
   shareOptView.addEventListener("change", refreshShareModalUrls);
   shareOptTm.addEventListener("change", refreshShareModalUrls);
+  shareOptPack?.addEventListener("change", refreshShareModalUrls);
+  btnShareExportCard?.addEventListener("click", async () => {
+    const primaryUrl = shareUrlFreenet.value.trim() || shareUrlLocal.value.trim();
+    if (!primaryUrl) return;
+    btnShareExportCard.disabled = true;
+    shareCopyStatus.style.color = "var(--accent)";
+    shareCopyStatus.textContent = "Rendering 1200×675 Map Card PNG…";
+    try {
+      const vp = map.getViewport();
+      const ctxLayer = activeShareContext?.layer ?? layers[activeLayerIdx];
+      const ctxPt = activeShareContext?.point;
+      const title = ctxPt
+        ? `${ctxPt.categoryLabel} — ${ctxLayer?.name ?? "GeoLattice"}`
+        : ctxLayer?.name ?? shareTargetSummary.textContent ?? "GeoLattice Map";
+      const subtitle = ctxLayer
+        ? `${ctxLayer.points.length} pts · ${vp.centerLat.toFixed(4)}, ${vp.centerLon.toFixed(4)} (z${vp.zoom.toFixed(1)})`
+        : `${vp.centerLat.toFixed(4)}, ${vp.centerLon.toFixed(4)} (z${vp.zoom.toFixed(1)})`;
+      const packBadge =
+        activeShareContext?.bundledPack && shareOptPack?.checked
+          ? `🏙 Includes "${activeShareContext.bundledPack.name}" City Street Pack (Freenet P2P)`
+          : null;
+      const rendered = await renderMapShareCardPng({
+        sourceCanvas: map.getCanvas(),
+        title,
+        subtitle,
+        shareUrl: primaryUrl,
+        packBadge,
+      });
+      const slug =
+        title
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 36) || "map";
+      const url = URL.createObjectURL(rendered.blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `geolattice-${slug}-card.png`;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        a.remove();
+        URL.revokeObjectURL(url);
+      }, 1500);
+      shareCopyStatus.style.color = "var(--emerald)";
+      shareCopyStatus.textContent = `✓ Exported ${rendered.width}×${rendered.height} PNG Map Card (${(rendered.blob.size / 1024).toFixed(0)} KB)!`;
+    } catch (err) {
+      shareCopyStatus.style.color = "var(--rose)";
+      shareCopyStatus.textContent = `Map Card error: ${(err as Error).message}`;
+    } finally {
+      btnShareExportCard.disabled = false;
+    }
+  });
   document.getElementById("btn-share-close")?.addEventListener("click", () => {
     shareModal.style.display = "none";
   });
@@ -3071,7 +3213,301 @@ async function bootstrap(): Promise<void> {
       : "HD Basemap disabled — using lightweight offline Tier A vector map.";
   });
 
+  // ============================================================================
+  // Blocco 1: Map Context Menu, Quick-Pin Mini-Composer, Ruler, Nearby Feed,
+  //           Layer Recommended Street Pack Banner & Collapsible Time Machine
+  // ============================================================================
+  const mapContextMenuEl = document.getElementById("map-context-menu") as HTMLElement | null;
+  const mapContextCoordsEl = document.getElementById("map-context-coords") as HTMLElement | null;
+  const quickPinModalEl = document.getElementById("quick-pin-modal") as HTMLElement | null;
+  const qpCoordsBadgeEl = document.getElementById("qp-coords-badge") as HTMLElement | null;
+  const qpVocabEl = document.getElementById("qp-vocab") as HTMLSelectElement | null;
+  const qpBodyEl = document.getElementById("qp-body") as HTMLTextAreaElement | null;
+  const qpFileEl = document.getElementById("qp-file") as HTMLInputElement | null;
+  const qpStatusEl = document.getElementById("qp-status") as HTMLElement | null;
+  const measureBarEl = document.getElementById("measure-bar") as HTMLElement | null;
+  const measureReadoutEl = document.getElementById("measure-readout") as HTMLElement | null;
+  const btnMeasureToggle = document.getElementById("btn-measure-toggle") as HTMLButtonElement | null;
+  const layerPackBannerEl = document.getElementById("layer-pack-banner") as HTMLElement | null;
+  const layerPackBannerTextEl = document.getElementById("layer-pack-banner-text") as HTMLElement | null;
+  const btnLayerPackLoad = document.getElementById("btn-layer-pack-load") as HTMLButtonElement | null;
+  const nearbyFeedDetailsEl = document.getElementById("nearby-feed-details") as HTMLDetailsElement | null;
+  const nearbyFeedSummaryEl = document.getElementById("nearby-feed-summary") as HTMLElement | null;
+  const nearbyFeedListEl = document.getElementById("nearby-feed-list") as HTMLElement | null;
+  const feedSortEl = document.getElementById("feed-sort") as HTMLSelectElement | null;
+  const feedFilterChipsEl = document.getElementById("feed-filter-chips") as HTMLElement | null;
+  const tmFooterEl = document.getElementById("timemachine-footer") as HTMLElement | null;
+  const btnTmCollapse = document.getElementById("btn-tm-collapse") as HTMLButtonElement | null;
+
+  function renderMeasureBar(): void {
+    if (!measureBarEl || !measureReadoutEl) return;
+    if (!measureActive) {
+      measureBarEl.style.display = "none";
+      return;
+    }
+    measureBarEl.style.display = "flex";
+    if (measureCoords.length === 0) {
+      measureReadoutEl.textContent = "📏 Tap map points to measure distance & area";
+    } else if (measureCoords.length === 1) {
+      measureReadoutEl.textContent = `📏 1 pt (${measureCoords[0].lat.toFixed(4)}, ${measureCoords[0].lon.toFixed(4)}) — tap next point`;
+    } else {
+      const dist = formatDistance(polylineLengthMeters(measureCoords));
+      const areaPart =
+        measureCoords.length >= 3 ? ` · Area ${formatArea(polygonAreaSqMeters(measureCoords))}` : "";
+      measureReadoutEl.textContent = `📏 ${dist}${areaPart} (${measureCoords.length} pts)`;
+    }
+  }
+
+  function setMeasureMode(active: boolean, initialCoord?: Coord): void {
+    measureActive = active;
+    if (!active) {
+      measureCoords = [];
+    } else if (initialCoord) {
+      measureCoords = [{ ...initialCoord }];
+    }
+    btnMeasureToggle?.classList.toggle("active", measureActive);
+    map.setMeasurePoints(measureCoords);
+    renderMeasureBar();
+  }
+
+  btnMeasureToggle?.addEventListener("click", () => {
+    setMeasureMode(!measureActive);
+    if (measureActive && window.innerWidth <= 860) setSheetOpen(false);
+  });
+  document.getElementById("btn-measure-undo")?.addEventListener("click", () => {
+    measureCoords.pop();
+    map.setMeasurePoints(measureCoords);
+    renderMeasureBar();
+  });
+  document.getElementById("btn-measure-clear")?.addEventListener("click", () => {
+    measureCoords = [];
+    map.setMeasurePoints(measureCoords);
+    renderMeasureBar();
+  });
+  document.getElementById("btn-measure-done")?.addEventListener("click", () => {
+    setMeasureMode(false);
+  });
+
+  function openMapContextMenu(coord: Coord, clientX: number, clientY: number): void {
+    if (!mapContextMenuEl || !mapContextCoordsEl) return;
+    contextMenuCoord = coord;
+    mapContextCoordsEl.textContent = `${coord.lat.toFixed(5)}, ${coord.lon.toFixed(5)}`;
+    mapContextMenuEl.style.display = "flex";
+    const menuW = Math.min(220, window.innerWidth - 16);
+    const menuH = 178;
+    const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, clientX));
+    const top = Math.max(8, Math.min(window.innerHeight - menuH - 8, clientY));
+    mapContextMenuEl.style.left = `${Math.round(left)}px`;
+    mapContextMenuEl.style.top = `${Math.round(top)}px`;
+  }
+
+  function closeMapContextMenu(): void {
+    if (mapContextMenuEl) mapContextMenuEl.style.display = "none";
+  }
+
+  document.getElementById("ctx-pin-here")?.addEventListener("click", () => {
+    const c = contextMenuCoord;
+    closeMapContextMenu();
+    if (!c || !quickPinModalEl) return;
+    setDraftCoord(c);
+    if (qpCoordsBadgeEl) qpCoordsBadgeEl.textContent = `Location: ${c.lat.toFixed(5)}, ${c.lon.toFixed(5)} · Layer: ${layers[activeLayerIdx]?.name ?? "—"}`;
+    if (qpBodyEl) qpBodyEl.value = "";
+    if (qpFileEl) qpFileEl.value = "";
+    if (qpStatusEl) qpStatusEl.textContent = "EXIF/GPS metadata is stripped locally before upload.";
+    quickPinModalEl.style.display = "flex";
+    qpBodyEl?.focus();
+  });
+  document.getElementById("ctx-measure-here")?.addEventListener("click", () => {
+    const c = contextMenuCoord;
+    closeMapContextMenu();
+    if (!c) return;
+    setMeasureMode(true, c);
+  });
+  document.getElementById("ctx-share-here")?.addEventListener("click", () => {
+    const c = contextMenuCoord;
+    closeMapContextMenu();
+    const layer = layers[activeLayerIdx];
+    if (!c || !layer) return;
+    openShareModal(layer, undefined, c);
+  });
+  document.getElementById("ctx-tierc-here")?.addEventListener("click", () => {
+    const c = contextMenuCoord;
+    closeMapContextMenu();
+    if (c) map.setViewport({ centerLat: c.lat, centerLon: c.lon });
+    renderTierCPacksList();
+    refreshTierCDirectDownloadLink();
+    if (tierCModal) tierCModal.style.display = "flex";
+  });
+
+  document.getElementById("btn-qp-close")?.addEventListener("click", () => {
+    if (quickPinModalEl) quickPinModalEl.style.display = "none";
+  });
+  quickPinModalEl?.addEventListener("click", (ev) => {
+    if (ev.target === quickPinModalEl) quickPinModalEl.style.display = "none";
+  });
+  document.getElementById("btn-qp-open-full")?.addEventListener("click", () => {
+    if (quickPinModalEl) quickPinModalEl.style.display = "none";
+    if (qpVocabEl) newPointVocabEl.value = qpVocabEl.value;
+    if (qpBodyEl && qpBodyEl.value.trim()) newTextEl.value = qpBodyEl.value.trim();
+    if (window.innerWidth <= 860) setSheetOpen(true);
+    newTextEl.focus();
+  });
+  document.getElementById("btn-qp-publish")?.addEventListener("click", () => {
+    if (!layers[activeLayerIdx]) {
+      if (qpStatusEl) qpStatusEl.textContent = "Create or select a layer first.";
+      return;
+    }
+    draftGeomKind = "Point";
+    draftVertices = [];
+    updateDraftGeometryUi();
+    if (qpVocabEl) newPointVocabEl.value = qpVocabEl.value;
+    newTextEl.value = qpBodyEl?.value.trim() || "Field observation";
+    if (qpFileEl?.files && qpFileEl.files.length > 0 && typeof DataTransfer !== "undefined") {
+      try {
+        const dt = new DataTransfer();
+        dt.items.add(qpFileEl.files[0]);
+        newPointMediaEl.files = dt.files;
+      } catch {
+        // fallback if DataTransfer assignment unsupported
+      }
+    }
+    if (quickPinModalEl) quickPinModalEl.style.display = "none";
+    document.getElementById("btn-add-point")?.click();
+  });
+
+  function renderLayerRecommendedPackBanner(layer: CivicLayer): void {
+    if (!layerPackBannerEl || !layerPackBannerTextEl) return;
+    const cid = layer.recommendedTierCPackCid;
+    if (!cid || tierCPacks.hasManifestContractId(cid)) {
+      layerPackBannerEl.style.display = "none";
+      return;
+    }
+    layerPackBannerTextEl.textContent = `🏙 Street map available for this layer: "${layer.recommendedTierCPackName ?? "City Streets"}" (Freenet P2P)`;
+    layerPackBannerEl.style.display = "block";
+  }
+
+  btnLayerPackLoad?.addEventListener("click", async () => {
+    const layer = layers[activeLayerIdx];
+    const cid = layer?.recommendedTierCPackCid;
+    if (!cid || !freenetWs?.connected) {
+      vitalityStatus.textContent = "Connect to your Freenet node first to load the bundled city street pack.";
+      return;
+    }
+    btnLayerPackLoad.disabled = true;
+    try {
+      const rec = await tierCPacks.subscribeFreenetPack(cid);
+      await persistWorkspace();
+      renderLayerRecommendedPackBanner(layer);
+      vitalityStatus.textContent = `✓ Loaded "${rec.manifest.name}" city street pack from Freenet!`;
+    } catch (err) {
+      vitalityStatus.textContent = `Street pack load error: ${(err as Error).message}`;
+    } finally {
+      btnLayerPackLoad.disabled = false;
+    }
+  });
+
+  function renderNearbyFeed(layer: CivicLayer, visiblePts: readonly CivicPoint[]): void {
+    if (nearbyFeedSummaryEl) {
+      nearbyFeedSummaryEl.textContent = `Nearby & Recent Activity (${visiblePts.length})`;
+    }
+    if (!nearbyFeedListEl || !nearbyFeedDetailsEl?.open) return;
+    const origin = gpsState.reading?.rounded ?? {
+      lat: map.getViewport().centerLat,
+      lon: map.getViewport().centerLon,
+    };
+    const filtered = visiblePts.filter((pt) => {
+      if (nearbyFeedFilter === "media") return pt.media.length > 0;
+      if (nearbyFeedFilter === "verified") {
+        return ((pt.countersigns ?? 0) + (pt.stillValidCount ?? 0)) > 0 && (pt.disputes ?? 0) === 0;
+      }
+      if (nearbyFeedFilter === "disputed") return (pt.disputes ?? 0) > 0;
+      return true;
+    });
+    const decorated = filtered.map((pt) => {
+      const c = geometryCentroid(pt.geometry);
+      return { pt, coord: c, distM: haversineMeters(origin, c) };
+    });
+    if (nearbyFeedSort === "nearest") {
+      decorated.sort((a, b) => a.distM - b.distM);
+    } else {
+      decorated.sort((a, b) => b.pt.createdTs - a.pt.createdTs);
+    }
+    const escF = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    if (decorated.length === 0) {
+      nearbyFeedListEl.innerHTML = `<div class="muted" style="font-size:11px;padding:4px;">No points match this filter in "${escF(layer.name)}".</div>`;
+      return;
+    }
+    nearbyFeedListEl.innerHTML = decorated
+      .slice(0, 40)
+      .map(({ pt, distM }) => {
+        const trustIcon =
+          (pt.disputes ?? 0) > 0
+            ? "⚠"
+            : (pt.countersigns ?? 0) + (pt.stillValidCount ?? 0) > 0
+              ? "✓"
+              : "•";
+        const mediaIcon = pt.media.length > 0 ? " 📷" : "";
+        const dateStr = new Date(pt.createdTs * 1000).toISOString().slice(0, 10);
+        const snippet = pt.bodyText.replace(/\s+/g, " ").trim().slice(0, 68) || pt.categoryLabel;
+        return `<button type="button" class="nearby-feed-item" data-feed-pid="${escF(pt.pointId)}">
+          <div class="nearby-feed-head">
+            <strong>${trustIcon} ${escF(pt.categoryLabel)}${mediaIcon}</strong>
+            <span class="mono" style="color:#7dd3fc;">${formatDistance(distM)} · ${dateStr}</span>
+          </div>
+          <div class="nearby-feed-sub">${escF(snippet)}</div>
+        </button>`;
+      })
+      .join("");
+    nearbyFeedListEl.querySelectorAll<HTMLButtonElement>("button[data-feed-pid]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pid = btn.dataset.feedPid;
+        const pt = visiblePts.find((p) => p.pointId === pid);
+        if (!pt) return;
+        const c = geometryCentroid(pt.geometry);
+        map.setViewport({ centerLat: c.lat, centerLon: c.lon, zoom: Math.max(map.getViewport().zoom, 13.5) });
+        map.setSelectedPoint(pt.pointId);
+        renderInspector(pt);
+        if (window.innerWidth <= 860) setSheetOpen(true);
+      });
+    });
+  }
+
+  nearbyFeedDetailsEl?.addEventListener("toggle", () => {
+    if (nearbyFeedDetailsEl.open) refreshLayerView();
+  });
+  feedSortEl?.addEventListener("change", () => {
+    nearbyFeedSort = feedSortEl.value === "recent" ? "recent" : "nearest";
+    refreshLayerView();
+  });
+  feedFilterChipsEl?.querySelectorAll<HTMLButtonElement>("button[data-feed-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const f = btn.dataset.feedFilter;
+      nearbyFeedFilter =
+        f === "media" || f === "verified" || f === "disputed" ? f : "all";
+      feedFilterChipsEl.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
+      refreshLayerView();
+    });
+  });
+
+  btnTmCollapse?.addEventListener("click", () => {
+    if (!tmFooterEl) return;
+    const collapsed = tmFooterEl.classList.toggle("tm-collapsed");
+    btnTmCollapse.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    btnTmCollapse.title = collapsed ? "Expand Time Machine slider" : "Collapse Time Machine slider";
+  });
+
   function jumpToOfflinePlace(place: OfflinePlaceResult): void {
+    if (place.kind === "layer" && place.layerId) {
+      const idx = layers.findIndex((l) => l.layerId === place.layerId);
+      if (idx >= 0) {
+        switchToLayer(idx);
+        if (placeSearchInput) placeSearchInput.value = place.label.replace(/^🗂\s*/, "");
+        if (placeSearchResultsEl) placeSearchResultsEl.style.display = "none";
+        vitalityStatus.textContent = `Switched to layer "${layers[idx].name}".`;
+        if (window.innerWidth <= 860) setSheetOpen(false);
+        return;
+      }
+    }
     if (place.kind === "point" && place.layerId && place.pointId) {
       const idx = layers.findIndex((l) => l.layerId === place.layerId);
       if (idx >= 0) {
@@ -3097,7 +3533,7 @@ async function bootstrap(): Promise<void> {
     if (window.innerWidth <= 860) setSheetOpen(false);
   }
 
-  function runUnifiedSearch(raw: string, limit = 10): OfflinePlaceResult[] {
+  function runUnifiedSearch(raw: string, limit = 12): OfflinePlaceResult[] {
     const pointHits = searchPointsAcrossLayers(
       raw,
       layers,
@@ -3105,6 +3541,7 @@ async function bootstrap(): Promise<void> {
       layers[activeLayerIdx]?.layerId ?? null,
       Math.min(5, limit)
     );
+    const layerHits = searchLayersByQuery(raw, layers, hiddenLayerIds, Math.min(3, limit));
     const placeHits = searchOfflinePlaces(
       raw,
       map.getWorldMap(),
@@ -3113,7 +3550,7 @@ async function bootstrap(): Promise<void> {
       basemapTiles.getLoadedTiles()
     );
     if (placeHits[0]?.kind === "coord") return placeHits.slice(0, limit);
-    return [...pointHits, ...placeHits].slice(0, limit);
+    return [...pointHits, ...layerHits, ...placeHits].slice(0, limit);
   }
 
   function renderPlaceSearchSuggestions(raw: string): void {
@@ -3121,7 +3558,7 @@ async function bootstrap(): Promise<void> {
     if (raw.trim().length >= 2 && basemapTiles.getGlobalSearchState() === "idle") {
       void basemapTiles.ensureGlobalSearchIndexLoaded();
     }
-    lastPlaceResults = runUnifiedSearch(raw, 10);
+    lastPlaceResults = runUnifiedSearch(raw, 12);
     if (lastPlaceResults.length === 0) {
       if (raw.trim().length >= 2 && basemapTiles.getGlobalSearchState() === "loading") {
         placeSearchResultsEl.innerHTML = `<div class="place-search-item"><span class="mono">Loading 73k global towns index from Freenet…</span></div>`;
@@ -3137,14 +3574,24 @@ async function bootstrap(): Promise<void> {
       basemapTiles.getGlobalSearchState() === "loading"
         ? `<div class="place-search-item" style="pointer-events:none;opacity:0.75;"><span class="mono">Loading full 73k global towns index from Freenet…</span></div>`
         : "";
+    const groupOf = (k: OfflinePlaceResult["kind"]): string =>
+      k === "point" ? "Points" : k === "layer" ? "Layers" : "Places & Coordinates";
+    let prevGroup = "";
+    const distinctGroups = new Set(lastPlaceResults.map((r) => groupOf(r.kind))).size;
     placeSearchResultsEl.innerHTML =
       lastPlaceResults
-        .map(
-          (r, i) => `<button type="button" class="place-search-item" data-place-idx="${i}">
+        .map((r, i) => {
+          const g = groupOf(r.kind);
+          const hdr =
+            distinctGroups > 1 && g !== prevGroup
+              ? `<div class="search-group-hdr">${g}</div>`
+              : "";
+          prevGroup = g;
+          return `${hdr}<button type="button" class="place-search-item" data-place-idx="${i}">
           <strong>${escP(r.label)}</strong>
           <span class="mono">${escP(r.subtitle)}</span>
-        </button>`
-        )
+        </button>`;
+        })
         .join("") + loadingHint;
     placeSearchResultsEl.style.display = "block";
     placeSearchResultsEl.querySelectorAll<HTMLButtonElement>("button[data-place-idx]").forEach((btn) => {
@@ -3178,6 +3625,9 @@ async function bootstrap(): Promise<void> {
     const t = ev.target as HTMLElement | null;
     if (placeSearchResultsEl && !t?.closest(".place-search-wrap")) {
       placeSearchResultsEl.style.display = "none";
+    }
+    if (mapContextMenuEl && mapContextMenuEl.style.display !== "none" && !t?.closest("#map-context-menu")) {
+      mapContextMenuEl.style.display = "none";
     }
   });
 
@@ -3728,15 +4178,19 @@ async function bootstrap(): Promise<void> {
         const rec = await tierCPacks.subscribeFreenetPack(target.packContractId);
         await persistWorkspace();
         const m = rec.manifest;
-        map.fitBounds(
-          [
-            { lat: m.minLat, lon: m.minLon },
-            { lat: m.maxLat, lon: m.maxLon },
-          ],
-          { lat: (m.minLat + m.maxLat) / 2, lon: (m.minLon + m.maxLon) / 2 },
-          target.zoom ?? 13.2
-        );
-        bootViewportInitialized = true;
+        // Only hijack the viewport if this is a standalone `#pack=` link;
+        // for unified `#l=...&pack=...` links, let the shared layer/point focus win!
+        if (!target.layerId && !target.cid) {
+          map.fitBounds(
+            [
+              { lat: m.minLat, lon: m.minLon },
+              { lat: m.maxLat, lon: m.maxLon },
+            ],
+            { lat: (m.minLat + m.maxLat) / 2, lon: (m.minLon + m.maxLon) / 2 },
+            target.zoom ?? 13.2
+          );
+          bootViewportInitialized = true;
+        }
         const msg = `Subscribed to shared City Street Pack "${m.name}" (${m.tiles.length} tile(s) on Freenet).`;
         vitalityStatus.textContent = msg;
         freenetSyncStatus.textContent = msg;
@@ -6139,6 +6593,10 @@ async function bootstrap(): Promise<void> {
                 if (mf.layerMeta.description) {
                   targetLayer.description = mf.layerMeta.description;
                 }
+                if (mf.layerMeta.packCid) {
+                  targetLayer.recommendedTierCPackCid = mf.layerMeta.packCid;
+                  targetLayer.recommendedTierCPackName = mf.layerMeta.packName;
+                }
               }
             } catch {
               // owner may not have published LAYER_META ModFilter yet
@@ -6816,9 +7274,15 @@ async function bootstrap(): Promise<void> {
       let metaNote = "";
       try {
         freenetSyncStatus.textContent = "Publishing signed layer title & description to Owner ModFilterContract…";
+        const bundled = resolveBundledPackForShare(layer, layer.center);
+        if (bundled) {
+          layer.recommendedTierCPackCid = bundled.cid;
+          layer.recommendedTierCPackName = bundled.name;
+        }
         const metaPayload = JSON.stringify({
           n: layer.name.slice(0, 100),
           d: (layer.description || "").slice(0, 220),
+          ...(bundled ? { p: bundled.cid, pn: bundled.name.slice(0, 48) } : {}),
         });
         const mf = await freenetWs.publishModNoteOverlay(
           layer,

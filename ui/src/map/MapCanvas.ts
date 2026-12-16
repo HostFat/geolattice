@@ -10,6 +10,7 @@
  */
 
 import { RoundedGpsReading } from "../geo/gps";
+import { formatArea, formatDistance, haversineMeters, polygonAreaSqMeters } from "../geo/measure";
 import { CrossLayerMatch } from "../geo/spatialJoin";
 import { aggregateForZoom, CLUSTER_ZOOM_THRESHOLD, MapRenderItem } from "./aggregation";
 import { BasemapTileManager } from "./basemapTileLoader";
@@ -51,6 +52,7 @@ export interface MapCallbacks {
   onSelectOverlayPoint?: (layerId: string, pt: CivicPoint) => void;
   onViewportChange: (vp: MapViewport, renderedCount: number, clusterCount: number) => void;
   onMapClickCoord: (coord: Coord) => void;
+  onMapContextMenu?: (coord: Coord, clientX: number, clientY: number) => void;
   onSelectLayerHub?: (cluster: LayerHubCluster) => void;
 }
 
@@ -146,6 +148,7 @@ export class OfflineVectorMap {
     matches: CrossLayerMatch[];
   } | null = null;
   private extraLayerOverlays: ExtraLayerOverlay[] = [];
+  private measurePoints: Coord[] = [];
 
   private dragging = false;
   private dragMoved = false;
@@ -155,6 +158,8 @@ export class OfflineVectorMap {
   private touchStartX = 0;
   private touchStartY = 0;
   private touchMoved = false;
+  private longPressTimer: number | null = null;
+  private longPressFired = false;
   private pendingWheelDelta = 0;
   private pendingWheelX = 0;
   private pendingWheelY = 0;
@@ -219,6 +224,15 @@ export class OfflineVectorMap {
 
   setExtraLayerOverlays(overlays: ExtraLayerOverlay[]): void {
     this.extraLayerOverlays = overlays;
+    this.render();
+  }
+
+  getCanvas(): HTMLCanvasElement {
+    return this.canvas;
+  }
+
+  setMeasurePoints(points: Coord[]): void {
+    this.measurePoints = points.slice();
     this.render();
   }
 
@@ -1297,6 +1311,25 @@ export class OfflineVectorMap {
         }
       }
 
+      // Community Trust Rings (verified emerald halo vs disputed amber dashed ring)
+      const disputes = pt.disputes ?? 0;
+      const verified = (pt.countersigns ?? 0) + (pt.stillValidCount ?? 0);
+      if (disputes > 0) {
+        ctx.strokeStyle = "#f59e0b";
+        ctx.lineWidth = 2;
+        ctx.setLineDash([3, 2]);
+        ctx.beginPath();
+        ctx.arc(mx, my, isSelected ? 13 : 10, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else if (verified > 0) {
+        ctx.strokeStyle = "#10b981";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(mx, my, isSelected ? 13 : 9.8, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
       if (isSelected) {
         ctx.strokeStyle = "#f8fafc";
         ctx.lineWidth = 2.5;
@@ -1311,6 +1344,17 @@ export class OfflineVectorMap {
       ctx.arc(mx, my, isSelected ? 7.5 : 6, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+
+      // Micro media evidence indicator (bottom-right sky-blue dot when photo/doc attached)
+      if (pt.media.length > 0) {
+        ctx.fillStyle = "#38bdf8";
+        ctx.strokeStyle = "#0b1526";
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(mx + 6.5, my + 6.2, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
 
       // Corner update-count badge BEFORE click when feature has revisions or DAG follow-ups
       const revCount = pt.revisions?.length ?? 0;
@@ -1483,6 +1527,11 @@ export class OfflineVectorMap {
     // 6b. Interactive Draft Geometry preview (Point crosshair / LineString / Polygon)
     if (this.draftGeometry) {
       this.drawDraftGeometry(w, h, this.draftGeometry);
+    }
+
+    // 6b-bis. Interactive Multi-Point Measure Ruler overlay (distance + polygon area)
+    if (this.measurePoints.length > 0) {
+      this.drawMeasureOverlay(w, h);
     }
 
     // 6c. Spatial Layer Hub Pins / footprints (auto at zoom <= 7 or when toggled ON; hidden while drawing Line/Polygon)
@@ -1670,6 +1719,89 @@ export class OfflineVectorMap {
         ctx.stroke();
       });
     }
+    ctx.restore();
+  }
+
+  private drawMeasureOverlay(w: number, h: number): void {
+    const pts = this.measurePoints;
+    if (pts.length === 0) return;
+    const ctx = this.ctx;
+    const proj = pts.map((p) => this.project(p.lon, p.lat, w, h));
+    ctx.save();
+
+    if (proj.length >= 3) {
+      ctx.beginPath();
+      proj.forEach(([x, y], i) => {
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.closePath();
+      ctx.fillStyle = "rgba(34, 211, 238, 0.16)";
+      ctx.fill();
+    }
+
+    if (proj.length >= 2) {
+      ctx.strokeStyle = "#22d3ee";
+      ctx.lineWidth = 2.6;
+      ctx.setLineDash([7, 4]);
+      ctx.beginPath();
+      proj.forEach(([x, y], i) => {
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Per-segment distance pills when segment is wide enough on screen
+      ctx.font = "600 11px ui-monospace, SFMono-Regular, monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      for (let i = 1; i < proj.length; i++) {
+        const [x1, y1] = proj[i - 1];
+        const [x2, y2] = proj[i];
+        if (Math.hypot(x2 - x1, y2 - y1) < 54) continue;
+        const label = formatDistance(haversineMeters(pts[i - 1], pts[i]));
+        const midX = (x1 + x2) / 2;
+        const midY = (y1 + y2) / 2;
+        const tw = ctx.measureText(label).width + 10;
+        ctx.fillStyle = "rgba(8, 18, 36, 0.88)";
+        ctx.strokeStyle = "rgba(34, 211, 238, 0.7)";
+        ctx.lineWidth = 1;
+        ctx.fillRect(midX - tw / 2, midY - 9, tw, 18);
+        ctx.strokeRect(midX - tw / 2, midY - 9, tw, 18);
+        ctx.fillStyle = "#cffafe";
+        ctx.fillText(label, midX, midY + 0.5);
+      }
+    }
+
+    // Polygon area pill at centroid when >= 3 points
+    if (proj.length >= 3) {
+      const cx = proj.reduce((s, [x]) => s + x, 0) / proj.length;
+      const cy = proj.reduce((s, [, y]) => s + y, 0) / proj.length;
+      const areaLabel = `Area ${formatArea(polygonAreaSqMeters(pts))}`;
+      ctx.font = "700 11px ui-monospace, SFMono-Regular, monospace";
+      const tw = ctx.measureText(areaLabel).width + 12;
+      ctx.fillStyle = "rgba(8, 18, 36, 0.9)";
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.85)";
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(cx - tw / 2, cy - 10, tw, 20);
+      ctx.strokeRect(cx - tw / 2, cy - 10, tw, 20);
+      ctx.fillStyle = "#7dd3fc";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(areaLabel, cx, cy + 0.5);
+    }
+
+    proj.forEach(([x, y], idx) => {
+      ctx.fillStyle = idx === 0 ? "#34d399" : "#22d3ee";
+      ctx.strokeStyle = "#081224";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(x, y, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    });
+
     ctx.restore();
   }
 
@@ -1932,9 +2064,29 @@ export class OfflineVectorMap {
       this.callbacks.onMapClickCoord(coord);
     });
 
+    // Desktop right-click context menu
+    this.canvas.addEventListener("contextmenu", (e) => {
+      if (!this.callbacks.onMapContextMenu) return;
+      e.preventDefault();
+      const rect = this.canvas.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const coord = this.unproject(x, y, rect.width, rect.height);
+      this.callbacks.onMapContextMenu(coord, e.clientX, e.clientY);
+    });
+
+    const clearLongPress = () => {
+      if (this.longPressTimer !== null) {
+        window.clearTimeout(this.longPressTimer);
+        this.longPressTimer = null;
+      }
+    };
+
     this.canvas.addEventListener(
       "touchstart",
       (e) => {
+        clearLongPress();
+        this.longPressFired = false;
         if (e.touches.length === 1) {
           this.dragging = true;
           this.touchMoved = false;
@@ -1943,6 +2095,25 @@ export class OfflineVectorMap {
           this.lastMouseY = e.touches[0].clientY;
           this.touchStartX = this.lastMouseX;
           this.touchStartY = this.lastMouseY;
+          if (this.callbacks.onMapContextMenu) {
+            const startClientX = this.touchStartX;
+            const startClientY = this.touchStartY;
+            this.longPressTimer = window.setTimeout(() => {
+              this.longPressTimer = null;
+              if (!this.touchMoved && this.dragging) {
+                this.longPressFired = true;
+                this.dragging = false;
+                const rect = this.canvas.getBoundingClientRect();
+                const coord = this.unproject(
+                  startClientX - rect.left,
+                  startClientY - rect.top,
+                  rect.width,
+                  rect.height
+                );
+                this.callbacks.onMapContextMenu?.(coord, startClientX, startClientY);
+              }
+            }, 550);
+          }
         } else if (e.touches.length === 2) {
           this.dragging = false;
           this.touchMoved = true;
@@ -1963,8 +2134,9 @@ export class OfflineVectorMap {
           const t = e.touches[0];
           const dx = t.clientX - this.lastMouseX;
           const dy = t.clientY - this.lastMouseY;
-          if (Math.hypot(t.clientX - this.touchStartX, t.clientY - this.touchStartY) > 6) {
+          if (Math.hypot(t.clientX - this.touchStartX, t.clientY - this.touchStartY) > 8) {
             this.touchMoved = true;
+            clearLongPress();
           }
           this.lastMouseX = t.clientX;
           this.lastMouseY = t.clientY;
@@ -1974,6 +2146,7 @@ export class OfflineVectorMap {
           this.vp.centerLat = clampLat(worldYToLat(cy, this.vp.zoom));
           this.render();
         } else if (e.touches.length === 2) {
+          clearLongPress();
           e.preventDefault();
           const dist = Math.hypot(
             e.touches[0].clientX - e.touches[1].clientX,
@@ -1996,12 +2169,23 @@ export class OfflineVectorMap {
       { passive: false }
     );
 
+    this.canvas.addEventListener("touchcancel", () => {
+      clearLongPress();
+      this.dragging = false;
+      this.pinchDist = 0;
+    });
+
     this.canvas.addEventListener(
       "touchend",
       (e) => {
+        clearLongPress();
         if (e.touches.length === 0) {
           this.dragging = false;
           this.pinchDist = 0;
+          if (this.longPressFired) {
+            this.longPressFired = false;
+            return;
+          }
           if (!this.touchMoved && e.changedTouches.length === 1) {
             const t = e.changedTouches[0];
             const rect = this.canvas.getBoundingClientRect();

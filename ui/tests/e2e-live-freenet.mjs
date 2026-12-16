@@ -407,7 +407,7 @@ async function main() {
       .waitFor({ timeout: 45_000 });
     const lineInsp = await root.locator("#inspector").textContent();
     if (
-      !lineInsp?.includes("LineString (3 pts, directed →)") ||
+      !/LineString \(3 pts · [\d.,]+ (?:m|km), directed →\)/.test(lineInsp ?? "") ||
       !lineInsp?.includes("Cycleway / Route") ||
       !lineInsp?.includes("Documentary Record") ||
       !lineInsp?.includes("#bike-lane") ||
@@ -458,7 +458,10 @@ async function main() {
       .waitFor({ timeout: 45_000 });
     await root.locator("audio[data-live-media-audio]").waitFor({ timeout: 20_000 });
     const polyInsp = await root.locator("#inspector").textContent();
-    if (!polyInsp?.includes("Polygon (3 pts)") || !polyInsp?.includes("Hazard / Closure")) {
+    if (
+      !/Polygon \(3 pts · [\d.,]+ (?:m²|ha|km²) · perim [\d.,]+ (?:m|km)\)/.test(polyInsp ?? "") ||
+      !polyInsp?.includes("Hazard / Closure")
+    ) {
       throw new Error(`Unexpected Polygon Inspector content: ${polyInsp}`);
     }
     console.log(`[live-freenet-e2e] LIVE Polygon + Audio <audio controls> MediaChunk OK: ${await root.locator("#pow-status").textContent()}`);
@@ -668,10 +671,15 @@ async function main() {
 
     // Assert User B discovered User A's layer WITH its REAL HUMAN-READABLE TITLE (from LAYER_META in ModFilter)!
     console.log(`[live-freenet-e2e] User B discovered REAL human-readable title "${uniqueLayerName}" (auto-discovered Owner ModFilter LAYER_META)!`);
-    // Star/subscribe so it persists in User B's delegate across reload, then Open it!
+    // Star/subscribe so it persists in User B's delegate across reload, then Open it (or close if already Active)!
     await root.locator("#le-list .le-card button[data-le-sub]").first().click();
     await page.waitForTimeout(200);
-    await root.locator("#le-list .le-card button[data-le-open]").first().click();
+    const openBtn = root.locator("#le-list .le-card button[data-le-open]").first();
+    if ((await openBtn.count()) > 0 && (await openBtn.isVisible())) {
+      await openBtn.click();
+    } else {
+      await root.locator("#btn-le-close").click();
+    }
 
     // Wait for lazy sync -> User A's EXIF-stripped photo (`<img>`), 2026-11-20 date, live RedactPoint ([redacted]), AND live SignalContract PoW Report render automatically for User B!
     await root.locator("img[data-live-media-img]").waitFor({ timeout: 25_000 });
