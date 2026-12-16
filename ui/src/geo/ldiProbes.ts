@@ -14,6 +14,8 @@ export interface LdiProbe {
   tier: 0 | 1 | 2 | 3;
   lat: number;
   lon: number;
+  /** True for secondary viewport-sweep cells (use shorter timeout so empty cells never stall UI). */
+  isSweep?: boolean;
 }
 
 export interface ViewportBounds {
@@ -68,7 +70,12 @@ function sampleGridCells(
     const lat = rows === 1 ? (minLat + maxLat) / 2 : minLat + ((r + 0.5) / rows) * spanLat;
     for (let c = 0; c < cols && added < maxCells; c++) {
       const lon = cols === 1 ? (minLon + maxLon) / 2 : minLon + ((c + 0.5) / cols) * spanLon;
-      const probe: LdiProbe = { tier, lat: Number(lat.toFixed(4)), lon: Number(lon.toFixed(4)) };
+      const probe: LdiProbe = {
+        tier,
+        lat: Number(lat.toFixed(4)),
+        lon: Number(lon.toFixed(4)),
+        isSweep: true,
+      };
       const key = probeDedupKey(probe);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -94,31 +101,30 @@ export function buildViewportLdiProbes(opts: {
     out.push(p);
   };
 
-  // Always check active layer center + viewport center + Global tier
-  pushUnique({ tier: 3, lat: opts.activeCenter.lat, lon: opts.activeCenter.lon });
+  // Always check viewport center + Global tier first
   pushUnique({ tier: 3, lat: opts.viewportCenter.lat, lon: opts.viewportCenter.lon });
   pushUnique({ tier: 2, lat: opts.viewportCenter.lat, lon: opts.viewportCenter.lon });
-  pushUnique({ tier: 2, lat: opts.activeCenter.lat, lon: opts.activeCenter.lon });
   pushUnique({ tier: 1, lat: opts.viewportCenter.lat, lon: opts.viewportCenter.lon });
-  pushUnique({ tier: 1, lat: opts.activeCenter.lat, lon: opts.activeCenter.lon });
   pushUnique({ tier: 0, lat: 0, lon: 0 });
 
   if (!opts.explicitAreaSearch) {
+    // On background boot also check the active layer's home cell
+    pushUnique({ tier: 3, lat: opts.activeCenter.lat, lon: opts.activeCenter.lon });
+    pushUnique({ tier: 2, lat: opts.activeCenter.lat, lon: opts.activeCenter.lon });
     return out;
   }
 
-  // Explicit "Search this area" / "Discover Here (LDI)": sweep distinct cells across the visible viewport!
+  // Explicit "Search this area" / "Discover Here (LDI)": sweep distinct cells across the visible viewport
+  // with bounded probe counts so serialized Freenet GETs always complete briskly!
   if (opts.zoom <= 6.5) {
-    // Continental / world zoom: sweep up to 9 distinct Res0 (~1,100 km) cells across the visible screen
-    sampleGridCells(1, opts.bounds, 9, out, seen);
+    // Continental / world zoom: sweep up to 6 distinct Res0 (~1,100 km) cells across the visible screen
+    sampleGridCells(1, opts.bounds, 6, out, seen);
   } else if (opts.zoom <= 10.5) {
-    // Country / regional zoom: sweep Res1 (~220 km) + surrounding Res0 (~1,100 km)
-    sampleGridCells(2, opts.bounds, 9, out, seen);
-    sampleGridCells(1, opts.bounds, 4, out, seen);
-  } else {
-    // Metro / neighborhood zoom: sweep nearby Res2 (~55 km) + Res1 (~220 km)
-    sampleGridCells(3, opts.bounds, 6, out, seen);
+    // Country / regional zoom: sweep up to 4 distinct Res1 (~220 km) cells across the visible screen
     sampleGridCells(2, opts.bounds, 4, out, seen);
+  } else {
+    // City / neighborhood zoom: at most 2 extra adjacent Res2 (~55 km) cells if viewport crosses cell boundary
+    sampleGridCells(3, opts.bounds, 2, out, seen);
   }
 
   return out;

@@ -45,6 +45,10 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
           <button type="button" id="btn-search-this-area" class="search-area-btn" style="display:none;" title="Query Freenet LDI layers in this map area">
             🔍 Search this area
           </button>
+          <div id="local-draft-banner" class="local-draft-banner" style="display:none;" role="status">
+            <span id="local-draft-banner-text">⚠ Local draft — not on Freenet (may be lost)</span>
+            <button type="button" id="btn-local-draft-publish" class="local-draft-pub-btn" title="Publish this local layer and all its pins to Freenet P2P">Publish</button>
+          </div>
           <div id="measure-bar" class="measure-bar" style="display:none;">
             <span id="measure-readout" class="mono">📏 Tap points on map to measure</span>
             <button type="button" id="btn-measure-undo" title="Undo last ruler vertex">Undo</button>
@@ -93,11 +97,16 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <select id="qp-target-select" style="flex:1;font-size:11.5px;" title="Choose which map layer receives this pin"></select>
           </div>
           <div id="qp-new-layer-fields" class="qp-new-layer-box" style="display:none;">
-            <div class="mono" style="font-size:10.5px;color:#bae6fd;margin-bottom:4px;">New public Freenet layer details:</div>
+            <div class="mono" style="font-size:10.5px;color:#bae6fd;margin-bottom:4px;">New layer visibility &amp; name:</div>
+            <div class="mode-toggle-bar" id="qp-publish-mode-bar" role="radiogroup" aria-label="Publish mode">
+              <button type="button" data-qp-mode="public" class="active">🌐 Public on Freenet</button>
+              <button type="button" data-qp-mode="local">📝 Local Draft only</button>
+            </div>
+            <div id="qp-mode-explain" class="mono" style="font-size:10.5px;margin:4px 0 6px;color:#cbd5e1;"></div>
             <div class="row" style="margin-bottom:5px;">
               <input type="text" id="qp-new-layer-name" placeholder="Map / Layer name (e.g. Paris — Field Notes)" style="flex:1;font-size:12px;" />
             </div>
-            <div class="row" style="margin-bottom:0;">
+            <div class="row" style="margin-bottom:0;" id="qp-new-layer-tier-row">
               <select id="qp-new-layer-tier" style="flex:1;font-size:11px;" title="Discovery scope on Freenet">
                 <option value="3">📍 City / Neighborhood (Res2 · ~55 km · instant)</option>
                 <option value="2" selected>🏙 Metro / Region (Res1 · ~220 km · ~1s PoW)</option>
@@ -295,6 +304,13 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
           </div>
           <div class="row">
             <input type="text" id="nl-desc" placeholder="Short description (optional)" />
+          </div>
+          <div class="mode-toggle-bar" id="nl-publish-mode-bar" role="radiogroup" aria-label="Layer publish mode" style="margin:6px 0 4px;">
+            <button type="button" data-nl-mode="public" class="active">🌐 Public on Freenet</button>
+            <button type="button" data-nl-mode="local">📝 Local Draft only</button>
+          </div>
+          <div id="nl-mode-explain" class="mono" style="font-size:10.5px;color:#bae6fd;margin-bottom:6px;">
+            Publishes immediately to Freenet P2P (shareable &amp; censorship-resistant).
           </div>
           <div class="mono" style="font-size:10.5px;color:var(--muted);margin:4px 0 3px;">Map profile &amp; geographic scope (auto-filled from viewport)</div>
           <div class="row">

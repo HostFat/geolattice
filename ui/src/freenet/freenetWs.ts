@@ -3317,7 +3317,7 @@ export class FreenetWsClient {
     centerLat: number,
     centerLon: number,
     cellOverride?: string,
-    opts?: { forceRefresh?: boolean }
+    opts?: { forceRefresh?: boolean; timeoutMs?: number }
   ): Promise<{
     ldiContractId: string;
     ldiKeyHex: string;
@@ -3347,7 +3347,7 @@ export class FreenetWsClient {
         req.frame_hex,
         (m) => m.kind === "get_response" && m.contract_id === derived.contract_id,
         `get:ldi:${derived.contract_id.slice(0, 8)}`,
-        3_500
+        opts?.timeoutMs ?? 3_500
       );
       this.clearNotFound(negKey);
       this.trackContractSubscription(derived.contract_id);

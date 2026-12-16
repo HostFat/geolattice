@@ -153,6 +153,10 @@ describe("Build #73 — Blocco 1 (Measure, Unified Layer+Pack Share, Layer Searc
     expect(html).toContain('id="map-action-toast-wrap"');
     expect(html).toContain('id="qp-target-select"');
     expect(html).toContain('id="qp-new-layer-name"');
+    expect(html).toContain('id="qp-publish-mode-bar"');
+    expect(html).toContain('id="nl-publish-mode-bar"');
+    expect(html).toContain('id="local-draft-banner"');
+    expect(html).toContain('id="btn-local-draft-publish"');
     expect(html).toContain('id="composer-target-banner"');
     expect(html).toContain("Quick Map Actions:");
     expect(html).toContain("press &amp; hold (mobile) or right-click (desktop)");
@@ -177,7 +181,7 @@ describe("Build #73 — Blocco 1 (Measure, Unified Layer+Pack Share, Layer Searc
       explicitAreaSearch: true,
     });
     const res0Probes = europeSearchProbes.filter((p) => p.tier === 1);
-    expect(res0Probes.length).toBeGreaterThanOrEqual(6);
+    expect(res0Probes.length).toBeGreaterThanOrEqual(5);
     expect(europeSearchProbes.some((p) => p.tier === 0)).toBe(true);
 
     const regionalProbes = buildViewportLdiProbes({
@@ -188,6 +192,6 @@ describe("Build #73 — Blocco 1 (Measure, Unified Layer+Pack Share, Layer Searc
       explicitAreaSearch: true,
     });
     const res1Probes = regionalProbes.filter((p) => p.tier === 2);
-    expect(res1Probes.length).toBeGreaterThanOrEqual(4);
+    expect(res1Probes.length).toBeGreaterThanOrEqual(3);
   });
 });

@@ -350,13 +350,29 @@ export function createLayerExplorer(opts: {
         : "Show empty: ALL";
     }
 
-    // Update topbar picker button label & nearby badge
+    // Update topbar picker button label, status icon & nearby badge
+    const btnPin = btnOpen.querySelector(".layer-picker-pin") as HTMLElement | null;
     if (activeLayer && !hiddenSet.has(activeLayer.layerId)) {
       const star = isLayerFavorite(activeLayer) ? "★ " : "";
       const tag = activeLayer.weightClass === "Heavy" ? " [H]" : "";
+      const isLive = Boolean(activeLayer.freenetLayerContractId);
+      const isSample = opts.defaultDemoIds.has(activeLayer.layerId) && !isLive;
+      if (btnPin) {
+        btnPin.textContent = isLive ? "🟢" : isSample ? "🧪" : "⚠";
+        btnPin.title = isLive
+          ? "LIVE public layer on Freenet P2P"
+          : isSample
+            ? "Built-in Sample layer (local only)"
+            : "Local Draft — NOT published on Freenet yet (may be lost)";
+      }
       btnLabel.textContent = `${star}${activeLayer.name}${tag}`;
-      btnOpen.title = `${activeLayer.name} (${activeLayer.weightClass}) — Click to browse or switch layers`;
+      const statusText = isLive ? "LIVE on Freenet" : isSample ? "Built-in Sample (local)" : "Local Draft — NOT on Freenet";
+      btnOpen.title = `${activeLayer.name} (${activeLayer.weightClass} · ${statusText}) — Click to browse or switch layers`;
     } else {
+      if (btnPin) {
+        btnPin.textContent = "📍";
+        btnPin.title = "";
+      }
       btnLabel.textContent =
         hiddenSet.size > 0
           ? `All layers hidden (${hiddenSet.size}) — Explore`

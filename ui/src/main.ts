@@ -992,11 +992,50 @@ async function bootstrap(): Promise<void> {
   nlArea.addEventListener("input", updateNewLayerTargetPreview);
   nlTier.addEventListener("change", updateNewLayerTargetPreview);
 
+  const nlPublishModeBar = document.getElementById("nl-publish-mode-bar") as HTMLElement | null;
+  const nlModeExplainEl = document.getElementById("nl-mode-explain") as HTMLElement | null;
+  const btnNewLayerCreateEl = document.getElementById("btn-new-layer-create") as HTMLButtonElement | null;
+  let nlPublishMode: "public" | "local" = "public";
+
+  function syncNewLayerPublishModeUi(): void {
+    const isNodeLive = Boolean(freenetWs?.delegateReady);
+    nlPublishModeBar?.querySelectorAll<HTMLButtonElement>("button[data-nl-mode]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.nlMode === nlPublishMode);
+    });
+    if (nlModeExplainEl) {
+      if (nlPublishMode === "public") {
+        nlModeExplainEl.style.color = isNodeLive ? "#bae6fd" : "#fde68a";
+        nlModeExplainEl.textContent = isNodeLive
+          ? "Publishes immediately to Freenet P2P (shareable & censorship-resistant)."
+          : "Offline preview: will be created as a local draft until you connect to a Freenet node.";
+      } else {
+        nlModeExplainEl.style.color = "#fde68a";
+        nlModeExplainEl.textContent =
+          "⚠ Saved ONLY on this device — invisible on Freenet and may be lost if data is cleared, until you click Publish.";
+      }
+    }
+    if (btnNewLayerCreateEl) {
+      btnNewLayerCreateEl.textContent =
+        nlPublishMode === "public" && isNodeLive
+          ? "Create & Publish to Freenet"
+          : "Create Local Draft (Not Published)";
+    }
+  }
+
+  nlPublishModeBar?.querySelectorAll<HTMLButtonElement>("button[data-nl-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      nlPublishMode = btn.dataset.nlMode === "local" ? "local" : "public";
+      syncNewLayerPublishModeUi();
+    });
+  });
+
   document.getElementById("btn-new-layer-open")?.addEventListener("click", () => {
     const vp = map.getViewport();
     nlLat.value = vp.centerLat.toFixed(4);
     nlLon.value = vp.centerLon.toFixed(4);
     nlCenterPreview.textContent = `(viewport)`;
+    nlPublishMode = freenetWs?.delegateReady ? "public" : "local";
+    syncNewLayerPublishModeUi();
     updateNewLayerTargetPreview();
     updatePersistenceNotice();
     newLayerModal.style.display = "flex";
@@ -1053,6 +1092,8 @@ async function bootstrap(): Promise<void> {
       lat: Number.isFinite(parsedLat) && parsedLat >= -90 && parsedLat <= 90 ? parsedLat : vp.centerLat,
       lon: Number.isFinite(parsedLon) && parsedLon >= -180 && parsedLon <= 180 ? parsedLon : vp.centerLon,
     };
+    const wantPublic = nlPublishMode === "public" && Boolean(freenetWs?.delegateReady);
+    if (btnNewLayerCreateEl) btnNewLayerCreateEl.disabled = true;
     nlStatus.textContent = "Solving BLAKE3 genesis PoW…";
     try {
       const nlTopicEl = document.getElementById("nl-topic") as HTMLSelectElement | null;
@@ -1065,7 +1106,7 @@ async function bootstrap(): Promise<void> {
           ldiTier: Number(nlTier.value) as 0 | 1 | 2 | 3,
           areaKm2: Number(nlArea.value) || 25,
           center: layerCenter,
-          nowTs: cutoffTs,
+          nowTs: wantPublic ? liveNowTs() : cutoffTs,
         },
         wasm,
         (checked) => {
@@ -1080,12 +1121,31 @@ async function bootstrap(): Promise<void> {
       centerOnActiveLayer();
       if (res.layer.center) setDraftCoord(res.layer.center);
       refreshLayerView();
+      if (wantPublic) {
+        nlStatus.textContent = "Publishing new layer LIVE to Freenet P2P…";
+        const ok = await publishLayerToFreenetNow(res.layer, (msg) => {
+          nlStatus.textContent = msg;
+        });
+        if (!ok) {
+          nlStatus.textContent = `Created locally, but Freenet publish failed: ${freenetSyncStatus.textContent}`;
+          return;
+        }
+      } else {
+        showMapActionToast({
+          live: false,
+          text: `⚠ Created local draft "${res.layer.name}" — NOT on Freenet yet (may be lost until published)`,
+        });
+      }
       nlName.value = "";
       nlDesc.value = "";
-      nlStatus.textContent = `Layer created (${res.layer.layerId.slice(0, 12)}…) in ${res.elapsedMs} ms · network target ${res.frozenNetworkTargetBits.toFixed(2)} bits`;
+      nlStatus.textContent = wantPublic
+        ? `Layer published LIVE (${res.layer.layerId.slice(0, 12)}…) · network target ${res.frozenNetworkTargetBits.toFixed(2)} bits`
+        : `Local draft created (${res.layer.layerId.slice(0, 12)}…) in ${res.elapsedMs} ms · NOT published on Freenet yet`;
       newLayerModal.style.display = "none";
     } catch (err) {
       nlStatus.textContent = `Error: ${(err as Error).message}`;
+    } finally {
+      if (btnNewLayerCreateEl) btnNewLayerCreateEl.disabled = false;
     }
   });
 
@@ -3259,13 +3319,53 @@ async function bootstrap(): Promise<void> {
   const mapActionToastTextEl = document.getElementById("map-action-toast-text") as HTMLElement | null;
   const btnMapToastShare = document.getElementById("btn-map-toast-share") as HTMLButtonElement | null;
   const btnMapToastClose = document.getElementById("btn-map-toast-close") as HTMLButtonElement | null;
+  const localDraftBannerEl = document.getElementById("local-draft-banner") as HTMLElement | null;
+  const localDraftBannerTextEl = document.getElementById("local-draft-banner-text") as HTMLElement | null;
+  const btnLocalDraftPublish = document.getElementById("btn-local-draft-publish") as HTMLButtonElement | null;
   const composerTargetBannerEl = document.getElementById("composer-target-banner") as HTMLElement | null;
   let mapContextHintAutoTimer: number | null = null;
   let mapContextHintShownThisBoot = false;
   let mapActionToastTimer: number | null = null;
   let mapActionToastShareCtx: { layerId: string; pointId: string } | null = null;
 
+  function countUnsyncedLocalPins(layer: CivicLayer): number {
+    return layer.points.filter(
+      (p) => !p.freenetBucketContractId && !p.freenetPointHeavyContractId && !p.tags.includes("freenet-p2p")
+    ).length;
+  }
+
   function renderComposerTargetBanner(layer: CivicLayer | undefined): void {
+    if (localDraftBannerEl && localDraftBannerTextEl) {
+      if (!layer || layer.freenetLayerContractId) {
+        localDraftBannerEl.style.display = "none";
+      } else {
+        const isSample = DEFAULT_DEMO_LAYER_IDS.has(layer.layerId);
+        const userLocalPins = layer.points.filter((p) => p.authorLabel === "local-preview").length;
+        if (!isSample) {
+          const cnt = countUnsyncedLocalPins(layer);
+          localDraftBannerTextEl.textContent =
+            cnt > 0
+              ? `⚠ Local draft (${cnt} pin${cnt === 1 ? "" : "s"}) — not on Freenet (may be lost)`
+              : "⚠ Local draft — not on Freenet (may be lost)";
+          localDraftBannerEl.style.display = "inline-flex";
+          if (btnLocalDraftPublish) {
+            btnLocalDraftPublish.style.display = freenetWs?.delegateReady ? "inline-flex" : "none";
+            btnLocalDraftPublish.disabled = false;
+            btnLocalDraftPublish.textContent = cnt > 0 ? `Publish (+${cnt})` : "Publish";
+          }
+        } else if (userLocalPins > 0) {
+          localDraftBannerTextEl.textContent = `⚠ ${userLocalPins} local pin${userLocalPins === 1 ? "" : "s"} on Sample — not on Freenet`;
+          localDraftBannerEl.style.display = "inline-flex";
+          if (btnLocalDraftPublish) {
+            btnLocalDraftPublish.style.display = freenetWs?.delegateReady ? "inline-flex" : "none";
+            btnLocalDraftPublish.disabled = false;
+            btnLocalDraftPublish.textContent = "Publish copy";
+          }
+        } else {
+          localDraftBannerEl.style.display = "none";
+        }
+      }
+    }
     if (!composerTargetBannerEl) return;
     if (!layer) {
       composerTargetBannerEl.className = "composer-target-banner local";
@@ -3281,12 +3381,29 @@ async function bootstrap(): Promise<void> {
       composerTargetBannerEl.textContent = `⚠ Sample layer ("${layer.name}") — pins save locally only. Create (+ New) & Publish Layer to go live on Freenet.`;
     } else if (!layer.freenetLayerContractId) {
       composerTargetBannerEl.className = "composer-target-banner local";
-      composerTargetBannerEl.textContent = `⚠ Local draft ("${layer.name}") — click Publish Layer below to make it public on Freenet.`;
+      composerTargetBannerEl.textContent = `⚠ Local draft ("${layer.name}") — not on Freenet (may be lost). Click Publish to upload layer & pins.`;
     } else {
       composerTargetBannerEl.className = "composer-target-banner local";
       composerTargetBannerEl.textContent = `⚠ Offline preview ("${layer.name}") — connect to a Freenet node to publish live.`;
     }
   }
+
+  btnLocalDraftPublish?.addEventListener("click", async () => {
+    const layer = layers[activeLayerIdx];
+    if (!layer || !freenetWs?.delegateReady) return;
+    btnLocalDraftPublish.disabled = true;
+    const origText = btnLocalDraftPublish.textContent;
+    btnLocalDraftPublish.textContent = "Publishing…";
+    try {
+      await publishLayerToFreenetNow(layer, (msg) => {
+        if (localDraftBannerTextEl) localDraftBannerTextEl.textContent = `⏳ ${msg.slice(0, 62)}`;
+      });
+    } finally {
+      btnLocalDraftPublish.disabled = false;
+      btnLocalDraftPublish.textContent = origText || "Publish";
+      refreshLayerView();
+    }
+  });
 
   function showMapActionToast(opts: {
     live: boolean;
@@ -3360,9 +3477,12 @@ async function bootstrap(): Promise<void> {
   const qpLayerBadgeEl = document.getElementById("qp-layer-badge") as HTMLElement | null;
   const qpTargetSelectEl = document.getElementById("qp-target-select") as HTMLSelectElement | null;
   const qpNewLayerFieldsEl = document.getElementById("qp-new-layer-fields") as HTMLElement | null;
+  const qpPublishModeBar = document.getElementById("qp-publish-mode-bar") as HTMLElement | null;
+  const qpModeExplainEl = document.getElementById("qp-mode-explain") as HTMLElement | null;
   const qpNewLayerNameEl = document.getElementById("qp-new-layer-name") as HTMLInputElement | null;
   const qpNewLayerTierEl = document.getElementById("qp-new-layer-tier") as HTMLSelectElement | null;
   const btnQpPublishEl = document.getElementById("btn-qp-publish") as HTMLButtonElement | null;
+  let qpNewLayerMode: "public" | "local" = "public";
   const qpVocabEl = document.getElementById("qp-vocab") as HTMLSelectElement | null;
   const qpBodyEl = document.getElementById("qp-body") as HTMLTextAreaElement | null;
   const qpFileEl = document.getElementById("qp-file") as HTMLInputElement | null;
@@ -3456,20 +3576,37 @@ async function bootstrap(): Promise<void> {
     const isNodeLive = Boolean(freenetWs?.delegateReady);
 
     if (qpNewLayerFieldsEl) qpNewLayerFieldsEl.style.display = isNew ? "block" : "none";
+    qpPublishModeBar?.querySelectorAll<HTMLButtonElement>("button[data-qp-mode]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.qpMode === qpNewLayerMode);
+    });
+    if (qpModeExplainEl) {
+      if (qpNewLayerMode === "public") {
+        qpModeExplainEl.style.color = isNodeLive ? "#bae6fd" : "#fde68a";
+        qpModeExplainEl.textContent = isNodeLive
+          ? "Published immediately on Freenet P2P (shareable & censorship-resistant)."
+          : "Offline preview: saved locally until you connect to a Freenet node.";
+      } else {
+        qpModeExplainEl.style.color = "#fde68a";
+        qpModeExplainEl.textContent =
+          "⚠ Saved ONLY on this device — invisible on Freenet and may be lost if data is cleared, until you click Publish.";
+      }
+    }
     if (qpLayerBadgeEl) {
       if (isNew) {
-        qpLayerBadgeEl.className = isNodeLive ? "denylist-box note" : "denylist-box soft";
-        qpLayerBadgeEl.textContent = isNodeLive
-          ? "✨ Creates a new public layer on Freenet and publishes this pin inside it (1 tap)."
-          : "⚠ Offline preview: creates a local layer (publish it once connected to a Freenet node).";
+        const willGoLive = qpNewLayerMode === "public" && isNodeLive;
+        qpLayerBadgeEl.className = willGoLive ? "denylist-box note" : "denylist-box soft";
+        qpLayerBadgeEl.textContent = willGoLive
+          ? "🌐 Creates a new PUBLIC layer on Freenet and publishes this pin LIVE (1 tap)."
+          : "⚠ Creates a NEW LOCAL DRAFT layer on this device only — NOT on Freenet (may be lost until published).";
       } else if (isPublishActive) {
         const cur = layers[activeLayerIdx];
+        const cnt = cur ? countUnsyncedLocalPins(cur) : 0;
         qpLayerBadgeEl.className = "denylist-box note";
-        qpLayerBadgeEl.textContent = `🚀 Will publish "${cur?.name ?? "draft"}" to Freenet first, then publish this pin LIVE.`;
+        qpLayerBadgeEl.textContent = `🚀 Publishes "${cur?.name ?? "draft"}"${cnt > 0 ? ` (+${cnt} existing local pin${cnt === 1 ? "" : "s"})` : ""} to Freenet, then publishes this pin LIVE.`;
       } else if (isLocalDraft) {
         const cur = layers[activeLayerIdx];
         qpLayerBadgeEl.className = "denylist-box soft";
-        qpLayerBadgeEl.textContent = `⚠ Local only: saved inside "${cur?.name ?? "sample"}" on this device — NOT visible on Freenet yet.`;
+        qpLayerBadgeEl.textContent = `⚠ Local only: saved inside "${cur?.name ?? "draft"}" on this device — NOT visible on Freenet (may be lost until published).`;
       } else {
         const picked = layers.find((l) => l.layerId === val);
         qpLayerBadgeEl.className = isNodeLive ? "denylist-box note" : "denylist-box soft";
@@ -3480,16 +3617,30 @@ async function bootstrap(): Promise<void> {
     }
     if (btnQpPublishEl) {
       if (isNew) {
-        btnQpPublishEl.textContent = isNodeLive ? "Create Layer & Publish Pin" : "Create Local Layer & Save";
+        btnQpPublishEl.textContent =
+          qpNewLayerMode === "public" && isNodeLive
+            ? "Create & Publish to Freenet"
+            : "Create Local Draft (Not Published)";
+        btnQpPublishEl.className = qpNewLayerMode === "public" && isNodeLive ? "primary" : "";
       } else if (isPublishActive) {
         btnQpPublishEl.textContent = "Publish Layer & Pin to Freenet";
+        btnQpPublishEl.className = "primary";
       } else if (isLocalDraft || !isNodeLive) {
         btnQpPublishEl.textContent = "Save Local Draft Only";
+        btnQpPublishEl.className = "";
       } else {
         btnQpPublishEl.textContent = "Publish Pin to Freenet";
+        btnQpPublishEl.className = "primary";
       }
     }
   }
+
+  qpPublishModeBar?.querySelectorAll<HTMLButtonElement>("button[data-qp-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      qpNewLayerMode = btn.dataset.qpMode === "local" ? "local" : "public";
+      syncQuickPinTargetUi();
+    });
+  });
 
   qpTargetSelectEl?.addEventListener("change", () => syncQuickPinTargetUi());
 
@@ -3519,11 +3670,15 @@ async function bootstrap(): Promise<void> {
       }
       if (active && !isActiveLive && !isActiveSample && isNodeLive) {
         opts.push({
+          value: "__local__",
+          label: `📝 Keep adding to local draft "${active.name}" (not published)`,
+        });
+        opts.push({
           value: "__publish_active__",
           label: `🚀 Publish "${active.name}" to Freenet & add pin`,
         });
       }
-      opts.push({ value: "__new__", label: "✨ Create a NEW public layer here…" });
+      opts.push({ value: "__new__", label: "✨ Create a NEW layer here (Public or Local Draft)…" });
 
       // Other LIVE Freenet layers the user can publish into
       for (const l of layers) {
@@ -3531,10 +3686,10 @@ async function bootstrap(): Promise<void> {
         if (active && l.layerId === active.layerId) continue;
         opts.push({ value: l.layerId, label: `🟢 ${l.name} (LIVE on Freenet)` });
       }
-      if (active && !isActiveLive) {
+      if (active && isActiveSample) {
         opts.push({
           value: "__local__",
-          label: `📝 Save local draft only in "${active.name}"${isActiveSample ? " (Sample)" : ""}`,
+          label: `📝 Save local draft only in Sample "${active.name}"`,
         });
       }
 
@@ -3546,14 +3701,15 @@ async function bootstrap(): Promise<void> {
         qpTargetSelectEl.appendChild(optEl);
       }
 
+      qpNewLayerMode = isNodeLive ? "public" : "local";
       // Smart anti-confusion default:
       // - Already on a LIVE Freenet layer -> stay on it
-      // - On an unpublished user draft (not a sample) with node connected -> publish that draft + pin
-      // - On a built-in Sample (e.g. London) or no layer -> prompt to create a NEW public layer here!
+      // - Already working inside your own Local Draft -> keep adding to that Local Draft (banner reminds you to Publish!)
+      // - On a built-in Sample (e.g. London) or no layer -> prompt to create a NEW layer here (Public or Local Draft)!
       if (active && isActiveLive) {
         qpTargetSelectEl.value = active.layerId;
-      } else if (active && !isActiveSample && isNodeLive) {
-        qpTargetSelectEl.value = "__publish_active__";
+      } else if (active && !isActiveSample) {
+        qpTargetSelectEl.value = "__local__";
       } else {
         qpTargetSelectEl.value = "__new__";
       }
@@ -3620,6 +3776,7 @@ async function bootstrap(): Promise<void> {
         const layerTitle = qpNewLayerNameEl?.value.trim() || "New GeoLattice Map";
         const tierNum = (Number(qpNewLayerTierEl?.value ?? "2") as 0 | 1 | 2 | 3);
         const defaultArea = tierNum === 0 ? 1_000_000 : tierNum === 1 ? 50_000 : tierNum === 2 ? 500 : 25;
+        const wantPublic = qpNewLayerMode === "public" && Boolean(freenetWs?.delegateReady);
         if (qpStatusEl) qpStatusEl.textContent = `Creating "${layerTitle}" (solving genesis PoW)…`;
         const created = await createNewLayer(
           {
@@ -3641,7 +3798,7 @@ async function bootstrap(): Promise<void> {
         activeLayerIdx = layers.length - 1;
         await persistWorkspace();
         rebuildLayerDropdown();
-        if (freenetWs?.delegateReady) {
+        if (wantPublic) {
           if (qpStatusEl) qpStatusEl.textContent = `Publishing "${layerTitle}" to Freenet P2P…`;
           const ok = await publishLayerToFreenetNow(created.layer, (msg) => {
             if (qpStatusEl) qpStatusEl.textContent = msg;
@@ -6911,7 +7068,10 @@ async function bootstrap(): Promise<void> {
       const settled = await Promise.all(
         batch.map((pr) =>
           freenetWs!
-            .discoverLayersFromLdi(pr.tier, pr.lat, pr.lon, undefined, { forceRefresh })
+            .discoverLayersFromLdi(pr.tier, pr.lat, pr.lon, undefined, {
+              forceRefresh,
+              timeoutMs: pr.isSweep ? 1_600 : 3_000,
+            })
             .catch(() => null)
         )
       );
@@ -7604,6 +7764,129 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  /** Upload any local-only draft points sitting inside a newly published layer so ZERO local pins are ever left behind. */
+  async function syncLocalDraftPointsToFreenet(
+    layer: CivicLayer,
+    report: (msg: string) => void
+  ): Promise<number> {
+    if (!freenetWs?.delegateReady || !layer.freenetLayerContractId) return 0;
+    const pending = layer.points.filter(
+      (p) => !p.freenetBucketContractId && !p.freenetPointHeavyContractId && !p.tags.includes("freenet-p2p")
+    );
+    if (pending.length === 0) return 0;
+    let synced = 0;
+    const nowTs = liveNowTs();
+    for (let i = 0; i < pending.length; i++) {
+      const pt = pending[i];
+      report(`Syncing local pin ${i + 1}/${pending.length} to Freenet…`);
+      try {
+        const c = geometryCentroid(pt.geometry);
+        const cleanTags = Array.from(
+          new Set([...pt.tags.filter((t) => t !== "offline-preview"), "freenet-p2p"])
+        );
+        if (layer.weightClass === "Heavy") {
+          const pubH = await freenetWs.publishHeavyPointAndTile(layer, {
+            lat: c.lat,
+            lon: c.lon,
+            geometry: pt.geometry,
+            vocabCode: pt.vocabCode,
+            provenance: pt.provenance,
+            createdTs: Math.min(nowTs, pt.createdTs || nowTs),
+            bodyText: pt.bodyText,
+            tags: cleanTags,
+            dagParentsHex: [],
+            isEvent: Boolean(pt.isEvent),
+          });
+          const isNewShard = !layer.freenetTileIndices?.[pubH.shardKey];
+          layer.freenetTileIndices = layer.freenetTileIndices ?? {};
+          layer.freenetTileIndices[pubH.shardKey] = {
+            contractId: pubH.tileContractId,
+            keyHex: pubH.tileKeyHex,
+            cell: pubH.pointCellU64,
+            epoch: pubH.epoch,
+            floorQ8: layer.pointPowFloorQ8,
+            ownerPk: layer.ownerPk,
+          };
+          if (isNewShard || !layer.freenetShardManifestContractId) {
+            try {
+              const reg = await freenetWs.registerActiveShardInManifest(
+                layer,
+                pubH.pointCellU64,
+                pubH.epoch,
+                layer.pointPowFloorQ8,
+                layer.ownerPk
+              );
+              layer.freenetShardManifestContractId = reg.manifestContractId;
+              layer.freenetShardManifestKeyHex = reg.manifestKeyHex;
+            } catch {
+              // non-fatal
+            }
+          }
+          pt.pointId = pubH.pointIdHex;
+          pt.layerId = layer.layerId;
+          pt.authorPk = pubH.authorPkHex;
+          pt.authorLabel = `pk:${pubH.authorPkHex.slice(0, 8)}`;
+          pt.tags = cleanTags;
+          pt.freenetBucketContractId = pubH.tileContractId;
+          pt.freenetPointHeavyContractId = pubH.pointHeavyContractId;
+          pt.freenetPointHeavyKeyHex = pubH.pointHeavyKeyHex;
+          pt.headerCborHex = pubH.headerCborHex;
+          pt.heavyBodyLoaded = true;
+          synced += 1;
+        } else {
+          const pub = await freenetWs.publishPointToBucket(layer, {
+            lat: c.lat,
+            lon: c.lon,
+            geometry: pt.geometry,
+            vocabCode: pt.vocabCode,
+            provenance: pt.provenance,
+            createdTs: Math.min(nowTs, pt.createdTs || nowTs),
+            bodyText: pt.bodyText,
+            tags: cleanTags,
+            dagParentsHex: [],
+          });
+          const isNewShard = !layer.freenetBuckets?.[pub.shardKey];
+          layer.freenetBucketContractId = pub.bucketContractId;
+          layer.freenetBucketKeyHex = pub.bucketKeyHex;
+          layer.freenetBuckets = layer.freenetBuckets ?? {};
+          layer.freenetBuckets[pub.shardKey] = {
+            contractId: pub.bucketContractId,
+            keyHex: pub.bucketKeyHex,
+            cell: pub.pointCellU64,
+            epoch: pub.epoch,
+            floorQ8: layer.pointPowFloorQ8,
+            ownerPk: layer.ownerPk,
+          };
+          if (isNewShard || !layer.freenetShardManifestContractId) {
+            try {
+              const reg = await freenetWs.registerActiveShardInManifest(
+                layer,
+                pub.pointCellU64,
+                pub.epoch,
+                layer.pointPowFloorQ8,
+                layer.ownerPk
+              );
+              layer.freenetShardManifestContractId = reg.manifestContractId;
+              layer.freenetShardManifestKeyHex = reg.manifestKeyHex;
+            } catch {
+              // non-fatal
+            }
+          }
+          pt.pointId = pub.pointIdHex;
+          pt.layerId = layer.layerId;
+          pt.authorPk = pub.authorPkHex;
+          pt.authorLabel = `pk:${pub.authorPkHex.slice(0, 8)}`;
+          pt.tags = cleanTags;
+          pt.freenetBucketContractId = pub.bucketContractId;
+          synced += 1;
+        }
+      } catch {
+        // Keep unsynced local pin intact so user never loses it on a transient error
+      }
+    }
+    return synced;
+  }
+
   async function publishLayerToFreenetNow(
     layer: CivicLayer,
     onStatus?: (msg: string) => void
@@ -7627,6 +7910,26 @@ async function bootstrap(): Promise<void> {
         `Publish refused: this layer belongs to pk:${layer.ownerPk.slice(0, 12)}…. Use 1-Click Hard Fork to publish your own copy.`
       );
       return false;
+    }
+    // Idempotent Publish: if this owned layer is ALREADY LIVE on Freenet, never create a duplicate layer —
+    // simply sync any remaining unsynced local pins and confirm live contract IDs!
+    if (
+      layer.freenetLayerContractId &&
+      freenetWs.identityPublicKeyHex &&
+      layer.ownerPk === freenetWs.identityPublicKeyHex
+    ) {
+      const syncedLocal = await syncLocalDraftPointsToFreenet(layer, report);
+      freenetContractIdInput.value = layer.freenetLayerContractId;
+      syncTimeMachineRangeForLayer(layer);
+      await persistWorkspace();
+      refreshLayerView();
+      const ldiPart = layer.freenetLdiContractId ? ` · LDI=${layer.freenetLdiContractId.slice(0, 12)}…` : "";
+      const metaPart = layer.freenetModFilterContractId ? ` · Meta=${layer.freenetModFilterContractId.slice(0, 10)}…` : "";
+      const pinPart = syncedLocal > 0 ? ` · +${syncedLocal} local pin(s) synced` : "";
+      report(
+        `Published LIVE on Freenet! ContractId=${layer.freenetLayerContractId} · layerId=${layer.layerId.slice(0, 12)}… · Canary seq=${layer.ownerCanarySeq ?? 1}${ldiPart}${metaPart}${pinPart} · persisted in delegate.`
+      );
+      return true;
     }
     const prevLayerId = layer.layerId;
     const nowTs = liveNowTs();
@@ -7751,13 +8054,22 @@ async function bootstrap(): Promise<void> {
         }
       }
 
+      const syncedLocal = await syncLocalDraftPointsToFreenet(layer, report);
+      const localPinNote = syncedLocal > 0 ? ` · +${syncedLocal} local pin(s) synced` : "";
+
       freenetContractIdInput.value = res.contractId;
       syncTimeMachineRangeForLayer(layer);
       await persistWorkspace();
+      rebuildLayerDropdown();
       refreshLayerView();
       report(
-        `Published LIVE on Freenet! ContractId=${res.contractId} · layerId=${res.layerIdHex.slice(0, 12)}… · PoW=${res.creationPowBits.toFixed(2)} bits · Canary seq=${res.initialCanarySeq}${ldiNote}${metaNote}${forkNoticeNote} · persisted in delegate.`
+        `Published LIVE on Freenet! ContractId=${res.contractId} · layerId=${res.layerIdHex.slice(0, 12)}… · PoW=${res.creationPowBits.toFixed(2)} bits · Canary seq=${res.initialCanarySeq}${ldiNote}${metaNote}${forkNoticeNote}${localPinNote} · persisted in delegate.`
       );
+      showMapActionToast({
+        live: true,
+        text: `✅ "${layer.name}" is now LIVE on Freenet${syncedLocal > 0 ? ` (+${syncedLocal} local pin${syncedLocal === 1 ? "" : "s"} synced)` : ""}`,
+        shareCtx: { layerId: layer.layerId, pointId: layer.points[0]?.pointId ?? "" },
+      });
       return true;
     } catch (err) {
       report(`PUT error: ${(err as Error).message}`);
