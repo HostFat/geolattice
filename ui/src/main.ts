@@ -3226,6 +3226,7 @@ async function bootstrap(): Promise<void> {
   const mapContextHintTextEl = document.getElementById("map-context-hint-text") as HTMLElement | null;
   const btnMapContextHintClose = document.getElementById("btn-map-context-hint-close") as HTMLButtonElement | null;
   let mapContextHintAutoTimer: number | null = null;
+  let mapContextHintShownThisBoot = false;
 
   function dismissMapContextHint(persist = false): void {
     if (mapContextHintAutoTimer !== null) {
@@ -3240,7 +3241,8 @@ async function bootstrap(): Promise<void> {
   }
 
   function maybeShowMapContextHint(): void {
-    if (seenMapContextHint || !mapContextHintWrapEl || !mapContextHintTextEl) return;
+    if (seenMapContextHint || mapContextHintShownThisBoot || !mapContextHintWrapEl || !mapContextHintTextEl) return;
+    mapContextHintShownThisBoot = true;
     const isTouchPrimary =
       (typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches) ||
       (typeof navigator !== "undefined" && navigator.maxTouchPoints > 0 && window.innerWidth <= 900);
@@ -6753,6 +6755,11 @@ async function bootstrap(): Promise<void> {
             seenMapContextHint = true;
             dismissMapContextHint(false);
           }
+        }
+        // Show the non-blocking first-open hint immediately after reading delegate state
+        // (do NOT wait behind slow active-layer shard sync or network LDI discovery!).
+        maybeShowMapContextHint();
+        if (saved) {
           if (Array.isArray(saved.overlayLayerIds)) {
             overlayLayerIds = saved.overlayLayerIds
               .filter((x): x is string => typeof x === "string" && x.length > 0)
