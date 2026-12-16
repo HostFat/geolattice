@@ -171,16 +171,14 @@ export function buildStandalonePackBuilderHtml(prefill?: {
 
       <label for="mirror">OpenStreetMap Overpass Mirror</label>
       <select id="mirror">
-        <option value="auto" selected>Auto (smart failover across 5 global mirrors — recommended)</option>
-        <option value="overpass.private.coffee/api/interpreter">overpass.private.coffee (Fast Community Global)</option>
-        <option value="overpass-api.de/api/interpreter">overpass-api.de (Main FOSSGIS Global)</option>
-        <option value="maps.vk.com/osm/tools/overpass/api/interpreter">maps.vk.com (High-Capacity Global)</option>
-        <option value="overpass.openstreetmap.ru/api/interpreter">overpass.openstreetmap.ru (Community Global)</option>
-        <option value="overpass.osm.jp/api/interpreter">overpass.osm.jp (Global · Japan Hosted)</option>
+        <option value="auto" selected>Auto (smart failover across live public mirrors — recommended)</option>
+        <option value="overpass.private.coffee/api/interpreter">overpass.private.coffee (Community Global)</option>
+        <option value="ovp.dresel.systems/api/interpreter">ovp.dresel.systems (Europe only · Fast)</option>
+        <option value="overpass-api.de/api/interpreter">overpass-api.de (Main FOSSGIS · may 406 from file://)</option>
         <option value="custom">Custom mirror endpoint…</option>
       </select>
       <div id="custom-mirror-wrap" style="display:none;margin-top:6px;">
-        <input id="custom-mirror" type="text" placeholder="host/api/interpreter (e.g. overpass.osm.jp/api/interpreter)" />
+        <input id="custom-mirror" type="text" placeholder="host/api/interpreter (e.g. overpass.private.coffee/api/interpreter)" />
       </div>
       <button id="btn-refresh-wiki-mirrors" class="btn-sec" type="button">↻ Refresh Extra Mirrors from OSM Wiki (optional)</button>
 
@@ -230,10 +228,8 @@ export function buildStandalonePackBuilderHtml(prefill?: {
 
       const ALL_MIRRORS = [
         "overpass.private.coffee/api/interpreter",
+        "ovp.dresel.systems/api/interpreter",
         "overpass-api.de/api/interpreter",
-        "maps.vk.com/osm/tools/overpass/api/interpreter",
-        "overpass.openstreetmap.ru/api/interpreter",
-        "overpass.osm.jp/api/interpreter",
       ];
 
       function setStatus(msg) {
@@ -307,7 +303,7 @@ export function buildStandalonePackBuilderHtml(prefill?: {
           const secIdx = wt.indexOf("Public Overpass API instances");
           const slice = secIdx >= 0 ? wt.slice(secIdx, secIdx + 12000) : wt;
           const re = /https?:\\/\\/([a-z0-9.-]+\\/[a-z0-9/_-]*interpreter)/gi;
-          const blocked = /kumi\\.systems|openstreetmap\\.fr|osm\\.ch|nchc\\.org\\.tw/i;
+          const blocked = /kumi\\.systems|openstreetmap\\.fr|osm\\.ch|nchc\\.org\\.tw|YOUR_API_KEY|maplark|geofabrik|nextgis|overspan|fairwaymapper|maps\\.vk\\.com|openstreetmap\\.ru|osm\\.jp/i;
           const added = [];
           let m;
           while ((m = re.exec(slice)) !== null) {
@@ -527,7 +523,7 @@ export function buildStandalonePackBuilderHtml(prefill?: {
         if (mirrorChoice === "custom") {
           const rawCustom = (customMirrorInput.value || "").trim().replace(/^https?:\\/\\//i, "").replace(/^\\/+/, "");
           if (!rawCustom || !rawCustom.includes(".")) {
-            setStatus("Enter a valid custom Overpass host/path (e.g. overpass.osm.jp/api/interpreter).");
+            setStatus("Enter a valid custom Overpass host/path (e.g. overpass.private.coffee/api/interpreter).");
             return;
           }
           mirrors = [rawCustom, ...ALL_MIRRORS];

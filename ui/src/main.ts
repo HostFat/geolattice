@@ -45,6 +45,7 @@ import { BasemapTileManager } from "./map/basemapTileLoader";
 import { buildStandalonePackBuilderHtml } from "./map/tierCBuilderHtml";
 import {
   buildDirectOverpassXmlUrl,
+  buildOverpassTurboUrl,
   parseTierCImportFile,
   PersistedTierCPackRef,
   TierCPackManager,
@@ -2881,11 +2882,11 @@ async function bootstrap(): Promise<void> {
 
   const tierCDirectRadiusEl = document.getElementById("tierc-direct-radius") as HTMLSelectElement | null;
   const tierCDirectMirrorEl = document.getElementById("tierc-direct-mirror") as HTMLSelectElement | null;
+  const tierCTurboLinkEl = document.getElementById("btn-tierc-turbo-open") as HTMLAnchorElement | null;
   const tierCDirectLinkEl = document.getElementById("btn-tierc-direct-download") as HTMLAnchorElement | null;
   const tierCDirectHintEl = document.getElementById("tierc-direct-hint") as HTMLElement | null;
 
   function refreshTierCDirectDownloadLink(): void {
-    if (!tierCDirectLinkEl) return;
     const vp = map.getViewport();
     const radiusKm = Number(tierCDirectRadiusEl?.value || "4") || 4;
     const mirrorId = tierCDirectMirrorEl?.value || "private-coffee";
@@ -2895,15 +2896,25 @@ async function bootstrap(): Promise<void> {
       map.getWorldMap(),
       basemapTiles.getGlobalSearchEntries()
     );
-    const built = buildDirectOverpassXmlUrl({
-      lat: vp.centerLat,
-      lon: vp.centerLon,
-      radiusKm,
-      mirrorId,
-    });
-    tierCDirectLinkEl.href = built.url;
+    if (tierCTurboLinkEl) {
+      const turbo = buildOverpassTurboUrl({
+        lat: vp.centerLat,
+        lon: vp.centerLon,
+        radiusKm,
+      });
+      tierCTurboLinkEl.href = turbo.url;
+    }
+    if (tierCDirectLinkEl) {
+      const built = buildDirectOverpassXmlUrl({
+        lat: vp.centerLat,
+        lon: vp.centerLon,
+        radiusKm,
+        mirrorId,
+      });
+      tierCDirectLinkEl.href = built.url;
+    }
     if (tierCDirectHintEl) {
-      tierCDirectHintEl.textContent = `Center: ${nearestCity} (${vp.centerLat.toFixed(4)}, ${vp.centerLon.toFixed(4)}) · ±${radiusKm} km via ${built.mirror.host} — downloads native OSM XML (interpreter / .osm), then tap Import below.`;
+      tierCDirectHintEl.textContent = `Center: ${nearestCity} (${vp.centerLat.toFixed(4)}, ${vp.centerLon.toFixed(4)}) · ±${radiusKm} km — opens Overpass Turbo & runs automatically (global, avoids 406). Tap Export → GeoJSON (or raw OSM), then Import below.`;
     }
   }
 

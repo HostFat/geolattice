@@ -8,6 +8,7 @@ import { decodeGlVectorTile, GltLineKind, GltPoiKind, GltPolyKind } from "../src
 import { buildStandalonePackBuilderHtml } from "../src/map/tierCBuilderHtml";
 import {
   buildDirectOverpassXmlUrl,
+  buildOverpassTurboUrl,
   convertGeoJsonToGlPack,
   convertOsmXmlToGlPack,
   convertOverpassJsonToGlPack,
@@ -218,11 +219,12 @@ describe("Build #60 — Tier C City Street Packs (Scenario A + B) & Freenet v0.2
     expect(html).toContain("Open with Chrome");
     expect(html).toContain("out tags geom qt;");
     expect(html).toContain("overpass.private.coffee");
-    expect(html).toContain("maps.vk.com");
-    expect(html).toContain("overpass.openstreetmap.ru");
-    expect(html).toContain("overpass.osm.jp");
+    expect(html).toContain("ovp.dresel.systems");
     expect(html).toContain("btn-refresh-wiki-mirrors");
     expect(html).not.toContain("kumi.systems");
+    expect(html).not.toContain("maps.vk.com/osm");
+    expect(html).not.toContain("overpass.osm.jp/api");
+    expect(html).not.toContain("overpass.openstreetmap.ru/api");
     expect(html).toContain("custom-mirror");
     expect(html).toContain("btn-paste-geolattice");
     expect(html).toContain("prog-bar");
@@ -275,7 +277,17 @@ describe("Build #60 — Tier C City Street Packs (Scenario A + B) & Freenet v0.2
     expect(store.get("ws_shrink__c1")).toBe("");
   });
 
-  it("builds 1-click direct Overpass [out:xml] URLs and parses both geom-inline and node-ref OSM XML files", async () => {
+  it("builds pre-filled Overpass Turbo auto-run URLs, direct XML URLs, and parses both geom-inline and node-ref OSM XML files", async () => {
+    const turbo = buildOverpassTurboUrl({
+      lat: -25.2867,
+      lon: -57.647,
+      radiusKm: 4,
+    });
+    expect(turbo.url).toContain("overpass-turbo.eu/?Q=");
+    expect(turbo.url).toContain("&R");
+    expect(decodeURIComponent(turbo.url)).toContain("[out:json][timeout:60];");
+    expect(decodeURIComponent(turbo.url)).toContain("-25.2867;-57.6470;13");
+
     const built = buildDirectOverpassXmlUrl({
       lat: -25.2867,
       lon: -57.647,

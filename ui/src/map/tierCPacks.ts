@@ -667,38 +667,33 @@ export interface TierCOverpassMirror {
 }
 
 export const TIER_C_OVERPASS_MIRRORS: readonly TierCOverpassMirror[] = [
-  { id: "private-coffee", label: "overpass.private.coffee (Fast)", host: "overpass.private.coffee", path: "/api/interpreter" },
-  { id: "overpass-de", label: "overpass-api.de (Official EU)", host: "overpass-api.de", path: "/api/interpreter" },
-  { id: "vk-maps", label: "maps.vk.com (Global Mirror)", host: "maps.vk.com", path: "/api/interpreter" },
-  { id: "osm-ru", label: "overpass.openstreetmap.ru", host: "overpass.openstreetmap.ru", path: "/api/interpreter" },
-  { id: "osm-jp", label: "overpass.osm.jp (Asia)", host: "overpass.osm.jp", path: "/api/interpreter" },
+  { id: "private-coffee", label: "overpass.private.coffee (Global)", host: "overpass.private.coffee", path: "/api/interpreter" },
+  { id: "dresel-eu", label: "ovp.dresel.systems (Europe only)", host: "ovp.dresel.systems", path: "/api/interpreter" },
 ];
 
-/**
- * Build a direct user-clickable Overpass `[out:xml]` URL for the active viewport center & radius.
- * Because Overpass serves `[out:xml]` as `Content-Type: application/osm3s+xml`, browsers trigger
- * a native file download directly (even from Freenet's `allow-popups allow-downloads` sandbox)
- * without opening raw JSON in a tab or requiring an external `.html` helper!
- * Zero-CDN invariant: scheme is assembled dynamically and NO request is ever sent unless clicked.
- */
-export function buildDirectOverpassXmlUrl(opts: {
-  lat: number;
-  lon: number;
-  radiusKm: number;
-  mirrorId?: string;
-}): { url: string; mirror: TierCOverpassMirror; bbox: { south: number; west: number; north: number; east: number } } {
-  const lat = Math.max(-85, Math.min(85, opts.lat));
-  const lon = Math.max(-180, Math.min(180, opts.lon));
-  const rKm = Math.max(1, Math.min(12, opts.radiusKm));
+function computeOverpassBbox(lat: number, lon: number, radiusKm: number): {
+  south: number;
+  west: number;
+  north: number;
+  east: number;
+} {
+  const cLat = Math.max(-85, Math.min(85, lat));
+  const cLon = Math.max(-180, Math.min(180, lon));
+  const rKm = Math.max(1, Math.min(12, radiusKm));
   const dLat = rKm / 111.32;
-  const dLon = rKm / (111.32 * Math.max(0.2, Math.cos((lat * Math.PI) / 180)));
-  const south = Number(Math.max(-85, lat - dLat).toFixed(5));
-  const north = Number(Math.min(85, lat + dLat).toFixed(5));
-  const west = Number(Math.max(-180, lon - dLon).toFixed(5));
-  const east = Number(Math.min(180, lon + dLon).toFixed(5));
-  const b = `${south},${west},${north},${east}`;
-  const query =
-    `[out:xml][timeout:60];(` +
+  const dLon = rKm / (111.32 * Math.max(0.2, Math.cos((cLat * Math.PI) / 180)));
+  return {
+    south: Number(Math.max(-85, cLat - dLat).toFixed(5)),
+    north: Number(Math.min(85, cLat + dLat).toFixed(5)),
+    west: Number(Math.max(-180, cLon - dLon).toFixed(5)),
+    east: Number(Math.min(180, cLon + dLon).toFixed(5)),
+  };
+}
+
+function buildOverpassQueryBody(bbox: { south: number; west: number; north: number; east: number }, format: "json" | "xml"): string {
+  const b = `${bbox.south},${bbox.west},${bbox.north},${bbox.east}`;
+  return (
+    `[out:${format}][timeout:60];(` +
     `way["highway"~"^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|residential|unclassified|living_street|pedestrian|cycleway)$"](${b});` +
     `way["railway"~"^(rail|subway|light_rail|tram)$"](${b});` +
     `way["waterway"~"^(river|canal)$"](${b});` +
@@ -706,12 +701,49 @@ export function buildDirectOverpassXmlUrl(opts: {
     `way["leisure"~"^(park|garden)$"](${b});` +
     `node["railway"~"^(station|halt)$"](${b});` +
     `node["public_transport"="station"](${b});` +
-    `);out tags geom qt;`;
+    `);out tags geom qt;`
+  );
+}
+
+/**
+ * Primary Global Downloader: opens `overpass-turbo.eu` pre-filled with the exact street query,
+ * centered on the map viewport, and set to auto-run (`&R`).
+ * Why: `overpass-api.de`'s nginx rejects direct browser requests lacking a valid `Referer` header
+ * with HTTP 406 (which affects Freenet's opaque `origin: "null"` sandbox). Opening Overpass Turbo
+ * lets it submit the query with its own HTTPS `Referer`, then the user taps Export -> GeoJSON.
+ * Zero-CDN invariant: scheme is assembled dynamically and NO request is sent unless clicked.
+ */
+export function buildOverpassTurboUrl(opts: {
+  lat: number;
+  lon: number;
+  radiusKm: number;
+}): { url: string; bbox: { south: number; west: number; north: number; east: number } } {
+  const bbox = computeOverpassBbox(opts.lat, opts.lon, opts.radiusKm);
+  const query = buildOverpassQueryBody(bbox, "json");
+  const zoom = opts.radiusKm <= 2 ? 14 : opts.radiusKm <= 5 ? 13 : 12;
+  const proto = ["ht", "tps://"].join("");
+  const center = `${opts.lat.toFixed(4)};${opts.lon.toFixed(4)};${zoom}`;
+  const url = `${proto}overpass-turbo.eu/?Q=${encodeURIComponent(query)}&C=${encodeURIComponent(center)}&R`;
+  return { url, bbox };
+}
+
+/**
+ * Secondary direct Overpass `[out:xml]` download URL for mirrors that accept Referer-less requests
+ * (`overpass.private.coffee` global when online, or `ovp.dresel.systems` for Europe).
+ */
+export function buildDirectOverpassXmlUrl(opts: {
+  lat: number;
+  lon: number;
+  radiusKm: number;
+  mirrorId?: string;
+}): { url: string; mirror: TierCOverpassMirror; bbox: { south: number; west: number; north: number; east: number } } {
+  const bbox = computeOverpassBbox(opts.lat, opts.lon, opts.radiusKm);
+  const query = buildOverpassQueryBody(bbox, "xml");
   const mirror =
     TIER_C_OVERPASS_MIRRORS.find((m) => m.id === opts.mirrorId) ?? TIER_C_OVERPASS_MIRRORS[0];
   const proto = ["ht", "tps://"].join("");
   const url = `${proto}${mirror.host}${mirror.path}?data=${encodeURIComponent(query)}`;
-  return { url, mirror, bbox: { south, west, north, east } };
+  return { url, mirror, bbox };
 }
 
 function decodeXmlEntities(s: string): string {

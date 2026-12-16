@@ -286,7 +286,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
           </p>
 
           <div class="tierc-section">
-            <div class="mono" style="margin-bottom:5px;color:#bae6fd;font-weight:600;">1. Download Streets Here (1-Click Direct Overpass)</div>
+            <div class="mono" style="margin-bottom:5px;color:#bae6fd;font-weight:600;">1. Download Streets Here (Global — Overpass Turbo)</div>
             <div class="row" style="margin-bottom:5px;flex-wrap:wrap;gap:6px;">
               <select id="tierc-direct-radius" title="Download radius around current map center" style="flex:0 0 auto;min-width:86px;font-size:11.5px;">
                 <option value="2">±2 km</option>
@@ -294,27 +294,18 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
                 <option value="6">±6 km</option>
                 <option value="8">±8 km</option>
               </select>
-              <select id="tierc-direct-mirror" title="OpenStreetMap Overpass mirror" style="flex:1 1 170px;min-width:0;font-size:11.5px;">
-                <option value="private-coffee" selected>overpass.private.coffee (Fast)</option>
-                <option value="overpass-de">overpass-api.de (Official EU)</option>
-                <option value="vk-maps">maps.vk.com (Global Mirror)</option>
-                <option value="osm-ru">overpass.openstreetmap.ru</option>
-                <option value="osm-jp">overpass.osm.jp (Asia)</option>
-              </select>
+              <a id="btn-tierc-turbo-open" class="tierc-download-link" href="#" target="_blank" rel="noopener noreferrer" style="flex:1 1 200px;min-width:0;">🗺 Open Overpass Turbo (Auto-Run)</a>
             </div>
-            <div class="row" style="margin-bottom:4px;">
-              <a id="btn-tierc-direct-download" class="tierc-download-link" href="#" target="_blank" rel="noopener noreferrer" style="flex:1;">⬇ Download Streets Here (OSM XML)</a>
-            </div>
-            <div id="tierc-direct-hint" class="mono" style="font-size:10.5px;color:var(--muted);">Triggers a native browser download (<code>interpreter</code> / <code>.osm</code>) via Overpass <code>application/osm3s+xml</code>, then import it below. Zero background requests.</div>
+            <div id="tierc-direct-hint" class="mono" style="font-size:10.5px;color:var(--muted);">Opens <code>overpass-turbo.eu</code> pre-filled &amp; auto-running for your current map center (avoids <code>overpass-api.de</code> 406 Referer block). Tap <strong>Export → GeoJSON</strong> (or raw OSM), then import below.</div>
           </div>
 
           <div class="tierc-section">
             <div class="mono" style="margin-bottom:4px;color:#bae6fd;font-weight:600;">2. Import Street File (Scenario B — Auto-Saved)</div>
             <div class="row" style="margin-bottom:4px;">
               <input type="file" id="tierc-file-input" style="display:none;" />
-              <button type="button" id="btn-tierc-import-file" class="primary" style="flex:1;">📂 Import File (.osm / .xml / .json / .glpack)</button>
+              <button type="button" id="btn-tierc-import-file" class="primary" style="flex:1;">📂 Import File (.geojson / .osm / .xml / .json / .glpack)</button>
             </div>
-            <div class="mono" style="font-size:10.5px;color:var(--muted);">Accepts direct Overpass downloads (<code>interpreter</code> / <code>.osm</code> / <code>.xml</code>), native <code>.glpack</code>, OSM <code>.json</code>, or <code>.geojson</code>. Auto-tiled into &lt;= 384 KiB <code>GLT2</code> chunks.</div>
+            <div class="mono" style="font-size:10.5px;color:var(--muted);">Accepts Overpass Turbo exports (<code>export.geojson</code> / <code>.osm</code>), direct XML (<code>interpreter</code>), native <code>.glpack</code>, or OSM <code>.json</code>. Auto-tiled into &lt;= 384 KiB <code>GLT2</code> chunks.</div>
           </div>
 
           <div class="tierc-section">
@@ -326,10 +317,17 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
           </div>
 
           <div class="tierc-section tierc-why-box">
-            <div class="mono" style="margin-bottom:4px;color:#fde68a;font-weight:600;">Advanced / Large City Fallback (Offline .html Builder)</div>
+            <div class="mono" style="margin-bottom:4px;color:#fde68a;font-weight:600;">Fallback: Direct Mirror XML &amp; Offline .html Builder</div>
             <p class="muted" style="margin:0 0 6px 0;font-size:11px;line-height:1.45;">
-              Freenet's security sandbox (<code>Content-Security-Policy</code>) blocks background fetches to external servers (Zero-CDN privacy). The 1-click download above uses your browser's own download tab; if you want automatic multi-mirror failover or 2×2 splitting for large areas (&gt;= 7 km), you can also use the standalone builder outside Freenet (on Android open with Chrome/Firefox):
+              Freenet's security sandbox (<code>Content-Security-Policy</code>) blocks background fetches to external servers (Zero-CDN privacy). You can also try a direct Referer-less mirror or use the offline builder outside Freenet (for 2×2 large-area splits):
             </p>
+            <div class="row" style="margin-bottom:6px;flex-wrap:wrap;gap:6px;">
+              <select id="tierc-direct-mirror" title="Direct Overpass mirror (no Referer required)" style="flex:1 1 165px;min-width:0;font-size:11px;">
+                <option value="private-coffee" selected>overpass.private.coffee (Global)</option>
+                <option value="dresel-eu">ovp.dresel.systems (Europe only)</option>
+              </select>
+              <a id="btn-tierc-direct-download" class="tierc-download-link" href="#" target="_blank" rel="noopener noreferrer" style="flex:0 1 auto;font-size:11px;padding:4px 10px;">⬇ Direct XML</a>
+            </div>
             <div class="row" style="margin-bottom:0;flex-wrap:wrap;gap:6px;">
               <button type="button" id="btn-tierc-download-builder" style="flex:1 1 165px;min-width:0;">⬇ Download Builder (.html)</button>
               <button type="button" id="btn-tierc-copy-center" style="flex:0 1 auto;min-width:0;" title="Copy current map center & nearest city name to paste into an already-downloaded builder HTML">📋 Copy Center</button>
