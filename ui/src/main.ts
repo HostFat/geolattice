@@ -413,6 +413,9 @@ async function bootstrap(): Promise<void> {
   const sidebar = document.getElementById("sidebar") as HTMLElement;
   const btnPanelToggle = document.getElementById("btn-panel-toggle") as HTMLButtonElement | null;
   const btnFavLayer = document.getElementById("btn-fav-layer") as HTMLButtonElement;
+  const activeLayerHeaderEl = document.getElementById("active-layer-header") as HTMLElement | null;
+  const activeLayerTitleEl = document.getElementById("active-layer-title") as HTMLElement | null;
+  const activeLayerDescEl = document.getElementById("active-layer-desc") as HTMLElement | null;
   const layerBucketsRow = document.getElementById("layer-buckets-row") as HTMLElement;
   const vitalityStatus = document.getElementById("vitality-status") as HTMLElement;
   const overlayRedactPhrase = document.getElementById("overlay-redact-phrase") as HTMLInputElement;
@@ -995,74 +998,95 @@ async function bootstrap(): Promise<void> {
   canvas.addEventListener("touchend", dismissSheetOnMapTap, true);
 
   // Mobile UX: right-edge pull tab supports dragging right->left to open and left->right to close
+  // Uses Pointer Events + pointer capture so touch, stylus, and mouse dragging all work seamlessly
+  // (and the tab sits slightly inward with a left grab halo outside Android's system Back bezel).
+  const TAB_RIGHT_INSET = 4;
   const getDrawerWidth = (): number => sidebar.offsetWidth || Math.min(window.innerWidth * 0.88, 352);
   if (btnPanelToggle) {
+    let tabPointerId: number | null = null;
     let tabStartX = 0;
     let tabStartTime = 0;
     let tabWasOpen = false;
-    let tabActive = false;
     let tabDragged = false;
     let tabLastDx = 0;
-    btnPanelToggle.addEventListener(
-      "touchstart",
-      (ev) => {
-        if (window.innerWidth > 860 || ev.touches.length !== 1) return;
-        tabActive = true;
-        tabDragged = false;
-        tabWasOpen = sidebar.classList.contains("open");
-        tabStartX = ev.touches[0].clientX;
-        tabStartTime = Date.now();
-        tabLastDx = 0;
-      },
-      { passive: true }
-    );
-    btnPanelToggle.addEventListener(
-      "touchmove",
-      (ev) => {
-        if (!tabActive || ev.touches.length !== 1) return;
-        const dx = ev.touches[0].clientX - tabStartX;
-        const drawerW = getDrawerWidth();
-        if (!tabDragged && Math.abs(dx) < 6) return;
-        tabDragged = true;
-        ev.preventDefault();
-        sidebar.style.transition = "none";
-        btnPanelToggle.style.transition = "none";
-        if (!tabWasOpen) {
-          const clamped = Math.max(-drawerW, Math.min(0, dx));
-          tabLastDx = clamped;
-          sidebar.style.pointerEvents = "auto";
-          sidebar.style.transform = `translateX(${drawerW + clamped}px)`;
-          btnPanelToggle.style.transform = `translate3d(${clamped}px, -50%, 0)`;
-        } else {
-          const clamped = Math.max(0, Math.min(drawerW, dx));
-          tabLastDx = clamped;
-          sidebar.style.transform = `translateX(${clamped}px)`;
-          btnPanelToggle.style.transform = `translate3d(${-drawerW + clamped}px, -50%, 0)`;
+
+    const applyTabDrag = (clientX: number): void => {
+      const dx = clientX - tabStartX;
+      const drawerW = getDrawerWidth();
+      const tabOpenShift = Math.max(0, drawerW - TAB_RIGHT_INSET);
+      if (!tabDragged && Math.abs(dx) < 4) return;
+      tabDragged = true;
+      sidebar.style.transition = "none";
+      btnPanelToggle.style.transition = "none";
+      if (!tabWasOpen) {
+        const clamped = Math.max(-drawerW, Math.min(0, dx));
+        tabLastDx = clamped;
+        const progress = Math.min(1, Math.max(0, -clamped / drawerW));
+        sidebar.style.pointerEvents = "auto";
+        sidebar.style.transform = `translateX(${drawerW * (1 - progress)}px)`;
+        btnPanelToggle.style.transform = `translate3d(${-tabOpenShift * progress}px, -50%, 0)`;
+      } else {
+        const clamped = Math.max(0, Math.min(drawerW, dx));
+        tabLastDx = clamped;
+        const progress = Math.min(1, Math.max(0, clamped / drawerW));
+        sidebar.style.transform = `translateX(${drawerW * progress}px)`;
+        btnPanelToggle.style.transform = `translate3d(${-tabOpenShift * (1 - progress)}px, -50%, 0)`;
+      }
+    };
+
+    const finishTabDrag = (cancelled = false): void => {
+      if (tabPointerId === null) return;
+      try {
+        if (btnPanelToggle.hasPointerCapture?.(tabPointerId)) {
+          btnPanelToggle.releasePointerCapture(tabPointerId);
         }
-      },
-      { passive: false }
-    );
-    const finishTabDrag = (): void => {
-      if (!tabActive) return;
-      tabActive = false;
+      } catch {
+        // ignore
+      }
+      tabPointerId = null;
       if (!tabDragged) return;
       suppressToggleClickUntil = Date.now() + 350;
       const drawerW = getDrawerWidth();
       const elapsed = Math.max(1, Date.now() - tabStartTime);
       const vx = Math.abs(tabLastDx) / elapsed;
-      const threshold = Math.min(72, drawerW * 0.22);
+      const threshold = Math.min(56, drawerW * 0.16);
       if (!tabWasOpen) {
-        const shouldOpen = tabLastDx <= -threshold || (tabLastDx <= -24 && vx > 0.32);
+        const shouldOpen = !cancelled && (tabLastDx <= -threshold || (tabLastDx <= -18 && vx > 0.25));
         setSheetOpen(shouldOpen);
       } else {
-        const shouldClose = tabLastDx >= threshold || (tabLastDx >= 24 && vx > 0.32);
+        const shouldClose = !cancelled && (tabLastDx >= threshold || (tabLastDx >= 18 && vx > 0.25));
         setSheetOpen(!shouldClose);
       }
       tabDragged = false;
       tabLastDx = 0;
     };
-    btnPanelToggle.addEventListener("touchend", finishTabDrag, { passive: true });
-    btnPanelToggle.addEventListener("touchcancel", finishTabDrag, { passive: true });
+
+    btnPanelToggle.addEventListener("pointerdown", (ev) => {
+      if (window.innerWidth > 860 || (ev.pointerType === "mouse" && ev.button !== 0)) return;
+      tabPointerId = ev.pointerId;
+      tabDragged = false;
+      tabWasOpen = sidebar.classList.contains("open");
+      tabStartX = ev.clientX;
+      tabStartTime = Date.now();
+      tabLastDx = 0;
+      try {
+        btnPanelToggle.setPointerCapture(ev.pointerId);
+      } catch {
+        // ignore if synthetic event
+      }
+    });
+    btnPanelToggle.addEventListener("pointermove", (ev) => {
+      if (tabPointerId === null || ev.pointerId !== tabPointerId) return;
+      applyTabDrag(ev.clientX);
+    });
+    btnPanelToggle.addEventListener("pointerup", (ev) => {
+      if (tabPointerId === null || ev.pointerId !== tabPointerId) return;
+      finishTabDrag(false);
+    });
+    btnPanelToggle.addEventListener("pointercancel", (ev) => {
+      if (tabPointerId === null || ev.pointerId !== tabPointerId) return;
+      finishTabDrag(false);
+    });
   }
 
   // Mobile UX: dragging the open right-side drawer left->right closes it smoothly (with vertical scroll lock)
@@ -1108,11 +1132,13 @@ async function bootstrap(): Promise<void> {
         if (drawerAxis !== "x") return;
         ev.preventDefault();
         const drawerW = getDrawerWidth();
+        const tabOpenShift = Math.max(0, drawerW - TAB_RIGHT_INSET);
         const clamped = Math.max(0, Math.min(drawerW, dx));
         drawerLastDx = clamped;
-        sidebar.style.transform = `translateX(${clamped}px)`;
+        const progress = Math.min(1, Math.max(0, clamped / drawerW));
+        sidebar.style.transform = `translateX(${drawerW * progress}px)`;
         if (btnPanelToggle) {
-          btnPanelToggle.style.transform = `translate3d(${-drawerW + clamped}px, -50%, 0)`;
+          btnPanelToggle.style.transform = `translate3d(${-tabOpenShift * (1 - progress)}px, -50%, 0)`;
         }
       },
       { passive: false }
@@ -2621,6 +2647,7 @@ async function bootstrap(): Promise<void> {
       tmLabel.textContent = `0 visible · Hidden (${hiddenLayerIds.size})`;
       btnFavLayer.textContent = "☆";
       btnFavLayer.classList.remove("fav-active");
+      if (activeLayerHeaderEl) activeLayerHeaderEl.style.display = "none";
       layerBucketsRow.innerHTML = `<span class="pill">No active layer</span>`;
       presidioBadge.textContent = "Presidio: —";
       presidioBadge.className = "pill";
@@ -2812,10 +2839,22 @@ async function bootstrap(): Promise<void> {
         : "Map Filters (Category / Provenance / Tag / Media)";
     }
 
-    // Update strictly explicit Favorite ★ button & Evergreen / LDI Signal badges
+    // Update strictly explicit Favorite ★ button, full untruncated active layer header & Evergreen / LDI Signal badges
     const isFav = isLayerFavorite(layer);
     btnFavLayer.textContent = isFav ? "★" : "☆";
     btnFavLayer.classList.toggle("fav-active", isFav);
+    if (activeLayerHeaderEl && activeLayerTitleEl && activeLayerDescEl) {
+      activeLayerHeaderEl.style.display = "block";
+      activeLayerTitleEl.textContent = layer.name;
+      const desc = (layer.description || "").trim();
+      if (desc && desc !== layer.name.trim()) {
+        activeLayerDescEl.textContent = desc;
+        activeLayerDescEl.style.display = "block";
+      } else {
+        activeLayerDescEl.textContent = "";
+        activeLayerDescEl.style.display = "none";
+      }
+    }
     layerExplorer?.refresh();
 
     const buckets = classifyLayerBuckets(layer, cutoffTs);

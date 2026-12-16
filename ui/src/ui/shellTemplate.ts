@@ -587,6 +587,10 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
                 <button type="button" id="btn-layer-pack-load" class="primary" style="font-size:11px;padding:3px 8px;">🏙 Load Streets</button>
               </div>
             </div>
+            <div id="active-layer-header" class="active-layer-header" style="display:none;">
+              <div id="active-layer-title" class="active-layer-title"></div>
+              <div id="active-layer-desc" class="active-layer-desc"></div>
+            </div>
             <div id="layer-buckets-row" class="badge-list" style="margin-top:0;margin-bottom:6px;"></div>
             <div class="row">
               <button type="button" id="btn-new-layer-open" class="primary" title="Create a new map layer">+ New Layer</button>

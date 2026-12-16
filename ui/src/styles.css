@@ -561,26 +561,60 @@ button.fav-active {
   background: rgba(3, 105, 161, 0.18);
 }
 
+.active-layer-header {
+  margin: 2px 0 6px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.24);
+}
+
+.active-layer-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.32;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.active-layer-desc {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .le-card-top {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
 }
 
 .le-card-title {
-  flex: 1;
+  width: 100%;
   min-width: 0;
   cursor: pointer;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.32;
+}
+
+.le-card-desc {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .le-card-badges {
   display: inline-flex;
+  flex-wrap: wrap;
   gap: 4px;
-  flex-shrink: 0;
 }
 
 .le-pill {
@@ -1064,34 +1098,47 @@ details.collapsible-section[open] > summary {
 
   .panel-edge-tab {
     position: fixed;
-    right: 0;
+    right: 4px;
     top: 44%;
     transform: translate3d(0, -50%, 0);
     z-index: 36;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 28px;
-    min-width: 28px;
-    min-height: 60px;
+    width: 34px;
+    min-width: 34px;
+    min-height: 64px;
     padding: 10px 4px;
-    border-radius: 10px 0 0 10px;
-    border: 1px solid rgba(56, 189, 248, 0.55);
-    border-right: none;
+    border-radius: 11px;
+    border: 1px solid rgba(56, 189, 248, 0.58);
     background: rgba(15, 23, 42, 0.95);
     color: var(--accent);
     font-size: 14px;
     font-weight: 700;
     box-shadow: -4px 4px 16px rgba(0, 0, 0, 0.45);
     backdrop-filter: blur(8px);
-    cursor: pointer;
+    cursor: grab;
     touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
     will-change: transform;
     transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), background 0.15s ease, border-color 0.15s ease;
   }
 
+  /* Invisible grab halo extending inward past Android's ~28px system edge Back gesture zone */
+  .panel-edge-tab::before {
+    content: "";
+    position: absolute;
+    left: -18px;
+    right: -4px;
+    top: -12px;
+    bottom: -12px;
+  }
+
   .panel-edge-tab.panel-open {
-    transform: translate3d(calc(-1 * min(88vw, 352px)), -50%, 0);
+    transform: translate3d(calc(-1 * min(88vw, 352px) + 4px), -50%, 0);
+    border-radius: 10px 0 0 10px;
+    border-right: none;
     background: rgba(30, 41, 59, 0.96);
     border-color: rgba(56, 189, 248, 0.65);
     color: #f8fafc;

@@ -729,6 +729,10 @@ export function createLayerExplorer(opts: {
               : `<button type="button" class="le-act-btn ${isCrossed ? "fav-active" : ""}" data-le-cross="${escHtml(row.layer.layerId)}" title="${isCrossed ? "Remove spatial cross-overlay" : "2-click Cross-Layer Spatial Join: overlay on active layer & find overlaps"}">${isCrossed ? "✕ Cross" : "⊕ Cross"}</button>`;
 
           const titleOpenAttr = row.isHidden ? `style="cursor:default;"` : `data-le-open="${row.index}"`;
+          const descHtml =
+            row.layer.description && row.layer.description.trim() && row.layer.description.trim() !== row.layer.name.trim()
+              ? `<div class="le-card-desc">${escHtml(row.layer.description.trim())}</div>`
+              : "";
           return `<div class="le-card ${isActive ? "active" : ""}" data-explorer-layer-id="${escHtml(row.layer.layerId)}">
             <div class="le-card-top">
               <div class="le-card-title" ${titleOpenAttr} title="${escHtml(row.layer.description || row.layer.name)}">
@@ -736,6 +740,7 @@ export function createLayerExplorer(opts: {
               </div>
               <div class="le-card-badges">${topicBadge}${ratingBadge}${protectedBadge}${weightBadge}${sourceBadge}${sigBadge}</div>
             </div>
+            ${descHtml}
             <div class="le-card-bottom">
               <span class="mono">${escHtml(distText)} · S:${row.rankScore.toFixed(1)} · Ev:${row.evergreenScore} · ${row.layer.points.length} pts</span>
               <div class="le-card-actions">${openBtn}${defendBtn}${endorseBtn}${overlayBtn}${crossBtn}${shareBtn}${subBtn}${deleteBtn}${hideBtn}</div>

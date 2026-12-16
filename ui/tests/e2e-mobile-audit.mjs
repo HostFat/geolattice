@@ -128,7 +128,7 @@ async function main() {
       mobileBrand !== "GeoLattice" ||
       mobilePanelClosed !== "◀" ||
       !edgeTabBox ||
-      edgeTabBox.x + edgeTabBox.width < 385 ||
+      edgeTabBox.x + edgeTabBox.width < 380 ||
       topbarFavCount !== 0 ||
       pickerPinCount !== 0 ||
       pickerBrowseIcon !== "⇄" ||
@@ -192,6 +192,13 @@ async function main() {
     const sidebarFavVisible = await root.locator("#sidebar #btn-fav-layer").isVisible();
     if (!sidebarFavVisible) {
       throw new Error("Expected #btn-fav-layer to be visible inside #sidebar LDI card!");
+    }
+    const activeTitleUntruncated = await root.locator("#active-layer-title").evaluate((el) => {
+      const txt = (el.textContent || "").trim();
+      return txt.length > 10 && el.scrollWidth <= el.clientWidth + 1;
+    });
+    if (!activeTitleUntruncated) {
+      throw new Error("Expected #active-layer-title in GeoLattice Panel to show the full untruncated layer name!");
     }
     const wrappedBtns = await root.locator("#sidebar button").evaluateAll((els) =>
       els
@@ -327,8 +334,14 @@ async function main() {
     }
     await root.locator("#btn-le-restore-all").click();
     await page.waitForTimeout(400);
-    // Verify Layer Explorer Topic category filter (#5b)
+    // Verify Layer Explorer Topic category filter (#5b) + untruncated full layer titles on 390px mobile
     await root.locator('#le-tabs button[data-le-tab="samples"]').click();
+    const leTitlesUntruncated = await root.locator("#le-list .le-card-title").evaluateAll((els) =>
+      els.length > 0 && els.every((el) => el.scrollWidth <= el.clientWidth + 1)
+    );
+    if (!leTitlesUntruncated) {
+      throw new Error("Expected Layer Explorer card titles to wrap cleanly without truncation on 390px mobile!");
+    }
     await root.locator("#le-topic-filter").selectOption("Transit");
     await page.waitForTimeout(200);
     const transitCards = await root.locator("#le-list .le-card").count();
@@ -361,9 +374,19 @@ async function main() {
     }
     console.log(`[mobile-audit] Drag left->right closed right-side drawer cleanly!`);
 
-    // Re-open drawer, then verify tapping the exposed left map strip closes it automatically
-    await root.locator("#btn-panel-toggle").click();
+    // Re-open drawer by DRAGGING the right-edge pull tab right->left, then verify tapping exposed left map strip closes it
+    await root.locator("#btn-panel-toggle").evaluate((el) => {
+      el.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 7, pointerType: "touch", clientX: 368, clientY: 370, bubbles: true, cancelable: true }));
+      el.dispatchEvent(new PointerEvent("pointermove", { pointerId: 7, pointerType: "touch", clientX: 300, clientY: 370, bubbles: true, cancelable: true }));
+      el.dispatchEvent(new PointerEvent("pointermove", { pointerId: 7, pointerType: "touch", clientX: 220, clientY: 370, bubbles: true, cancelable: true }));
+      el.dispatchEvent(new PointerEvent("pointerup", { pointerId: 7, pointerType: "touch", clientX: 220, clientY: 370, bubbles: true, cancelable: true }));
+    });
     await page.waitForTimeout(300);
+    const drawerOpenedByDrag = await root.locator("#sidebar").evaluate((el) => el.classList.contains("open"));
+    if (!drawerOpenedByDrag) {
+      throw new Error("Expected dragging the right-edge pull tab right->left to open the drawer!");
+    }
+    console.log(`[mobile-audit] Drag right->left on pull tab opened drawer cleanly!`);
     await root.locator("#map-canvas").click({ position: { x: 20, y: 520 } });
     await page.waitForTimeout(300);
     const sheetStillOpen = await root.locator("#sidebar").evaluate((el) => el.classList.contains("open"));
