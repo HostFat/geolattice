@@ -82,12 +82,12 @@
           <article class="card">
             <div class="card-icon" aria-hidden="true">◎</div>
             <h3>Truly decentralized P2P layers</h3>
-            <p>Map layers, spatial buckets, shard manifests, discovery indexes, and media live on Freenet across 13 deterministic Rust/WASM contracts — no hosting bill, no single point of failure, and no central takedown switch.</p>
+            <p>Map layers, spatial buckets, shard manifests, discovery indexes, community street indexes, and media live on Freenet across 14 deterministic Rust/WASM modules (13 network contracts + <code class="inline-code">user-delegate</code>) — no hosting bill, no single point of failure, and no central takedown switch.</p>
           </article>
           <article class="card">
             <div class="card-icon" aria-hidden="true">🗺</div>
-            <h3>3-tier Zero-CDN vector basemaps</h3>
-            <p>Zero external tile requests or third-party trackers. Ships with an offline world map &amp; ~4,500 cities (Tier A), on-demand Freenet P2P HD tiles &amp; ~73,000 places/airports (Tier B), plus modular urban street packs (Tier C).</p>
+            <h3>3-tier Zero-CDN maps &amp; Community Street Lattice</h3>
+            <p>Zero external tile requests or trackers: offline world map &amp; ~4,500 cities (Tier A), on-demand Freenet HD tiles &amp; ~73,000 places (Tier B), plus the <strong>Community Street Lattice (Tier C)</strong> — canonical <code class="inline-code">z14</code>/<code class="inline-code">z12</code> city streets that auto-load P2P on zoom, deduplicated by BLAKE3 with 3 competing publishers per cell, anonymous 72h Good/Flag PoW votes, 1-click version switch, and local publisher blocking.</p>
           </article>
           <article class="card">
             <div class="card-icon" aria-hidden="true">⛨</div>
@@ -222,9 +222,15 @@
           <li class="step-card">
             <div class="step-num">3</div>
             <h4>BLAKE3 Proof-of-Work Anti-Spam</h4>
-            <p>Free browser-side BLAKE3 Proof-of-Work protects public layers and discovery slots from automated floods, with optional 22-bit protected slots and fail-open Bitcoin block anchoring via <a class="inline-link" href="https://github.com/freenet/freenet-bitcoin" target="_blank" rel="noopener noreferrer">freenet-bitcoin</a>.</p>
+            <p>Free browser-side BLAKE3 Proof-of-Work protects public layers, discovery slots, and community street tiles from automated floods, with optional 22-bit protected slots and fail-open Bitcoin block anchoring via <a class="inline-link" href="https://github.com/freenet/freenet-bitcoin" target="_blank" rel="noopener noreferrer">freenet-bitcoin</a>.</p>
           </li>
         </ol>
+        <div class="street-cta-box" role="note">
+          <h3>Contribute your city's streets in 30 seconds (Community Street Lattice)</h3>
+          <p>
+            Don't see detailed street names when zooming into your town yet? Open the City Street Packs menu in GeoLattice, export a grid-aligned <code class="inline-code">z14</code> or <code class="inline-code">z12</code> cell from Overpass Turbo, import it, and tap <strong>Contribute P2P</strong>. Every Freenet peer who zooms into that city later receives the streets automatically via the ownerless <code class="inline-code">StreetIndex</code> contract — with zero central tile servers and full local control to endorse, flag, switch versions, or block spam publishers.
+          </p>
+        </div>
       </div>
     </section>
 

@@ -482,6 +482,26 @@ a {
   color: var(--text-muted);
 }
 
+.street-cta-box {
+  margin-top: 18px;
+  padding: 18px 20px;
+  border-radius: var(--radius);
+  border: 1px solid rgba(52, 211, 153, 0.36);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.street-cta-box h3 {
+  margin: 0 0 8px;
+  font-size: 1rem;
+  color: #6ee7b7;
+}
+
+.street-cta-box p {
+  margin: 0;
+  color: var(--text);
+  font-size: 0.94rem;
+}
+
 .inline-link {
   color: var(--accent-light);
   text-decoration: underline;
