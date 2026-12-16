@@ -309,7 +309,10 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <p class="muted" style="margin:0 0 8px 0;font-size:11.5px;line-height:1.45;">
               To generate a street pack for your city without any central server: download the tiny self-contained builder below once, open it <strong>outside Freenet</strong> (on Android choose <strong>Open with Chrome or Firefox</strong> — not Android's built-in HTML Viewer, which disables JavaScript), save the downloaded <code>.osm.json</code>, and import it above. <em>(Or export roads directly from <code>overpass-turbo.eu</code> as GeoJSON/JSON without downloading the builder.)</em>
             </p>
-            <button type="button" id="btn-tierc-download-builder" style="width:100%;">⬇ Download Offline Street Pack Builder (.html)</button>
+            <div class="row" style="margin-bottom:0;flex-wrap:wrap;">
+              <button type="button" id="btn-tierc-download-builder" class="primary" style="flex:1;">⬇ Download Offline Street Pack Builder (.html)</button>
+              <button type="button" id="btn-tierc-copy-center" title="Copy current map center & nearest city name to paste into an already-downloaded builder HTML">📋 Copy Map Center</button>
+            </div>
           </div>
 
           <div id="tierc-status" class="mono" style="margin:6px 0;color:#7dd3fc;"></div>

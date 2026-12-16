@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { FreenetWsClient } from "../src/freenet/freenetWs";
+import { findNearestPlaceName } from "../src/geo/placeSearch";
 import { decodeGlVectorTile, GltLineKind, GltPoiKind, GltPolyKind } from "../src/map/glmapLoader";
 import { buildStandalonePackBuilderHtml } from "../src/map/tierCBuilderHtml";
 import {
@@ -215,12 +216,21 @@ describe("Build #60 — Tier C City Street Packs (Scenario A + B) & Freenet v0.2
     expect(html).toContain("Open with Chrome");
     expect(html).toContain("out tags geom qt;");
     expect(html).toContain("overpass.private.coffee");
+    expect(html).toContain("maps.vk.com");
+    expect(html).toContain("overpass.openstreetmap.ru");
+    expect(html).not.toContain("kumi.systems");
+    expect(html).toContain("custom-mirror");
+    expect(html).toContain("btn-paste-geolattice");
     expect(html).toContain("prog-bar");
     expect(html).toContain("getReader");
     expect(html).toContain("-34.6037");
     expect(html).toContain("-58.3816");
     // Must contain ZERO literal https:// URLs so ui/dist passes Zero-CDN gate cleanly
     expect(html).not.toMatch(/https?:\/\//i);
+
+    // Nearest-city lookup should return Buenos Aires for South America coordinates (never London!)
+    const nearBa = findNearestPlaceName(-34.6037, -58.3816, null);
+    expect(nearBa.toLowerCase()).toContain("buenos aires");
   });
 
   it("clears orphan delegate chunk slots when workspace shrinks back below 96 KiB (Freenet #6819)", async () => {

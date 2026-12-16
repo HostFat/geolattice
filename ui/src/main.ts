@@ -35,7 +35,12 @@ import {
   parseKmlToFeatures,
 } from "./geo/geoExchange";
 import { computeCrossLayerJoin } from "./geo/spatialJoin";
-import { OfflinePlaceResult, searchOfflinePlaces, searchPointsAcrossLayers } from "./geo/placeSearch";
+import {
+  findNearestPlaceName,
+  OfflinePlaceResult,
+  searchOfflinePlaces,
+  searchPointsAcrossLayers,
+} from "./geo/placeSearch";
 import { BasemapTileManager } from "./map/basemapTileLoader";
 import { buildStandalonePackBuilderHtml } from "./map/tierCBuilderHtml";
 import {
@@ -2886,13 +2891,34 @@ async function bootstrap(): Promise<void> {
       if (tierCStatusEl) tierCStatusEl.textContent = `Freenet pack error: ${(err as Error).message}`;
     }
   });
+  document.getElementById("btn-tierc-copy-center")?.addEventListener("click", async () => {
+    const vp = map.getViewport();
+    const nearestCity = findNearestPlaceName(
+      vp.centerLat,
+      vp.centerLon,
+      map.getWorldMap(),
+      basemapTiles.getGlobalSearchEntries()
+    );
+    const clipText = `${nearestCity} | ${vp.centerLat.toFixed(4)}, ${vp.centerLon.toFixed(4)}`;
+    const ok = await copyTextReliable(clipText);
+    if (tierCStatusEl) {
+      tierCStatusEl.textContent = ok
+        ? `✓ Copied "${clipText}" — paste it into your downloaded geolattice-pack-builder.html!`
+        : `Copy manually: ${clipText}`;
+    }
+  });
   document.getElementById("btn-tierc-download-builder")?.addEventListener("click", () => {
     const vp = map.getViewport();
-    const activeName = layers[activeLayerIdx]?.name?.split("—")[0]?.trim() || "My City";
+    const nearestCity = findNearestPlaceName(
+      vp.centerLat,
+      vp.centerLon,
+      map.getWorldMap(),
+      basemapTiles.getGlobalSearchEntries()
+    );
     const html = buildStandalonePackBuilderHtml({
       lat: vp.centerLat,
       lon: vp.centerLon,
-      cityName: activeName,
+      cityName: nearestCity,
     });
     const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
     const a = document.createElement("a");
@@ -2906,7 +2932,7 @@ async function bootstrap(): Promise<void> {
     }, 1500);
     if (tierCStatusEl) {
       tierCStatusEl.textContent =
-        "✓ Downloaded geolattice-pack-builder.html (pre-filled with current map center). Open it in Chrome/Firefox outside Freenet!";
+        `✓ Downloaded geolattice-pack-builder.html pre-filled for "${nearestCity}" (${vp.centerLat.toFixed(4)}, ${vp.centerLon.toFixed(4)}). Open in Chrome/Brave/Firefox outside Freenet!`;
     }
   });
 

@@ -368,3 +368,57 @@ export function searchPointsAcrossLayers(
   scored.sort((a, b) => b.score - a.score);
   return scored.slice(0, limit).map((s) => s.item);
 }
+
+/**
+ * Find the closest known city/town name to `(lat, lon)` using offline `world-ne50m.glmap`
+ * + any loaded Freenet 73k `GLS2` entries (used to smart-prefill City Street Pack names).
+ */
+export function findNearestPlaceName(
+  lat: number,
+  lon: number,
+  worldMap: GlWorldMap | null,
+  globalSearchEntries?: readonly GlSearchIndexEntry[],
+  maxDistKm = 120
+): string {
+  const cosLat = Math.max(0.15, Math.cos((lat * Math.PI) / 180));
+  const approxKm = (aLat: number, aLon: number): number => {
+    const dy = (aLat - lat) * 111.0;
+    const dx = (aLon - lon) * 111.0 * cosLat;
+    return Math.hypot(dx, dy);
+  };
+
+  let bestName = "";
+  let bestDist = maxDistKm;
+
+  if (globalSearchEntries && globalSearchEntries.length > 0) {
+    for (let i = 0; i < globalSearchEntries.length; i++) {
+      const e = globalSearchEntries[i];
+      if (e.kind !== GltPoiKind.Capital && e.kind !== GltPoiKind.City && e.kind !== GltPoiKind.Town) continue;
+      if (Math.abs(e.lat - lat) > 1.5 || Math.abs(e.lon - lon) > 2.5) continue;
+      const d = approxKm(e.lat, e.lon);
+      if (d < bestDist) {
+        bestDist = d;
+        bestName = e.name;
+      }
+    }
+  }
+  if (worldMap) {
+    for (let i = 0; i < worldMap.cities.length; i++) {
+      const c = worldMap.cities[i];
+      const d = approxKm(c.lat, c.lon);
+      if (d < bestDist) {
+        bestDist = d;
+        bestName = c.name;
+      }
+    }
+  }
+  for (let i = 0; i < REFERENCE_CITIES.length; i++) {
+    const c = REFERENCE_CITIES[i];
+    const d = approxKm(c.lat, c.lon);
+    if (d < bestDist) {
+      bestDist = d;
+      bestName = c.name;
+    }
+  }
+  return bestName || `Area ${lat.toFixed(2)}, ${lon.toFixed(2)}`;
+}

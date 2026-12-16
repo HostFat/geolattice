@@ -4,11 +4,11 @@
  * GeoLattice itself is 100% Zero-CDN: Freenet's Content-Security-Policy sandbox
  * strictly blocks web apps from contacting external Internet servers (such as OpenStreetMap).
  * When a user explicitly clicks "Download Street Pack Builder (.html)", GeoLattice generates
- * this self-contained HTML tool locally in memory so the user can open it OUTSIDE Freenet
- * (in Chrome/Firefox/Brave on PC or Android), fetch OpenStreetMap street data for their city
- * with automatic multi-mirror failover, fast `out tags geom qt;` queries, 2x2 quadrant split
- * for large radii, and a live streaming download progress bar — then import the downloaded
- * file back into GeoLattice to compile into Tier C `GLT2` tiles and optionally publish to Freenet.
+ * this self-contained HTML tool locally in memory (pre-filled with the current map center
+ * and nearest city name) so the user can open it OUTSIDE Freenet (in Chrome/Firefox/Brave
+ * on PC or Android), fetch OpenStreetMap street data with automatic 4-mirror failover,
+ * fast `out tags geom qt;` queries, 2x2 quadrant split for large radii, custom mirror option,
+ * 1-tap Paste from GeoLattice, and a live streaming download progress bar.
  */
 
 function escapeHtmlAttr(s: string): string {
@@ -61,6 +61,7 @@ export function buildStandalonePackBuilderHtml(prefill?: {
       background: #0f172a; color: #f8fafc;
     }
     .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .row { display: flex; gap: 8px; align-items: center; }
     .btn {
       margin-top: 12px; cursor: pointer; font-weight: 700;
       background: #0284c7; border-color: #38bdf8; color: #fff;
@@ -87,15 +88,9 @@ export function buildStandalonePackBuilderHtml(prefill?: {
       background-size: 200% 100%;
       transition: width 180ms ease-out;
     }
-    .prog-bar.pulse {
-      animation: prog-shimmer 1.4s linear infinite;
-    }
-    .prog-bar.done {
-      background: #10b981;
-    }
-    .prog-bar.err {
-      background: #f43f5e;
-    }
+    .prog-bar.pulse { animation: prog-shimmer 1.4s linear infinite; }
+    .prog-bar.done { background: #10b981; }
+    .prog-bar.err { background: #f43f5e; }
     @keyframes prog-shimmer {
       0% { background-position: 200% 0; }
       100% { background-position: 0% 0; }
@@ -133,8 +128,16 @@ export function buildStandalonePackBuilderHtml(prefill?: {
 
     <div class="card">
       <h2>1. Choose City Center &amp; Radius</h2>
+      <p class="small" style="margin-top:0;">
+        Pre-filled automatically from your GeoLattice map center. Reusing this file for another city? Tap <strong>Copy Map Center</strong> in GeoLattice and paste below:
+      </p>
+      <div class="row" style="margin-bottom:6px;">
+        <input id="paste-coords-box" type="text" placeholder="Paste 'City | lat, lon' or 'lat, lon' from GeoLattice…" style="flex:1;font-size:0.84rem;" />
+        <button id="btn-paste-geolattice" class="btn-sec" type="button" style="width:auto;margin-top:0;white-space:nowrap;">📋 Paste</button>
+      </div>
+
       <label for="city-name">City / Area Name</label>
-      <input id="city-name" type="text" value="${cityStr}" placeholder="e.g. Buenos Aires Centro" />
+      <input id="city-name" type="text" value="${cityStr}" placeholder="e.g. Buenos Aires" />
 
       <div class="grid2">
         <div>
@@ -168,12 +171,16 @@ export function buildStandalonePackBuilderHtml(prefill?: {
 
       <label for="mirror">OpenStreetMap Overpass Mirror</label>
       <select id="mirror">
-        <option value="auto" selected>Auto (smart failover across 4 mirrors — recommended)</option>
-        <option value="overpass-api.de/api/interpreter">overpass-api.de (Main OSM)</option>
-        <option value="overpass.kumi.systems/api/interpreter">overpass.kumi.systems (Mirror)</option>
-        <option value="overpass.private.coffee/api/interpreter">overpass.private.coffee (Community Mirror)</option>
-        <option value="maps.mail.ru/osm/tools/overpass/api/interpreter">maps.mail.ru (Mirror)</option>
+        <option value="auto" selected>Auto (smart failover across 4 global mirrors — recommended)</option>
+        <option value="overpass.private.coffee/api/interpreter">overpass.private.coffee (Fast Community Global)</option>
+        <option value="overpass-api.de/api/interpreter">overpass-api.de (Main FOSSGIS Global)</option>
+        <option value="maps.vk.com/osm/tools/overpass/api/interpreter">maps.vk.com (High-Capacity Global)</option>
+        <option value="overpass.openstreetmap.ru/api/interpreter">overpass.openstreetmap.ru (Community Global)</option>
+        <option value="custom">Custom mirror endpoint…</option>
       </select>
+      <div id="custom-mirror-wrap" style="display:none;margin-top:6px;">
+        <input id="custom-mirror" type="text" placeholder="host/api/interpreter (e.g. overpass.osm.jp/api/interpreter)" />
+      </div>
 
       <button id="btn-use-gps" class="btn-sec" type="button">📍 Fill Coordinates from Browser GPS (optional)</button>
       <button id="btn-build" class="btn" type="button">⬇ Fetch OpenStreetMap Streets &amp; Save Pack File</button>
@@ -188,7 +195,7 @@ export function buildStandalonePackBuilderHtml(prefill?: {
         </div>
       </div>
 
-      <div id="status" class="status">Ready. Adjust coordinates/radius and tap Fetch.</div>
+      <div id="status" class="status">Ready. Coordinates are pre-filled from GeoLattice — tap Fetch to start.</div>
     </div>
 
     <div class="card">
@@ -208,21 +215,78 @@ export function buildStandalonePackBuilderHtml(prefill?: {
       const statusEl = $("status");
       const btnBuild = $("btn-build");
       const btnGps = $("btn-use-gps");
+      const btnPaste = $("btn-paste-geolattice");
+      const pasteBox = $("paste-coords-box");
+      const mirrorSelect = $("mirror");
+      const customMirrorWrap = $("custom-mirror-wrap");
+      const customMirrorInput = $("custom-mirror");
       const progWrap = $("prog-wrap");
       const progBar = $("prog-bar");
       const progLabel = $("prog-label");
       const progPct = $("prog-pct");
 
       const ALL_MIRRORS = [
-        "overpass-api.de/api/interpreter",
-        "overpass.kumi.systems/api/interpreter",
         "overpass.private.coffee/api/interpreter",
-        "maps.mail.ru/osm/tools/overpass/api/interpreter",
+        "overpass-api.de/api/interpreter",
+        "maps.vk.com/osm/tools/overpass/api/interpreter",
+        "overpass.openstreetmap.ru/api/interpreter",
       ];
 
       function setStatus(msg) {
         statusEl.textContent = msg;
       }
+
+      function applyPastedCoords(raw) {
+        const txt = String(raw || "").trim();
+        if (!txt) return false;
+        let city = "";
+        let coordPart = txt;
+        if (txt.includes("|")) {
+          const parts = txt.split("|");
+          city = parts[0].trim();
+          coordPart = parts.slice(1).join(" ").trim();
+        }
+        const m = coordPart.match(/(-?\\d{1,2}\\.\\d+)\\s*[,\\s]+\\s*(-?\\d{1,3}\\.\\d+)/);
+        if (!m) return false;
+        const lat = Number(m[1]);
+        const lon = Number(m[2]);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -85 || lat > 85 || lon < -180 || lon > 180) {
+          return false;
+        }
+        $("lat").value = lat.toFixed(4);
+        $("lon").value = lon.toFixed(4);
+        if (city) $("city-name").value = city.slice(0, 48);
+        setStatus("✓ Applied coordinates from GeoLattice: " + (city ? city + " · " : "") + lat.toFixed(4) + ", " + lon.toFixed(4));
+        return true;
+      }
+
+      pasteBox.addEventListener("input", () => {
+        if (applyPastedCoords(pasteBox.value)) pasteBox.value = "";
+      });
+
+      btnPaste.addEventListener("click", async () => {
+        if (pasteBox.value.trim()) {
+          if (!applyPastedCoords(pasteBox.value)) setStatus("Could not parse coordinates. Format: 'City | lat, lon' or 'lat, lon'.");
+          else pasteBox.value = "";
+          return;
+        }
+        if (navigator.clipboard && typeof navigator.clipboard.readText === "function") {
+          try {
+            const clip = await navigator.clipboard.readText();
+            if (applyPastedCoords(clip)) return;
+            setStatus("Clipboard did not contain coordinates. Paste manually into the box on the left.");
+            return;
+          } catch {
+            // fallback to manual paste
+          }
+        }
+        pasteBox.focus();
+        setStatus("Long-press inside the Paste box on the left and tap Paste (browser blocks automatic clipboard read on local files).");
+      });
+
+      mirrorSelect.addEventListener("change", () => {
+        customMirrorWrap.style.display = mirrorSelect.value === "custom" ? "block" : "none";
+      });
 
       function setProgress(pct, label, state) {
         progWrap.style.display = "block";
@@ -314,7 +378,6 @@ export function buildStandalonePackBuilderHtml(prefill?: {
               throw new Error(lastErr);
             }
 
-            // Stream response body so the user sees live KB/MB download progress!
             const totalLen = Number(resp.headers.get("content-length") || "0");
             let jsonText = "";
             if (resp.body && typeof resp.body.getReader === "function") {
@@ -371,7 +434,14 @@ export function buildStandalonePackBuilderHtml(prefill?: {
 
       btnGps.addEventListener("click", () => {
         if (!navigator.geolocation) {
-          setStatus("Browser geolocation unavailable here.");
+          setStatus("Browser geolocation unavailable here. Use the coordinates pre-filled by GeoLattice or paste them above.");
+          return;
+        }
+        if (typeof window !== "undefined" && window.isSecureContext === false) {
+          setStatus(
+            "Your browser blocks GPS on local files (file:// / content://).\\n" +
+            "Good news: your coordinates are already pre-filled from GeoLattice! Or tap 'Copy Map Center' in GeoLattice and paste above."
+          );
           return;
         }
         setStatus("Requesting browser GPS coordinates…");
@@ -379,9 +449,19 @@ export function buildStandalonePackBuilderHtml(prefill?: {
           (pos) => {
             $("lat").value = pos.coords.latitude.toFixed(4);
             $("lon").value = pos.coords.longitude.toFixed(4);
-            setStatus("Filled coordinates: " + $("lat").value + ", " + $("lon").value);
+            setStatus("✓ Filled coordinates from GPS: " + $("lat").value + ", " + $("lon").value);
           },
-          (err) => setStatus("GPS error: " + (err.message || err.code)),
+          (err) => {
+            const msg = String((err && err.message) || err.code || "");
+            if (/secure|origin|denied|permission/i.test(msg)) {
+              setStatus(
+                "Browser blocked GPS on this local file (" + msg + ").\\n" +
+                "Use the coordinates already pre-filled by GeoLattice, or tap 'Copy Map Center' in GeoLattice and paste above."
+              );
+            } else {
+              setStatus("GPS error: " + msg);
+            }
+          },
           { enableHighAccuracy: false, timeout: 12000 }
         );
       });
@@ -392,16 +472,25 @@ export function buildStandalonePackBuilderHtml(prefill?: {
         const lon = Number($("lon").value);
         const radiusKm = Number($("radius").value) || 4;
         const detail = $("detail").value;
-        const mirrorChoice = $("mirror").value;
+        const mirrorChoice = mirrorSelect.value;
         if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -85 || lat > 85 || lon < -180 || lon > 180) {
           setStatus("Invalid latitude/longitude.");
           return;
         }
 
-        const mirrors =
-          mirrorChoice === "auto"
-            ? ALL_MIRRORS
-            : [mirrorChoice, ...ALL_MIRRORS.filter((m) => m !== mirrorChoice)];
+        let mirrors;
+        if (mirrorChoice === "custom") {
+          const rawCustom = (customMirrorInput.value || "").trim().replace(/^https?:\\/\\//i, "").replace(/^\\/+/, "");
+          if (!rawCustom || !rawCustom.includes(".")) {
+            setStatus("Enter a valid custom Overpass host/path (e.g. overpass.osm.jp/api/interpreter).");
+            return;
+          }
+          mirrors = [rawCustom, ...ALL_MIRRORS];
+        } else if (mirrorChoice === "auto") {
+          mirrors = ALL_MIRRORS;
+        } else {
+          mirrors = [mirrorChoice, ...ALL_MIRRORS.filter((m) => m !== mirrorChoice)];
+        }
 
         const dLat = radiusKm / 111.0;
         const dLon = radiusKm / (111.0 * Math.max(0.2, Math.cos((lat * Math.PI) / 180)));
@@ -410,7 +499,6 @@ export function buildStandalonePackBuilderHtml(prefill?: {
         const minLon = lon - dLon;
         const maxLon = lon + dLon;
 
-        // For large radii (>= 7 km), auto-split into 2x2 quadrants to prevent Overpass 502/504 timeouts!
         const split = radiusKm >= 7 ? 2 : 1;
         const boxes = [];
         for (let gy = 0; gy < split; gy++) {
