@@ -2420,7 +2420,9 @@ async function bootstrap(): Promise<void> {
       scorePill.textContent = "S: —";
       powPill.textContent = "Genesis: —";
       renderComposerTargetBanner(undefined);
+      syncLayerDependentControls(undefined);
       if (layerPackBannerEl) layerPackBannerEl.style.display = "none";
+      if (nearbyFeedSummaryEl) nearbyFeedSummaryEl.textContent = "Nearby & Recent Activity (0)";
       if (nearbyFeedListEl) nearbyFeedListEl.innerHTML = `<div class="muted" style="padding:4px;">No active layer.</div>`;
       return;
     }
@@ -2651,6 +2653,34 @@ async function bootstrap(): Promise<void> {
     renderLayerRecommendedPackBanner(layer);
     renderNearbyFeed(layer, filteredVisible);
     renderComposerTargetBanner(layer);
+    syncLayerDependentControls(layer);
+  }
+
+  function syncLayerDependentControls(layer: CivicLayer | undefined): void {
+    const hasLayer = Boolean(layer);
+    const layerBtnIds = [
+      "btn-share-active-layer",
+      "btn-layer-still-valid",
+      "btn-hide-active-layer",
+      "btn-fav-layer",
+      "btn-export-geojson",
+      "btn-export-kml",
+      "btn-export-gpx",
+      "btn-export-snapshot",
+      "btn-freenet-put-layer",
+      "reset-view",
+    ];
+    for (const id of layerBtnIds) {
+      const btn = document.getElementById(id) as HTMLButtonElement | null;
+      if (btn) btn.disabled = !hasLayer;
+    }
+    const btnHideDemos = document.getElementById("btn-hide-all-demos") as HTMLButtonElement | null;
+    if (btnHideDemos) {
+      const visibleSamples = layers.filter(
+        (l) => DEFAULT_DEMO_LAYER_IDS.has(l.layerId) && !l.freenetLayerContractId && !hiddenLayerIds.has(l.layerId)
+      ).length;
+      btnHideDemos.style.display = visibleSamples > 0 ? "inline-flex" : "none";
+    }
   }
 
   function centerOnActiveLayer(): void {
@@ -5104,11 +5134,7 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  document.getElementById("btn-share-active-layer")?.addEventListener("click", () => {
-    const layer = layers[activeLayerIdx];
-    if (layer) openShareModal(layer);
-  });
-  document.getElementById("btn-fit-points")?.addEventListener("click", () => {
+  function fitActiveLayerViewport(): void {
     const layer = layers[activeLayerIdx];
     if (!layer) return;
     const coords: Coord[] = [];
@@ -5134,6 +5160,11 @@ async function bootstrap(): Promise<void> {
       }
     }
     map.fitBounds(coords, layer.center, layer.defaultZoom ?? 10.5);
+  }
+
+  document.getElementById("btn-share-active-layer")?.addEventListener("click", () => {
+    const layer = layers[activeLayerIdx];
+    if (layer) openShareModal(layer);
   });
   btnShareLastPoint.addEventListener("click", () => {
     if (!lastPublishedShareCtx) return;
@@ -5459,7 +5490,7 @@ async function bootstrap(): Promise<void> {
   });
   document.getElementById("reset-view")?.addEventListener("click", () => {
     userHasMovedMap = true;
-    centerOnActiveLayer();
+    fitActiveLayerViewport();
   });
 
   tmSlider.addEventListener("input", () => {

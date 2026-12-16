@@ -308,6 +308,11 @@ button:hover,
   border-color: var(--accent);
 }
 
+button:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
 button.primary {
   background: #0284c7;
   border-color: #38bdf8;

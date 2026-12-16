@@ -36,7 +36,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
           <div class="zoom-controls">
             <button id="zoom-in" title="Zoom in">+</button>
             <button id="zoom-out" title="Zoom out">−</button>
-            <button id="reset-view" title="Center map on active layer">⌂</button>
+            <button id="reset-view" title="Fit map to active layer points & shards (or layer center)">⌂</button>
             <button type="button" id="btn-toggle-hubs" title="Toggle spatial Layer Hub Pins on map (auto-enabled when zoomed out <= z7)">🌐</button>
             <button type="button" id="btn-gps-open" title="Opt-in GPS Privacy (disabled by default)">⌖</button>
             <button type="button" id="btn-toggle-hd-map" class="hd-btn hd-active" aria-pressed="true" title="HD Basemap Tiles from Freenet (10m roads, rail, urban areas, airports, 71k towns at z >= 6.5) — click to toggle">HD</button>
@@ -580,10 +580,8 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <div id="layer-buckets-row" class="badge-list" style="margin-top:0;margin-bottom:6px;"></div>
             <div class="row">
               <button id="btn-freenet-discover-ldi" title="Discover layers & shards near the current map center, active layer, and Global tier">Discover Here (LDI)</button>
-              <button id="btn-layer-still-valid" class="primary">✓ Still Valid</button>
-              <button type="button" id="btn-fit-points" title="Fit map viewport to all points & shards in this layer">Fit</button>
-              <button type="button" id="btn-measure-toggle" title="Measure distance & area on the map (multi-point ruler)">📏</button>
-              <button type="button" id="btn-share-active-layer" title="Create a shareable Freenet link, Map Card PNG & QR for this layer">🔗</button>
+              <button type="button" id="btn-share-active-layer" class="primary" title="Create a shareable Freenet link, Map Card PNG & QR for this layer">🔗 Share</button>
+              <button id="btn-layer-still-valid" title="Sign an Evergreen Still Valid vote so this layer stays discoverable">✓ Still Valid</button>
             </div>
             <div class="row">
               <button id="btn-hide-active-layer" title="Hide the active layer locally (samples or Freenet layers)">Hide Layer</button>
