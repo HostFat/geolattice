@@ -8793,7 +8793,39 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  document.getElementById("btn-freenet-export-mnemonic")?.addEventListener("click", async () => {
+  const btnExportMnemonic = document.getElementById("btn-freenet-export-mnemonic") as HTMLButtonElement | null;
+  const freenetBackupDetails = document.getElementById("freenet-backup-details") as HTMLDetailsElement | null;
+  let mnemonicRevealed = false;
+
+  function hideRevealedMnemonic(silent = false): void {
+    mnemonicRevealed = false;
+    if (freenetMnemonicGrid) {
+      freenetMnemonicGrid.innerHTML = "";
+      freenetMnemonicGrid.style.display = "none";
+    }
+    if (freenetMnemonicBox) freenetMnemonicBox.value = "";
+    if (btnCopyMnemonic) btnCopyMnemonic.style.display = "none";
+    if (btnExportMnemonic) {
+      btnExportMnemonic.textContent = "Export 24 Words";
+      btnExportMnemonic.classList.add("primary");
+      btnExportMnemonic.title = "Reveal your 24-word BIP39 recovery phrase from user-delegate";
+    }
+    if (!silent) {
+      freenetSyncStatus.textContent = "24-word BIP39 recovery phrase hidden & cleared from screen.";
+    }
+  }
+
+  freenetBackupDetails?.addEventListener("toggle", () => {
+    if (!freenetBackupDetails.open && mnemonicRevealed) {
+      hideRevealedMnemonic(true);
+    }
+  });
+
+  btnExportMnemonic?.addEventListener("click", async () => {
+    if (mnemonicRevealed) {
+      hideRevealedMnemonic(false);
+      return;
+    }
     if (!freenetWs?.delegateReady) {
       freenetSyncStatus.textContent = "Active user-delegate required to export 24-word BIP39 phrase.";
       return;
@@ -8810,6 +8842,10 @@ async function bootstrap(): Promise<void> {
         freenetMnemonicGrid.style.display = "grid";
       }
       if (btnCopyMnemonic) btnCopyMnemonic.style.display = "inline-flex";
+      mnemonicRevealed = true;
+      btnExportMnemonic.textContent = "Hide 24 Words";
+      btnExportMnemonic.classList.remove("primary");
+      btnExportMnemonic.title = "Hide & clear the 24-word BIP39 recovery phrase from screen";
       freenetSyncStatus.textContent = `Exported 24-word BIP39 phrase for pk:${freenetWs.identityPublicKeyHex?.slice(0, 12)}… (save offline!).`;
     } catch (err) {
       freenetSyncStatus.textContent = `Export 24 words error: ${(err as Error).message}`;
@@ -8827,6 +8863,7 @@ async function bootstrap(): Promise<void> {
 
   document.getElementById("btn-freenet-restore-mnemonic")?.addEventListener("click", async () => {
     await importSeedMaterial(freenetMnemonicBox?.value ?? "", freenetMnemonicBox);
+    if (mnemonicRevealed) hideRevealedMnemonic(true);
   });
 
   document.getElementById("btn-freenet-export-seed")?.addEventListener("click", async () => {

@@ -429,6 +429,24 @@ async function main() {
     await root.locator("#btn-share-close").click();
     console.log(`[mobile-audit] Share modal + Freenet/Local links + Offline QR (${qrWidth}px) verified cleanly at 390x844!`);
 
+    // 9. BIP39 24-word Backup reveal & Hide/Clear toggle
+    await root.locator("#freenet-backup-details > summary").click();
+    await root.locator("#btn-freenet-export-mnemonic").click();
+    await root.locator("#freenet-mnemonic-grid .mnemonic-word").nth(23).waitFor({ timeout: 5_000 });
+    const hideBtnLabel = (await root.locator("#btn-freenet-export-mnemonic").textContent())?.trim();
+    const boxWords = ((await root.locator("#freenet-mnemonic-box").inputValue()) || "").trim().split(/\s+/);
+    if (hideBtnLabel !== "Hide 24 Words" || boxWords.length !== 24) {
+      throw new Error(`Expected "Hide 24 Words" & 24 words after export, got label="${hideBtnLabel}", count=${boxWords.length}`);
+    }
+    await root.locator("#btn-freenet-export-mnemonic").click();
+    await root.locator("#freenet-mnemonic-grid").waitFor({ state: "hidden", timeout: 3_000 });
+    const clearedBoxVal = await root.locator("#freenet-mnemonic-box").inputValue();
+    const resetBtnLabel = (await root.locator("#btn-freenet-export-mnemonic").textContent())?.trim();
+    if (clearedBoxVal !== "" || resetBtnLabel !== "Export 24 Words") {
+      throw new Error(`Expected Hide 24 Words to wipe textarea & reset button, got box="${clearedBoxVal}", label="${resetBtnLabel}"`);
+    }
+    console.log(`[mobile-audit] BIP39 Export 24 Words <-> Hide 24 Words toggle & secret wipe verified!`);
+
     if (consoleErrors.length > 0) throw new Error(`Console errors: ${consoleErrors.join(" | ")}`);
     if (pageErrors.length > 0) throw new Error(`Page errors: ${pageErrors.join(" | ")}`);
     if (externalRequests.length > 0) throw new Error(`Zero-CDN violation: ${externalRequests.join(", ")}`);
