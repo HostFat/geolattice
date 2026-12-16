@@ -85,6 +85,9 @@ export class BasemapTileManager {
     this.enabled = enabled;
     if (!enabled) {
       this.pendingQueue.length = 0;
+    } else {
+      // Clear previous fetch cooldowns so toggling HD OFF -> ON immediately retries missing P2P tiles
+      this.failedUntil.clear();
     }
     this.onUpdate();
   }

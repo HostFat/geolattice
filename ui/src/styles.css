@@ -1033,8 +1033,7 @@ details.collapsible-section[open] > summary {
     font-size: 12px;
   }
 
-  .topbar .topbar-icon-btn,
-  .topbar .topbar-new-btn {
+  .topbar .topbar-icon-btn {
     width: 34px;
     min-width: 34px;
     min-height: 34px;
@@ -1043,13 +1042,43 @@ details.collapsible-section[open] > summary {
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    font-size: 15px;
-    line-height: 1;
   }
 
-  .topbar .topbar-new-btn {
-    font-size: 17px;
+  .panel-edge-tab {
+    position: fixed;
+    right: 0;
+    top: 42%;
+    transform: translateY(-50%);
+    z-index: 26;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    min-width: 28px;
+    min-height: 58px;
+    padding: 10px 4px;
+    border-radius: 10px 0 0 10px;
+    border: 1px solid rgba(56, 189, 248, 0.55);
+    border-right: none;
+    background: rgba(15, 23, 42, 0.94);
+    color: var(--accent);
+    font-size: 14px;
     font-weight: 700;
+    box-shadow: -4px 4px 16px rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(8px);
+    cursor: pointer;
+    transition: top 0.2s ease, transform 0.2s ease, background 0.15s ease;
+  }
+
+  .panel-edge-tab.panel-open {
+    top: 66px;
+    transform: none;
+    z-index: 36;
+    min-height: 40px;
+    width: 32px;
+    background: rgba(30, 41, 59, 0.96);
+    border-color: rgba(248, 113, 113, 0.55);
+    color: #f8fafc;
   }
 
   .layer-explorer-card {
@@ -1655,6 +1684,34 @@ details.collapsible-section[open] > summary {
   white-space: nowrap;
   flex-shrink: 0;
 }
+.mnemonic-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  margin-bottom: 6px;
+  padding: 6px;
+  border-radius: 7px;
+  background: rgba(9, 16, 29, 0.85);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+}
+.mnemonic-word {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10.5px;
+  color: #e2e8f0;
+  background: rgba(30, 41, 59, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 5px;
+  padding: 2px 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mnemonic-word .mn-idx {
+  color: #7dd3fc;
+  margin-right: 3px;
+  font-size: 9.5px;
+}
+
 @media (max-width: 860px) {
   .map-context-hint-wrap,
   .map-action-toast-wrap {

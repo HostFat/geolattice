@@ -432,6 +432,12 @@ export class FreenetWsClient {
     else this.notFoundCache.clear();
   }
 
+  public clearPublicChunkNegativeCache(): void {
+    for (const k of Array.from(this.notFoundCache.keys())) {
+      if (k.startsWith("pub:")) this.notFoundCache.delete(k);
+    }
+  }
+
   /** Bound concurrent streaming PUTs to <= 2 (respects Freenet v0.2.177 #6802 streaming PUT cap). */
   private async withPutConcurrencySlot<T>(fn: () => Promise<T>): Promise<T> {
     const MAX_CONCURRENT_PUTS = 2;

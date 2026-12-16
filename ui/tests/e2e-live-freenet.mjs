@@ -321,6 +321,10 @@ async function main() {
     console.log(`[live-freenet-e2e] Point A Share Link + Offline QR OK (${sharedPointFreenetUrl.length} chars, single #).`);
 
     // Export User A's workspace quickly to grab the exact MediaChunkContract ID and verify exif=none on Freenet!
+    const backupDet = root.locator("#freenet-backup-details");
+    if ((await backupDet.getAttribute("open")) === null) {
+      await backupDet.locator("summary").click();
+    }
     const [dlA] = await Promise.all([
       page.waitForEvent("download"),
       root.locator("#btn-freenet-export-ws").click(),

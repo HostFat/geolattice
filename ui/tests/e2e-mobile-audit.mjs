@@ -119,18 +119,27 @@ async function main() {
     }
     const mobileBrand = (await root.locator("#brand-title").textContent())?.trim();
     const mobilePanelClosed = (await root.locator("#btn-panel-toggle").textContent())?.trim();
-    const mobileNewLabelHidden = await root.locator("#btn-new-layer-open .new-btn-label").isHidden();
+    const edgeTabBox = await root.locator("#btn-panel-toggle").boundingBox();
     const tmTruncated = await root.locator("#tm-label").evaluate((el) => el.scrollWidth > el.clientWidth + 1);
-    if (mobileBrand !== "GeoLattice" || mobilePanelClosed !== "☰" || !mobileNewLabelHidden || tmTruncated) {
+    if (
+      mobileBrand !== "GeoLattice" ||
+      mobilePanelClosed !== "◀" ||
+      !edgeTabBox ||
+      edgeTabBox.x + edgeTabBox.width < 385 ||
+      boxesOverlap(topbarBox, edgeTabBox) ||
+      boxesOverlap(tmBox, edgeTabBox) ||
+      tmTruncated
+    ) {
       throw new Error(
-        `Mobile compact chrome mismatch: brand="${mobileBrand}", panel="${mobilePanelClosed}", newLabelHidden=${mobileNewLabelHidden}, tmTruncated=${tmTruncated}`
+        `Mobile compact chrome mismatch: brand="${mobileBrand}", panel="${mobilePanelClosed}", edgeTab=${JSON.stringify(edgeTabBox)}, tmTruncated=${tmTruncated}`
       );
     }
-    console.log(`[mobile-audit] Single-row mobile topbar (${Math.round(topbarBox.height)}px), "+" & "☰" icons, and untruncated 2-row Time Machine verified!`);
+    console.log(`[mobile-audit] Single-row wide mobile topbar (${Math.round(topbarBox.height)}px), right-edge panel tab "◀", and untruncated 2-row Time Machine verified!`);
     console.log(`[mobile-audit] Zero overlap & zero horizontal overflow verified at 390x844!`);
 
-    // 2. Open + New modal, verify backdrop click closes it, then reopen & reset demo for clean test
-    await root.locator("#btn-new-layer-open").click();
+    // 2. Open + New Layer via Layer Explorer header (#btn-le-new-layer), verify backdrop click closes it, then reset demo
+    await root.locator("#btn-layer-explorer").click();
+    await root.locator("#btn-le-new-layer").click();
     const nlBox = await root.locator("#new-layer-modal .modal-card").boundingBox();
     if (!nlBox || nlBox.width > 390 || nlBox.height > 844) {
       throw new Error(`New Layer modal overflows 390x844: ${JSON.stringify(nlBox)}`);
@@ -138,7 +147,8 @@ async function main() {
     // Click outside the modal card on the dark backdrop -> modal must close!
     await root.locator("#new-layer-modal").click({ position: { x: 6, y: 6 } });
     await root.locator("#new-layer-modal").waitFor({ state: "hidden", timeout: 5_000 });
-    await root.locator("#btn-new-layer-open").click();
+    await root.locator("#btn-layer-explorer").click();
+    await root.locator("#btn-le-new-layer").click();
     await root.locator("#btn-reset-demo").click();
     await page.waitForTimeout(400);
 

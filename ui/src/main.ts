@@ -1,4 +1,5 @@
 import "./styles.css";
+import { entropyHexToMnemonic24, parseSeedInputToHex } from "./crypto/bip39";
 import {
   bytesToHex,
   decodedBucketPointToCivic,
@@ -965,9 +966,10 @@ async function bootstrap(): Promise<void> {
     sidebar.style.transform = "";
     sidebar.classList.toggle("open", open);
     if (btnPanelToggle) {
-      btnPanelToggle.textContent = open ? "✕" : "☰";
+      btnPanelToggle.classList.toggle("panel-open", open);
+      btnPanelToggle.textContent = open ? "✕" : "◀";
       btnPanelToggle.setAttribute("aria-label", open ? "Close Panel" : "Open Panel");
-      btnPanelToggle.title = open ? "Close Panel" : "Open Panel";
+      btnPanelToggle.title = open ? "Close GeoLattice Panel" : "Open GeoLattice Panel";
     }
   }
   btnPanelToggle?.addEventListener("click", () => setSheetOpen(!sidebar.classList.contains("open")));
@@ -1090,7 +1092,7 @@ async function bootstrap(): Promise<void> {
     });
   });
 
-  document.getElementById("btn-new-layer-open")?.addEventListener("click", () => {
+  function openNewLayerModal(): void {
     const vp = map.getViewport();
     nlLat.value = vp.centerLat.toFixed(4);
     nlLon.value = vp.centerLon.toFixed(4);
@@ -1101,6 +1103,11 @@ async function bootstrap(): Promise<void> {
     updatePersistenceNotice();
     newLayerModal.style.display = "flex";
     nlName.focus();
+  }
+  document.getElementById("btn-new-layer-open")?.addEventListener("click", openNewLayerModal);
+  document.getElementById("btn-le-new-layer")?.addEventListener("click", () => {
+    layerExplorer?.close();
+    openNewLayerModal();
   });
   document.getElementById("btn-new-layer-close")?.addEventListener("click", () => {
     newLayerModal.style.display = "none";
@@ -3522,11 +3529,23 @@ async function bootstrap(): Promise<void> {
   });
 
   btnToggleHdMap?.addEventListener("click", () => {
-    basemapTiles.setEnabled(!basemapTiles.isEnabled());
-    const on = basemapTiles.isEnabled();
-    vitalityStatus.textContent = on
-      ? "HD Basemap (Freenet Tier B tiles) enabled for zoom >= 6.5."
-      : "HD Basemap disabled — using lightweight offline Tier A vector map.";
+    const nextOn = !basemapTiles.isEnabled();
+    if (nextOn) {
+      freenetWs?.clearPublicChunkNegativeCache();
+    }
+    basemapTiles.setEnabled(nextOn);
+    const st = basemapTiles.getStatus();
+    if (nextOn) {
+      const detail =
+        st.visibleLoaded > 0
+          ? `${st.visibleLoaded}/${st.visibleTotal} HD tile(s) ready`
+          : st.loadingCount > 0
+            ? `loading ${st.loadingCount} HD tile(s) from Freenet…`
+            : "enabled for zoom >= 6.5 (pan/zoom to fetch Freenet HD tiles)";
+      vitalityStatus.textContent = `HD Basemap ON — ${detail}.`;
+    } else {
+      vitalityStatus.textContent = "HD Basemap disabled — using lightweight offline Tier A vector map.";
+    }
   });
 
   // ============================================================================
@@ -8312,9 +8331,9 @@ async function bootstrap(): Promise<void> {
         restoredNote = ` · workspace restore skipped (${(loadErr as Error).message})`;
       }
 
-      // Activate on-demand Freenet Tier B HD basemap tiles, Tier C City Street Packs & lazy 73k global search immediately
+      // Activate on-demand Freenet Tier B HD basemap tiles (12s P2P timeout for mobile/remote peers), Tier C & 73k search
       basemapTiles.setFetcher((blake3Hex, contractId) =>
-        freenetWs ? freenetWs.fetchImmutablePublicChunk(blake3Hex, contractId) : Promise.resolve(null)
+        freenetWs ? freenetWs.fetchImmutablePublicChunk(blake3Hex, contractId, 12_000) : Promise.resolve(null)
       );
       tierCPacks.setFetcher(async (blake3Hex, contractId) => {
         if (!freenetWs) return null;
@@ -8582,6 +8601,89 @@ async function bootstrap(): Promise<void> {
     await initAndRestoreDelegate();
   });
 
+  const freenetMnemonicBox = document.getElementById("freenet-mnemonic-box") as HTMLTextAreaElement | null;
+  const freenetMnemonicGrid = document.getElementById("freenet-mnemonic-grid") as HTMLElement | null;
+  const btnCopyMnemonic = document.getElementById("btn-freenet-copy-mnemonic") as HTMLButtonElement | null;
+
+  async function importSeedMaterial(rawInput: string, clearEl?: HTMLInputElement | HTMLTextAreaElement | null): Promise<void> {
+    if (!freenetWs?.delegateReady) {
+      freenetSyncStatus.textContent = "Active user-delegate required to import identity seed.";
+      return;
+    }
+    let parsed: { seedHex: string; format: "bip39-24" | "hex-64" };
+    try {
+      parsed = parseSeedInputToHex(rawInput);
+    } catch (err) {
+      freenetSyncStatus.textContent = `Invalid seed/mnemonic: ${(err as Error).message}`;
+      return;
+    }
+    const fmtLabel = parsed.format === "bip39-24" ? "24-word BIP39 phrase" : "64-hex seed";
+    const confirmedSeed = await openAppConfirm({
+      title: "Restore / Overwrite Identity?",
+      message:
+        `Overwrite the current Ed25519 identity in user-delegate using this ${fmtLabel}? Make sure you backed up the existing 24 words first.`,
+      confirmLabel: "Restore Identity",
+      danger: true,
+    });
+    if (!confirmedSeed) {
+      freenetSyncStatus.textContent = "Seed import cancelled.";
+      return;
+    }
+    try {
+      const pk = await freenetWs.importBackupSeedHex(parsed.seedHex);
+      pqSeedCache = null;
+      freenetIdentityStatus.textContent = `Identity: pk:${pk.slice(0, 16)}… (imported into user-delegate v0.4)`;
+      freenetIdentityStatus.dataset.pk = pk;
+      freenetIdentityStatus.title = `Full Ed25519 public key: ${pk}`;
+      if (clearEl) clearEl.value = "";
+      if (freenetMnemonicGrid) {
+        freenetMnemonicGrid.style.display = "none";
+        freenetMnemonicGrid.innerHTML = "";
+      }
+      if (btnCopyMnemonic) btnCopyMnemonic.style.display = "none";
+      refreshLayerView();
+      freenetSyncStatus.textContent = `Imported Ed25519 identity pk:${pk.slice(0, 14)}… into user-delegate (${fmtLabel}).`;
+    } catch (err) {
+      freenetSyncStatus.textContent = `Import seed error: ${(err as Error).message}`;
+    }
+  }
+
+  document.getElementById("btn-freenet-export-mnemonic")?.addEventListener("click", async () => {
+    if (!freenetWs?.delegateReady) {
+      freenetSyncStatus.textContent = "Active user-delegate required to export 24-word BIP39 phrase.";
+      return;
+    }
+    try {
+      const seedHex = await freenetWs.exportBackupSeedHex();
+      const mnemonic = entropyHexToMnemonic24(seedHex);
+      const words = mnemonic.split(" ");
+      if (freenetMnemonicBox) freenetMnemonicBox.value = mnemonic;
+      if (freenetMnemonicGrid) {
+        freenetMnemonicGrid.innerHTML = words
+          .map((w, i) => `<span class="mnemonic-word"><span class="mn-idx">${i + 1}.</span>${w}</span>`)
+          .join("");
+        freenetMnemonicGrid.style.display = "grid";
+      }
+      if (btnCopyMnemonic) btnCopyMnemonic.style.display = "inline-flex";
+      freenetSyncStatus.textContent = `Exported 24-word BIP39 phrase for pk:${freenetWs.identityPublicKeyHex?.slice(0, 12)}… (save offline!).`;
+    } catch (err) {
+      freenetSyncStatus.textContent = `Export 24 words error: ${(err as Error).message}`;
+    }
+  });
+
+  btnCopyMnemonic?.addEventListener("click", async () => {
+    const val = freenetMnemonicBox?.value.trim() ?? "";
+    if (!val) return;
+    const copied = await copyTextReliable(val);
+    freenetSyncStatus.textContent = copied
+      ? "✓ 24-word BIP39 phrase copied to clipboard (paste into an offline backup & clear clipboard)."
+      : "Select & copy the 24 words above.";
+  });
+
+  document.getElementById("btn-freenet-restore-mnemonic")?.addEventListener("click", async () => {
+    await importSeedMaterial(freenetMnemonicBox?.value ?? "", freenetMnemonicBox);
+  });
+
   document.getElementById("btn-freenet-export-seed")?.addEventListener("click", async () => {
     if (!freenetWs?.delegateReady) {
       freenetSyncStatus.textContent = "Active user-delegate required to export identity seed.";
@@ -8597,38 +8699,7 @@ async function bootstrap(): Promise<void> {
   });
 
   document.getElementById("btn-freenet-import-seed")?.addEventListener("click", async () => {
-    if (!freenetWs?.delegateReady) {
-      freenetSyncStatus.textContent = "Active user-delegate required to import identity seed.";
-      return;
-    }
-    const seed = freenetSeedBox.value.trim();
-    if (!/^[0-9a-f]{64}$/i.test(seed)) {
-      freenetSyncStatus.textContent = "Enter a valid 64-character hex Ed25519 seed first.";
-      return;
-    }
-    const confirmedSeed = await openAppConfirm({
-      title: "Overwrite Identity Seed?",
-      message:
-        "Overwrite the current 'default' Ed25519 identity in user-delegate with this seed? Make sure you backed up the existing seed first.",
-      confirmLabel: "Import Seed",
-      danger: true,
-    });
-    if (!confirmedSeed) {
-      freenetSyncStatus.textContent = "Seed import cancelled.";
-      return;
-    }
-    try {
-      const pk = await freenetWs.importBackupSeedHex(seed);
-      pqSeedCache = null;
-      freenetIdentityStatus.textContent = `Identity: pk:${pk.slice(0, 16)}… (imported into user-delegate v0.4)`;
-      freenetIdentityStatus.dataset.pk = pk;
-      freenetIdentityStatus.title = `Full Ed25519 public key: ${pk}`;
-      freenetSeedBox.value = "";
-      refreshLayerView();
-      freenetSyncStatus.textContent = `Imported Ed25519 identity pk:${pk.slice(0, 14)}… into user-delegate.`;
-    } catch (err) {
-      freenetSyncStatus.textContent = `Import seed error: ${(err as Error).message}`;
-    }
+    await importSeedMaterial(freenetSeedBox.value, freenetSeedBox);
   });
 
   document.getElementById("btn-copy-pq-bundle")?.addEventListener("click", async () => {

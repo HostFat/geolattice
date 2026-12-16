@@ -26,8 +26,6 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             <span class="layer-picker-caret">▾</span>
           </button>
           <button id="btn-fav-layer" class="topbar-icon-btn" title="Pin to Favorites ★">☆</button>
-          <button id="btn-new-layer-open" class="primary topbar-new-btn" title="Create new layer"><span class="new-btn-plus">+</span><span class="new-btn-label"> New</span></button>
-          <button id="btn-panel-toggle" class="mobile-only topbar-icon-btn" aria-label="Toggle Panel" title="Toggle Panel">☰</button>
           <button type="button" id="node-status" class="pill hide-mobile node-status-btn" title="Freenet node status — click to reconnect">Node: checking…</button>
           <button id="btn-about-open" class="pill hide-mobile" style="cursor:pointer;">About</button>
         </div>
@@ -290,7 +288,8 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               <h3 style="margin:0;">Layer Explorer</h3>
               ${helpIconHtml("layer-explorer")}
             </div>
-            <div style="display:flex;gap:6px;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+              <button type="button" id="btn-le-new-layer" class="primary" title="Create a new map layer">+ New Layer</button>
               <button type="button" id="btn-le-discover" title="Query Freenet LDI shards near the current map center & Global tier">Discover Here (LDI)</button>
               <button type="button" id="btn-le-close">Close ✕</button>
             </div>
@@ -552,6 +551,9 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
         </div>
       </div>
 
+      <!-- RIGHT-EDGE PULL TAB TO OPEN/CLOSE GEOLATTICE PANEL ON MOBILE -->
+      <button type="button" id="btn-panel-toggle" class="mobile-only panel-edge-tab" aria-label="Open Panel" title="Open GeoLattice Panel">◀</button>
+
       <aside id="sidebar" class="sidebar simple-mode">
         <div class="sheet-header">
           <div>
@@ -592,7 +594,10 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
             </div>
             <div id="layer-buckets-row" class="badge-list" style="margin-top:0;margin-bottom:6px;"></div>
             <div class="row">
+              <button type="button" id="btn-new-layer-open" class="primary" title="Create a new map layer">+ New Layer</button>
               <button id="btn-freenet-discover-ldi" title="Discover layers & shards near the current map center, active layer, and Global tier">Discover Here (LDI)</button>
+            </div>
+            <div class="row">
               <button type="button" id="btn-share-active-layer" class="primary" title="Create a shareable Freenet link, Map Card PNG & QR for this layer">🔗 Share</button>
               <button id="btn-layer-still-valid" title="Cast an anonymous 17-bit PoW endorsement (1 per user per 72h) so quality layers rank higher">▲ Endorse</button>
             </div>
@@ -816,25 +821,40 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               <button id="btn-freenet-put-layer" class="primary">Publish Layer</button>
               <button id="btn-freenet-register-del" class="advanced-only">Sync Delegate</button>
             </div>
+            <details class="collapsible-section" id="freenet-backup-details">
+              <summary>🔑 Identity Backup (24 BIP39 Words) &amp; Workspace</summary>
+              <div class="muted" style="font-size:10.5px;margin-bottom:5px;line-height:1.4;">
+                Your Ed25519 identity is stored locally in <code>user-delegate</code> as a 256-bit key (standard 24-word BIP39 phrase). Save offline — do <strong>not</strong> reuse a Bitcoin wallet seed with real funds.
+              </div>
+              <div class="row" style="margin-bottom:4px;">
+                <button type="button" id="btn-freenet-export-mnemonic" class="primary" title="Reveal your 24-word BIP39 recovery phrase from user-delegate">Export 24 Words</button>
+                <button type="button" id="btn-freenet-copy-mnemonic" style="display:none;" title="Copy 24-word BIP39 phrase to clipboard">📋 Copy</button>
+                <button type="button" id="btn-freenet-restore-mnemonic" title="Restore Ed25519 identity from 24 BIP39 words (or 64-hex seed)">Restore</button>
+              </div>
+              <div id="freenet-mnemonic-grid" class="mnemonic-grid" style="display:none;"></div>
+              <div class="row" style="margin-bottom:5px;">
+                <textarea id="freenet-mnemonic-box" rows="2" placeholder="Paste 24 BIP39 English words (or 64-hex seed) to restore identity…" autocomplete="off" spellcheck="false" style="font-size:11px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;"></textarea>
+              </div>
+              <div class="row" style="margin-bottom:0;">
+                <button id="btn-freenet-export-ws" title="Export workspace index JSON for backup or device migration">Export Workspace</button>
+                <button id="btn-freenet-import-ws" title="Import workspace JSON (restores subscribed layers & pointers)">Import Workspace</button>
+                <input type="file" id="freenet-import-ws-file" accept=".json,application/json" style="display:none;" />
+              </div>
+            </details>
             <details class="collapsible-section advanced-only" id="freenet-advanced-details" open>
-              <summary>Direct Contract GET, Identity Seed, PQ Bundle &amp; Backup</summary>
+              <summary>Direct Contract GET, Raw Hex Seed &amp; PQ Bundle</summary>
               <div class="row">
                 <input type="text" id="freenet-contract-id" placeholder="Freenet ContractInstanceId to GET / Subscribe…" />
                 <button id="btn-freenet-get-contract">GET</button>
               </div>
               <div class="row">
-                <input type="text" id="freenet-seed-box" placeholder="64-hex backup seed (Export / Import)" />
-                <button id="btn-freenet-export-seed" title="Export 32-byte Ed25519 seed from user-delegate for backup">Export Seed</button>
-                <button id="btn-freenet-import-seed" title="Import 64-hex Ed25519 seed into user-delegate">Import</button>
+                <input type="text" id="freenet-seed-box" placeholder="64-hex seed or 24 BIP39 words (Export / Import)" />
+                <button id="btn-freenet-export-seed" title="Export 32-byte Ed25519 raw hex seed from user-delegate">Export Hex</button>
+                <button id="btn-freenet-import-seed" title="Import 64-hex seed or 24 BIP39 words into user-delegate">Import</button>
               </div>
               <div class="row">
                 <input type="text" id="pq-bundle-box" readonly placeholder="My ML-KEM-768 + X25519 PQ public bundle hex…" style="font-size:11px;" />
                 <button type="button" id="btn-copy-pq-bundle" title="Derive & copy your hybrid PQ public bundle so others can encrypt EXIF to you">Copy PQ Bundle</button>
-              </div>
-              <div class="row">
-                <button id="btn-freenet-export-ws" title="Export workspace index JSON for backup or device migration">Export Workspace</button>
-                <button id="btn-freenet-import-ws" title="Import workspace JSON (restores subscribed layers & pointers)">Import Workspace</button>
-                <input type="file" id="freenet-import-ws-file" accept=".json,application/json" style="display:none;" />
               </div>
             </details>
             <div id="freenet-sync-status" class="mono" style="margin-top:4px;">Offline preview — open via Freenet gateway (or ?node=...) for live P2P sync.</div>
