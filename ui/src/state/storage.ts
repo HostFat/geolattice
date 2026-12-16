@@ -17,6 +17,7 @@ interface PersistedWorkspace {
   advancedMode?: boolean;
   overlayLayerIds?: string[];
   tierCPacks?: PersistedTierCPackRef[];
+  seenMapContextHint?: boolean;
   layers: CivicLayer[];
 }
 
@@ -30,6 +31,7 @@ export function loadPersistedWorkspace(
   advancedMode: boolean;
   overlayLayerIds: string[];
   tierCPacks: PersistedTierCPackRef[];
+  seenMapContextHint: boolean;
   fromStorage: boolean;
 } {
   try {
@@ -42,6 +44,7 @@ export function loadPersistedWorkspace(
         advancedMode: false,
         overlayLayerIds: [],
         tierCPacks: [],
+        seenMapContextHint: false,
         fromStorage: false,
       };
     }
@@ -55,6 +58,7 @@ export function loadPersistedWorkspace(
         advancedMode: false,
         overlayLayerIds: [],
         tierCPacks: [],
+        seenMapContextHint: false,
         fromStorage: false,
       };
     }
@@ -68,6 +72,7 @@ export function loadPersistedWorkspace(
         advancedMode: false,
         overlayLayerIds: [],
         tierCPacks: [],
+        seenMapContextHint: false,
         fromStorage: false,
       };
     }
@@ -82,6 +87,7 @@ export function loadPersistedWorkspace(
       : [];
     const gpsPrefs = sanitizePersistedGpsPrefs(parsed.gpsPrefs);
     const advancedMode = parsed.advancedMode === true;
+    const seenMapContextHint = parsed.seenMapContextHint === true;
     const overlayLayerIds = Array.isArray(parsed.overlayLayerIds)
       ? parsed.overlayLayerIds.filter((x): x is string => typeof x === "string" && x.length > 0).slice(0, 3)
       : [];
@@ -96,6 +102,7 @@ export function loadPersistedWorkspace(
       advancedMode,
       overlayLayerIds,
       tierCPacks,
+      seenMapContextHint,
       fromStorage: true,
     };
   } catch {
@@ -107,6 +114,7 @@ export function loadPersistedWorkspace(
       advancedMode: false,
       overlayLayerIds: [],
       tierCPacks: [],
+      seenMapContextHint: false,
       fromStorage: false,
     };
   }
@@ -119,7 +127,8 @@ export function savePersistedWorkspace(
   gpsPrefs?: PersistedGpsPrefs,
   advancedMode?: boolean,
   overlayLayerIds?: string[],
-  tierCPacks?: PersistedTierCPackRef[]
+  tierCPacks?: PersistedTierCPackRef[],
+  seenMapContextHint?: boolean
 ): boolean {
   try {
     if (typeof window === "undefined" || !window.localStorage) return false;
@@ -131,6 +140,7 @@ export function savePersistedWorkspace(
       ...(advancedMode !== undefined ? { advancedMode } : {}),
       ...(overlayLayerIds && overlayLayerIds.length > 0 ? { overlayLayerIds: overlayLayerIds.slice(0, 3) } : {}),
       ...(tierCPacks && tierCPacks.length > 0 ? { tierCPacks } : {}),
+      ...(seenMapContextHint ? { seenMapContextHint: true } : {}),
       layers,
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));

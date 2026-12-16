@@ -160,6 +160,11 @@ export class OfflineVectorMap {
   private touchMoved = false;
   private longPressTimer: number | null = null;
   private longPressFired = false;
+  private longPressStartTs: number | null = null;
+  private longPressX = 0;
+  private longPressY = 0;
+  private longPressRafId: number | null = null;
+  private longPressRingVisible = false;
   private pendingWheelDelta = 0;
   private pendingWheelX = 0;
   private pendingWheelY = 0;
@@ -1544,7 +1549,52 @@ export class OfflineVectorMap {
     // 7. Dynamic metric scale bar + cursor coordinates (positioned cleanly above Time Machine)
     this.drawScaleAndHud(w, h);
 
+    // 7b. Mobile touch long-press radial progress ring (120ms..550ms visual affordance)
+    this.drawLongPressRing();
+
     this.callbacks.onViewportChange(this.getViewport(), this.lastItems.length, clusterCount);
+  }
+
+  private drawLongPressRing(): void {
+    if (this.longPressStartTs === null) return;
+    const elapsed = performance.now() - this.longPressStartTs;
+    if (elapsed < 120) return;
+    const progress = Math.max(0, Math.min(1, (elapsed - 120) / (550 - 120)));
+    this.longPressRingVisible = true;
+    const ctx = this.ctx;
+    const x = this.longPressX;
+    const y = this.longPressY;
+    const radius = 24;
+
+    ctx.save();
+    // Soft translucent ripple halo
+    ctx.fillStyle = "rgba(56, 189, 248, 0.16)";
+    ctx.beginPath();
+    ctx.arc(x, y, radius + 4 + progress * 5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Background ring track
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Animated radial progress arc
+    const startAngle = -Math.PI / 2;
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 3.5;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.arc(x, y, radius, startAngle, startAngle + progress * Math.PI * 2);
+    ctx.stroke();
+
+    // Center touch dot
+    ctx.fillStyle = "#e0f2fe";
+    ctx.beginPath();
+    ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
 
   private drawLayerHubs(w: number, h: number): void {
@@ -2080,6 +2130,28 @@ export class OfflineVectorMap {
         window.clearTimeout(this.longPressTimer);
         this.longPressTimer = null;
       }
+      if (this.longPressRafId !== null) {
+        window.cancelAnimationFrame(this.longPressRafId);
+        this.longPressRafId = null;
+      }
+      const wasVisible = this.longPressRingVisible;
+      this.longPressStartTs = null;
+      this.longPressRingVisible = false;
+      if (wasVisible) {
+        this.render();
+      }
+    };
+
+    const tickLongPressRing = () => {
+      this.longPressRafId = null;
+      if (this.longPressStartTs === null || this.touchMoved || !this.dragging) return;
+      const elapsed = performance.now() - this.longPressStartTs;
+      if (elapsed >= 120) {
+        this.render();
+      }
+      if (elapsed < 560) {
+        this.longPressRafId = window.requestAnimationFrame(tickLongPressRing);
+      }
     };
 
     this.canvas.addEventListener(
@@ -2098,17 +2170,30 @@ export class OfflineVectorMap {
           if (this.callbacks.onMapContextMenu) {
             const startClientX = this.touchStartX;
             const startClientY = this.touchStartY;
+            const rect = this.canvas.getBoundingClientRect();
+            this.longPressStartTs = performance.now();
+            this.longPressX = startClientX - rect.left;
+            this.longPressY = startClientY - rect.top;
+            this.longPressRingVisible = false;
+            this.longPressRafId = window.requestAnimationFrame(tickLongPressRing);
             this.longPressTimer = window.setTimeout(() => {
               this.longPressTimer = null;
+              if (this.longPressRafId !== null) {
+                window.cancelAnimationFrame(this.longPressRafId);
+                this.longPressRafId = null;
+              }
+              this.longPressStartTs = null;
+              this.longPressRingVisible = false;
               if (!this.touchMoved && this.dragging) {
                 this.longPressFired = true;
                 this.dragging = false;
-                const rect = this.canvas.getBoundingClientRect();
+                this.render();
+                const latestRect = this.canvas.getBoundingClientRect();
                 const coord = this.unproject(
-                  startClientX - rect.left,
-                  startClientY - rect.top,
-                  rect.width,
-                  rect.height
+                  startClientX - latestRect.left,
+                  startClientY - latestRect.top,
+                  latestRect.width,
+                  latestRect.height
                 );
                 this.callbacks.onMapContextMenu?.(coord, startClientX, startClientY);
               }

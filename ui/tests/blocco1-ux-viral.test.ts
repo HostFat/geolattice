@@ -11,7 +11,9 @@ import {
 import { searchLayersByQuery } from "../src/geo/placeSearch";
 import { convertOverpassJsonToGlPack, TierCPackManager } from "../src/map/tierCPacks";
 import { createInitialLayers } from "../src/state/sampleData";
+import { buildCompactWorkspacePayload } from "../src/state/workspaceHelper";
 import { encodeShareParams, parseShareTargetFromLocation } from "../src/ui/shareLink";
+import { renderAppShellHtml } from "../src/ui/shellTemplate";
 
 describe("Build #73 — Blocco 1 (Measure, Unified Layer+Pack Share, Layer Search, Pack Coverage)", () => {
   it("computes accurate geodesic distance, perimeter, and spherical polygon area", () => {
@@ -117,5 +119,37 @@ describe("Build #73 — Blocco 1 (Measure, Unified Layer+Pack Share, Layer Searc
     const hidden = new Set([londonLayer.layerId]);
     const afterHide = searchLayersByQuery("london", demoLayers, hidden);
     expect(afterHide.some((h) => h.layerId === londonLayer.layerId)).toBe(false);
+  });
+
+  it("persists seenMapContextHint in delegate payload and renders map-action tips in shell", () => {
+    const demoLayers = createInitialLayers();
+    const defaultIds = new Set(demoLayers.map((l) => l.layerId));
+    const unseen = buildCompactWorkspacePayload({
+      layers: demoLayers,
+      activeLayerIdx: 0,
+      lastSelectedPointId: null,
+      hiddenLayerIds: new Set(),
+      defaultDemoIds: defaultIds,
+      identityPk: null,
+      seenMapContextHint: false,
+    });
+    expect(unseen.seenMapContextHint).toBeUndefined();
+
+    const seen = buildCompactWorkspacePayload({
+      layers: demoLayers,
+      activeLayerIdx: 0,
+      lastSelectedPointId: null,
+      hiddenLayerIds: new Set(),
+      defaultDemoIds: defaultIds,
+      identityPk: null,
+      seenMapContextHint: true,
+    });
+    expect(seen.seenMapContextHint).toBe(true);
+
+    const html = renderAppShellHtml(1700000000, 1700000000);
+    expect(html).toContain('id="map-context-hint-wrap"');
+    expect(html).toContain('id="btn-map-context-hint-close"');
+    expect(html).toContain("Quick Map Actions:");
+    expect(html).toContain("press &amp; hold (mobile) or right-click (desktop)");
   });
 });

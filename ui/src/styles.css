@@ -1410,3 +1410,68 @@ details.collapsible-section[open] > summary {
 .timemachine.tm-collapsed .tm-row-controls {
   display: none !important;
 }
+
+/* Non-blocking first-open map context-menu hint pill */
+.map-context-hint-wrap {
+  position: absolute;
+  left: 12px;
+  right: 368px;
+  bottom: 102px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 16;
+}
+.map-context-hint {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(92%, 420px);
+  padding: 6px 10px 6px 12px;
+  border-radius: 999px;
+  background: rgba(11, 21, 38, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.48);
+  color: #e0f2fe;
+  font-size: 11.5px;
+  line-height: 1.25;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(8px);
+}
+.map-context-hint-close {
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  min-height: 20px !important;
+  padding: 0 !important;
+  border-radius: 999px;
+  font-size: 10px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(30, 41, 59, 0.85);
+  border-color: rgba(148, 163, 184, 0.35);
+  color: #cbd5e1;
+  flex-shrink: 0;
+}
+.map-context-hint-close:hover {
+  background: rgba(56, 189, 248, 0.25);
+  color: #ffffff;
+}
+.composer-tip {
+  font-size: 11px;
+  line-height: 1.35;
+  margin: -2px 0 6px 0;
+}
+@media (max-width: 860px) {
+  .map-context-hint-wrap {
+    left: 8px;
+    right: 8px;
+    bottom: calc(118px + env(safe-area-inset-bottom));
+  }
+  .map-context-hint {
+    font-size: 11px;
+    padding: 5px 8px 5px 11px;
+  }
+}

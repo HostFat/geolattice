@@ -195,6 +195,7 @@ async function bootstrap(): Promise<void> {
   let crossRadiusMeters = 500;
   let overlayLayerIds: string[] = [...loaded.overlayLayerIds];
   let advancedMode: boolean = loaded.advancedMode;
+  let seenMapContextHint: boolean = loaded.seenMapContextHint;
   const OVERLAY_PALETTE = ["#e879f9", "#fbbf24", "#34d399"] as const;
   let applyModFilter = true;
   let selectedPoint: CivicPoint | null = null;
@@ -528,6 +529,7 @@ async function bootstrap(): Promise<void> {
       advancedMode,
       overlayLayerIds,
       tierCPacks: tierCPacksRef ? tierCPacksRef.toWorkspaceRefs() : undefined,
+      seenMapContextHint,
     });
   }
 
@@ -555,7 +557,8 @@ async function bootstrap(): Promise<void> {
           currentGpsPrefs(),
           advancedMode,
           overlayLayerIds,
-          tierCPacksRef ? tierCPacksRef.toWorkspaceRefs() : undefined
+          tierCPacksRef ? tierCPacksRef.toWorkspaceRefs() : undefined,
+          seenMapContextHint
         );
       }
     };
@@ -3219,6 +3222,42 @@ async function bootstrap(): Promise<void> {
   // ============================================================================
   const mapContextMenuEl = document.getElementById("map-context-menu") as HTMLElement | null;
   const mapContextCoordsEl = document.getElementById("map-context-coords") as HTMLElement | null;
+  const mapContextHintWrapEl = document.getElementById("map-context-hint-wrap") as HTMLElement | null;
+  const mapContextHintTextEl = document.getElementById("map-context-hint-text") as HTMLElement | null;
+  const btnMapContextHintClose = document.getElementById("btn-map-context-hint-close") as HTMLButtonElement | null;
+  let mapContextHintAutoTimer: number | null = null;
+
+  function dismissMapContextHint(persist = false): void {
+    if (mapContextHintAutoTimer !== null) {
+      window.clearTimeout(mapContextHintAutoTimer);
+      mapContextHintAutoTimer = null;
+    }
+    if (mapContextHintWrapEl) mapContextHintWrapEl.style.display = "none";
+    if (persist && !seenMapContextHint) {
+      seenMapContextHint = true;
+      schedulePersistWorkspace();
+    }
+  }
+
+  function maybeShowMapContextHint(): void {
+    if (seenMapContextHint || !mapContextHintWrapEl || !mapContextHintTextEl) return;
+    const isTouchPrimary =
+      (typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches) ||
+      (typeof navigator !== "undefined" && navigator.maxTouchPoints > 0 && window.innerWidth <= 900);
+    mapContextHintTextEl.textContent = isTouchPrimary
+      ? "Tip: press & hold on the map to drop a pin or measure"
+      : "Tip: right-click on the map to drop a pin or measure";
+    mapContextHintWrapEl.style.display = "flex";
+    if (mapContextHintAutoTimer !== null) window.clearTimeout(mapContextHintAutoTimer);
+    mapContextHintAutoTimer = window.setTimeout(() => {
+      mapContextHintAutoTimer = null;
+      if (mapContextHintWrapEl) mapContextHintWrapEl.style.display = "none";
+    }, 14_000);
+  }
+
+  btnMapContextHintClose?.addEventListener("click", () => {
+    dismissMapContextHint(true);
+  });
   const quickPinModalEl = document.getElementById("quick-pin-modal") as HTMLElement | null;
   const qpCoordsBadgeEl = document.getElementById("qp-coords-badge") as HTMLElement | null;
   const qpVocabEl = document.getElementById("qp-vocab") as HTMLSelectElement | null;
@@ -3290,6 +3329,7 @@ async function bootstrap(): Promise<void> {
 
   function openMapContextMenu(coord: Coord, clientX: number, clientY: number): void {
     if (!mapContextMenuEl || !mapContextCoordsEl) return;
+    dismissMapContextHint(true);
     contextMenuCoord = coord;
     mapContextCoordsEl.textContent = `${coord.lat.toFixed(5)}, ${coord.lon.toFixed(5)}`;
     mapContextMenuEl.style.display = "flex";
@@ -6700,6 +6740,7 @@ async function bootstrap(): Promise<void> {
           advancedMode?: unknown;
           overlayLayerIds?: unknown[];
           tierCPacks?: PersistedTierCPackRef[];
+          seenMapContextHint?: unknown;
           layers?: unknown[];
         }>();
         if (saved) {
@@ -6707,6 +6748,10 @@ async function bootstrap(): Promise<void> {
           if (typeof saved.advancedMode === "boolean") {
             advancedMode = saved.advancedMode;
             applyAdvancedModeUi(false);
+          }
+          if (saved.seenMapContextHint === true) {
+            seenMapContextHint = true;
+            dismissMapContextHint(false);
           }
           if (Array.isArray(saved.overlayLayerIds)) {
             overlayLayerIds = saved.overlayLayerIds
@@ -7494,6 +7539,7 @@ async function bootstrap(): Promise<void> {
     centerOnActiveLayer();
   }
   refreshLayerView();
+  maybeShowMapContextHint();
 }
 
 void bootstrap();

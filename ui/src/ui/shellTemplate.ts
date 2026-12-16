@@ -54,6 +54,14 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
         </div>
       </div>
 
+      <!-- NON-BLOCKING FIRST-OPEN MAP ACTION HINT PILL -->
+      <div id="map-context-hint-wrap" class="map-context-hint-wrap" style="display:none;" role="status" aria-live="polite">
+        <div id="map-context-hint" class="map-context-hint">
+          <span id="map-context-hint-text">Tip: right-click on the map to drop a pin or measure</span>
+          <button type="button" id="btn-map-context-hint-close" class="map-context-hint-close" aria-label="Dismiss tip" title="Dismiss tip">✕</button>
+        </div>
+      </div>
+
       <!-- FLOATING MAP CONTEXT MENU (LONG-PRESS MOBILE / RIGHT-CLICK DESKTOP) -->
       <div id="map-context-menu" class="map-context-menu" style="display:none;" role="menu">
         <div id="map-context-coords" class="mono map-context-coords"></div>
@@ -308,6 +316,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
           <div style="font-size:12px;line-height:1.5;margin:6px 0;">
             <strong>What you can add &amp; do:</strong>
             <ul class="about-list">
+              <li><strong>Quick Map Actions:</strong> <strong>Press &amp; hold</strong> (mobile) or <strong>right-click</strong> (desktop) anywhere on the map to drop a <strong>Quick Pin</strong>, start the geodesic distance/area <strong>Measure</strong> ruler, share exact coordinates, or open City Street Packs.</li>
               <li><strong>Layers &amp; Geometries:</strong> Publish <strong>Points</strong>, directed/undirected <strong>Lines/Routes</strong>, and freeform <strong>Polygons</strong> (3–256 vertices) in <strong>Light</strong> (≤ 4 KiB points, ≤ 512 KiB media) or <strong>Heavy</strong> layers (≤ 64 KiB dossiers, revisions, audio transcripts, ≤ 24 MiB multi-chunk PDFs/audio/60s video).</li>
               <li><strong>Verifiable Evidence &amp; Privacy:</strong> Automatic EXIF/GPS stripping before upload, built-in <strong>C2PA Content Credentials</strong> inspection, and opt-in post-quantum <strong>PQ-EXIF</strong> encryption (<code>ML-KEM-768 + X25519</code>).</li>
               <li><strong>Time Machine, Temporal Diff &amp; 2-Click Cross-Join:</strong> Replay history, compare <em>before vs after</em> on pins &amp; layers, follow clickable <strong>DAG</strong> chains, and cross any two layers (<code>⊕ Cross</code>) to spot spatial overlaps.</li>
@@ -584,6 +593,7 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               <h3>Add Feature (Point / Line / Polygon)</h3>
               ${helpIconHtml("feature-composer")}
             </div>
+            <div class="composer-tip muted">Tip: press &amp; hold (mobile) or right-click (desktop) anywhere on the map for Quick Pin &amp; Measure.</div>
             <div class="row" style="margin-bottom:4px;">
               <div class="bucket-bar" id="geom-mode-bar" title="Choose geometry type">
                 <button type="button" data-geom="Point" class="active">● Point</button>

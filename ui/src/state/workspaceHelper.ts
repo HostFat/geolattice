@@ -91,6 +91,7 @@ export function buildCompactWorkspacePayload(opts: {
   advancedMode?: boolean;
   overlayLayerIds?: string[];
   tierCPacks?: PersistedTierCPackRef[];
+  seenMapContextHint?: boolean;
 }): {
   version: 2;
   activeLayerIdx: number;
@@ -101,6 +102,7 @@ export function buildCompactWorkspacePayload(opts: {
   advancedMode?: boolean;
   overlayLayerIds?: string[];
   tierCPacks?: PersistedTierCPackRef[];
+  seenMapContextHint?: boolean;
   layers: CivicLayer[];
 } {
   const compactForDelegate = opts.compactForDelegate ?? true;
@@ -160,6 +162,7 @@ export function buildCompactWorkspacePayload(opts: {
       ? { overlayLayerIds: opts.overlayLayerIds.slice(0, 3) }
       : {}),
     ...(opts.tierCPacks && opts.tierCPacks.length > 0 ? { tierCPacks: opts.tierCPacks } : {}),
+    ...(opts.seenMapContextHint ? { seenMapContextHint: true } : {}),
     layers: compactLayers,
   };
 }
