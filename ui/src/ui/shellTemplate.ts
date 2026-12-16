@@ -426,8 +426,14 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               <li><strong>Layers &amp; Geometries:</strong> Publish <strong>Points</strong>, directed/undirected <strong>Lines/Routes</strong>, and freeform <strong>Polygons</strong> (3–256 vertices) in <strong>Light</strong> (≤ 4 KiB points, ≤ 512 KiB media) or <strong>Heavy</strong> layers (≤ 64 KiB dossiers, revisions, audio transcripts, ≤ 24 MiB multi-chunk PDFs/audio/60s video).</li>
               <li><strong>Verifiable Evidence &amp; Privacy:</strong> Automatic EXIF/GPS stripping before upload, built-in <strong>C2PA Content Credentials</strong> inspection, and opt-in post-quantum <strong>PQ-EXIF</strong> encryption (<code>ML-KEM-768 + X25519</code>).</li>
               <li><strong>Time Machine, Temporal Diff &amp; 2-Click Cross-Join:</strong> Replay history, compare <em>before vs after</em> on pins &amp; layers, follow clickable <strong>DAG</strong> chains, and cross any two layers (<code>⊕ Cross</code>) to spot spatial overlaps.</li>
-              <li><strong>Community Verification &amp; Open Formats:</strong> Sign PoW votes (<code>Still Valid</code>, <code>Countersign</code>, <code>Dispute</code>, <code>Defend/Deboost</code>), share Freenet links + offline QR codes, search places offline, and import/export <strong>GeoJSON</strong>, <strong>KML</strong> (Google My Maps / Google Earth) and <strong>GPX</strong> (OsmAnd / Organic Maps / Garmin).</li>
+              <li><strong>Community Verification &amp; Open Formats:</strong> Sign PoW votes (<code>Endorse</code>, <code>Countersign</code>, <code>Dispute</code>, <code>Defend/Deboost</code>), share Freenet links + offline QR codes, search places offline, and import/export <strong>GeoJSON</strong>, <strong>KML</strong> (Google My Maps / Google Earth) and <strong>GPX</strong> (OsmAnd / Organic Maps / Garmin).</li>
+              <li><strong>Sovereign Identity &amp; Custody:</strong> Back up or restore your Ed25519 key with <strong>24 BIP39 words</strong>, forget individual layers locally, rotate to a fresh identity, or run a full local wipe anytime.</li>
             </ul>
+          </div>
+          <div class="row" style="margin:6px 0 8px 0;gap:6px;flex-wrap:wrap;justify-content:flex-start;">
+            <a class="tierc-download-link" style="flex:0 1 auto;padding:6px 10px;font-size:11.5px;" href="http://127.0.0.1:7509/v1/contract/web/AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/geolattice" target="_blank" rel="noopener noreferrer">🐝 Source on Hive (Freenet)</a>
+            <span class="pill">🌐 geolattice.org</span>
+            <span class="pill">github.com/HostFat/geolattice</span>
           </div>
           <details class="collapsible-section" style="margin-top:6px;">
             <summary>Technical Details &amp; Backup Reminder</summary>
@@ -435,8 +441,10 @@ export function renderAppShellHtml(demoNowTs: number, liveNowTsVal: number): str
               Engine: Freenet P2P (<code>freenet-stdlib 0.12.3</code> / UI <code>0.12.4</code>, <code>freenet-migrate 0.8.0</code>) · BLAKE3-only PoW (<code>target_q8</code>) · Incremental <code>#[contract(update_validates)]</code><br/>
               Basemap (Zero-CDN): Tier A offline vector world (~4,500 cities) + Tier B on-demand Freenet HD tiles (highways, rail, urban areas, airports, ports &amp; ~71k municipalities) + Tier C modular city street packs (<code>.glpack</code> / IndexedDB / Freenet). Data: Natural Earth 10m (Public Domain / CC0), GeoNames cities5000 (CC-BY 4.0) &amp; OpenStreetMap contributors (ODbL).<br/>
               WASM components: 13 active Freenet contracts + user-delegate v0.4.0 · License: LGPL-3.0-or-later<br/>
-              Author &amp; Source: <strong>HostFat</strong> · <code>github.com/HostFat/geolattice</code><br/>
-              Migration: Use <strong>Export Seed</strong> + <strong>Export Workspace</strong> before switching devices.
+              Author &amp; Website: <strong>HostFat</strong> · <code>geolattice.org</code><br/>
+              Source (Freenet Hive): <a style="color:#7dd3fc;text-decoration:underline;" href="http://127.0.0.1:7509/v1/contract/web/AqiX61ZEVgTVWudkbTqDv8w57vsQ24ZhjytEGVwzas7A/#/h/EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/geolattice" target="_blank" rel="noopener noreferrer">Hive Repo (127.0.0.1:7509)</a> · <code>hive://EmzTkQsZyjpJASb4RtLkU6XCPcjC7YV6Mw6XBzQLqjUS/geolattice</code><br/>
+              Source (GitHub): <code>github.com/HostFat/geolattice</code><br/>
+              Migration: Use <strong>Export 24 Words (BIP39)</strong> + <strong>Export Workspace</strong> before switching devices.
             </div>
           </details>
         </div>
